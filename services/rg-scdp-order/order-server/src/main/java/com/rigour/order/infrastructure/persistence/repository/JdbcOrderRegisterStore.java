@@ -1381,16 +1381,17 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' ";
 
     @Override
-    public Map<Long, List<String>> voucherTransactionNos(String tenantId, List<Long> paymentIds) {
+    public Map<Long, List<com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction>> voucherTransactions(String tenantId, List<Long> paymentIds) {
         if (paymentIds.isEmpty()) return Map.of();
         var args = new ArrayList<Object>(); args.add(tenantId); args.addAll(paymentIds);
-        var result = new LinkedHashMap<Long, List<String>>();
-        jdbc.query("SELECT payment_id,transaction_no FROM order_payment_voucher_transaction"
+        var result = new LinkedHashMap<Long, List<com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction>>();
+        jdbc.query("SELECT payment_id,voucher_key,voucher_amount,transaction_no,evidence_note,voucher_paid_time FROM order_payment_voucher_transaction"
                 + " WHERE tenant_id=? AND payment_id IN (" + String.join(",", Collections.nCopies(paymentIds.size(), "?"))
-                + ") AND transaction_no IS NOT NULL ORDER BY payment_id,voucher_key", rs -> {
-            long id = rs.getLong(1); String value = rs.getString(2);
-            var values = result.computeIfAbsent(id, k -> new ArrayList<>());
-            if (!values.contains(value)) values.add(value);
+                + ") ORDER BY payment_id,voucher_key", rs -> {
+            var paidTime = rs.getObject("voucher_paid_time", java.time.LocalDateTime.class);
+            result.computeIfAbsent(rs.getLong("payment_id"), k -> new ArrayList<>()).add(
+                new com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction(rs.getString("voucher_key"),rs.getBigDecimal("voucher_amount"),rs.getString("transaction_no"),rs.getString("evidence_note"),null,
+                    paidTime == null ? null : paidTime.toInstant(java.time.ZoneOffset.UTC)));
         }, args.toArray());
         return result;
     }

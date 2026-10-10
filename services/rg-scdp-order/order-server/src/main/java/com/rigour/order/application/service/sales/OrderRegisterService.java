@@ -282,9 +282,9 @@ public class OrderRegisterService {
                         text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, departmentEmployeeCodes(actor, departmentId, includeSubDepartments));
         var result = store.payments(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         var page = withDepartmentNames(actor, withAttachmentViews(actor, withRegionNames(actor, result)));
-        var numbers = store.voucherTransactionNos(actor.tenantId().toString(), page.items().stream().map(OrderRegisterPaymentView::id).toList());
+        var vouchers = store.voucherTransactions(actor.tenantId().toString(), page.items().stream().map(OrderRegisterPaymentView::id).toList());
         return new OrderRegisterPage<>(page.total(), page.begin(), page.step(),
-                page.items().stream().map(item -> item.withVoucherTransactionNos(numbers.getOrDefault(item.id(), List.of()))).toList(),
+                page.items().stream().map(item -> item.withVoucherTransactions(vouchers.getOrDefault(item.id(), List.of()))).toList(),
                 page.totals(), page.coverage());
     }
 

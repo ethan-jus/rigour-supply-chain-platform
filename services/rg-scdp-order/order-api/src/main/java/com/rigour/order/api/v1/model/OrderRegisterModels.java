@@ -182,7 +182,48 @@ public final class OrderRegisterModels {
             Integer revision,
             BigDecimal allocatedPaymentAmount,
             List<PaymentProductAllocation> productAllocations,
+            List<String> voucherTransactionNos,
+            List<PaymentVoucherModels.VoucherTransaction> voucherTransactions) {
+        public OrderRegisterPaymentView(
+            Long id,
+            String paymentNo,
+            String sourceRecordId,
+            Long orderId,
+            String orderNo,
+            /** 订货宝关联单号（订单级）。 */
+            String dhbOrderNo,
+            Long customerId,
+            String customerCode,
+            String customerName,
+            String regionCode,
+            String regionName,
+            String ownerEmployeeCode,
+            String ownerEmployeeName,
+            Long departmentId,
+            String departmentName,
+            Instant orderDate,
+            BigDecimal orderAmount,
+            BigDecimal paidAmount,
+            String paymentStatusCode,
+            Instant paymentTime,
+            String transactionNo,
+            List<String> attachments,
+            List<FundDocumentAttachmentView> attachmentViews,
+            String createdBy,
+            Instant createdTime,
+            String updatedBy,
+            Instant updatedTime,
+            String syncedBy,
+            Instant syncedAt,
+            String checkedBy,
+            Instant checkedAt,
+            Integer revision,
+            BigDecimal allocatedPaymentAmount,
+            List<PaymentProductAllocation> productAllocations,
             List<String> voucherTransactionNos) {
+            this(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, List.of());
+        }
+
         public OrderRegisterPaymentView(
             Long id,
             String paymentNo,
@@ -221,8 +262,10 @@ public final class OrderRegisterModels {
             List<PaymentProductAllocation> productAllocations) {
             this(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, List.of());
         }
-        public OrderRegisterPaymentView withVoucherTransactionNos(List<String> numbers) {
-            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, numbers);
+        public OrderRegisterPaymentView withVoucherTransactions(List<PaymentVoucherModels.VoucherTransaction> vouchers) {
+            var active = vouchers.stream().filter(v -> attachments.contains(v.voucherKey())).toList();
+            var numbers = active.stream().map(PaymentVoucherModels.VoucherTransaction::transactionNo).filter(java.util.Objects::nonNull).filter(n -> !n.isBlank()).distinct().toList();
+            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, numbers, active);
         }
 
         public OrderRegisterPaymentView(
@@ -274,6 +317,7 @@ public final class OrderRegisterModels {
                     amount, lines);
         }
         public OrderRegisterPaymentView {
+            voucherTransactions = voucherTransactions == null ? List.of() : List.copyOf(voucherTransactions);
             voucherTransactionNos = voucherTransactionNos == null ? List.of() : List.copyOf(voucherTransactionNos);
             productAllocations = productAllocations == null ? List.of() : List.copyOf(productAllocations);
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
