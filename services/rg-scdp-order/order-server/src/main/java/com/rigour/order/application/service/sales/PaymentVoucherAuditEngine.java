@@ -12,6 +12,7 @@ import tools.jackson.databind.json.JsonMapper;
 /** 每个交易只计一次付款上限；只对有依据的分配求和，不按整笔回款套用到多个交易。 */
 public final class PaymentVoucherAuditEngine {
     private static final BigDecimal ZERO=BigDecimal.ZERO;
+    private static final BigDecimal AMOUNT_TOLERANCE=new BigDecimal("5.00");
     private static final JsonMapper JSON=JsonMapper.builder().build();
     private PaymentVoucherAuditEngine() {}
     private static String number(String x) { return x==null?"":x.trim().toUpperCase(Locale.ROOT); }
@@ -71,7 +72,18 @@ public final class PaymentVoucherAuditEngine {
             groups.add(group("PAYMENT",p.id(),List.of(p),history));
         }
         groups.removeIf(g->g.payments().stream().allMatch(Payment::excluded));
-        List<String> priority=List.of("EXCESS","AMOUNT_MISMATCH","CONFLICT","IMAGE_REUSE","PENDING_ALLOCATION","MISSING_EVIDENCE","UNALLOCATED","BALANCED");
+        // 已核实的合并付款也覆盖同一回款的“缺单号”提示；不覆盖其他交易或同图冲突线索。
+        var reviewedPayments=new HashMap<String,AuditGroup>();
+        for(var g:groups) if("REVIEWED_NORMAL".equals(g.result()))
+            for(var p:g.payments()) if(!p.excluded()) reviewedPayments.putIfAbsent(p.id(),g);
+        groups.replaceAll(g->{
+            if(!"PAYMENT".equals(g.kind()) || !"MISSING_EVIDENCE".equals(g.result()) || !g.reviews().isEmpty()) return g;
+            var reviewed=reviewedPayments.get(g.payments().getFirst().id());
+            if(reviewed==null) return g;
+            return new AuditGroup(g.key(),g.kind(),g.transactionNo(),g.imageKey(),"REVIEWED_NORMAL",
+                List.of("该回款已在关联合并付款核查中确认正常："+reviewed.reviews().getFirst().note()),g.voucherAmount(),g.allocatedAmount(),g.excessAmount(),g.unresolvedPayments(),g.payments(),g.fingerprint(),reviewed.reviews(),false);
+        });
+        List<String> priority=List.of("CONFIRMED_DUPLICATE","EXCESS","AMOUNT_MISMATCH","CONFLICT","REVIEW_REQUIRED","IMAGE_REUSE","PENDING_ALLOCATION","MISSING_EVIDENCE","UNALLOCATED","BALANCED","TOLERATED","REVIEWED_NORMAL");
         groups.sort(Comparator.comparingInt((AuditGroup g)->priority.indexOf(g.result())).thenComparing(AuditGroup::key));
         var counts=new LinkedHashMap<String,Long>();
         for(var status:priority) counts.put(status,groups.stream().filter(g->status.equals(g.result())).count());
@@ -93,12 +105,13 @@ public final class PaymentVoucherAuditEngine {
         BigDecimal excess=amount==null?null:total.subtract(amount).max(ZERO);
         String result;
         if(amounts.size()>1) {result="CONFLICT";reasons.add("同一交易或图片登记了不同的凭证金额，请核对原图和识别结果");}
-        else if(excess!=null&&excess.signum()>0) {result=rows.stream().filter(p->!p.excluded()).count()>1?"EXCESS":"AMOUNT_MISMATCH";reasons.add("已明确归属到该付款的有效回款合计超出凭证金额；差额也可能来自优惠、抹零或识别偏差，需核对原图");}
+        else if(excess!=null&&excess.compareTo(AMOUNT_TOLERANCE)>0) {result=rows.stream().filter(p->!p.excluded()).count()>1?"EXCESS":"AMOUNT_MISMATCH";reasons.add("已明确归属到该付款的有效回款合计超出凭证金额；差额也可能来自优惠、抹零或识别偏差，需核对原图");}
         else if(kind.equals("IMAGE")) {result="IMAGE_REUSE";reasons.add("相同原图或附件被多条回款使用，交易单号缺失或不一致");}
         else if(unresolved>0) {result="PENDING_ALLOCATION";reasons.add("多张凭证或多个交易号尚无法完整解释回款分配，不作金额相符判定");}
         else if(amount==null) {result="MISSING_EVIDENCE";reasons.add("缺少可确认的凭证付款金额，无法核对上限");}
-        else if(total.compareTo(amount)<0) {result="UNALLOCATED";reasons.add("凭证金额大于当前权限范围内已关联回款，可能存在未分配或其他范围的订单");}
-        else {result="BALANCED";reasons.add("当前权限范围内金额相符；金额相符不代表已确认凭证真实性");}
+        else if(amount.subtract(total).compareTo(AMOUNT_TOLERANCE)>0) {result="UNALLOCATED";reasons.add("凭证金额大于当前权限范围内已关联回款，可能存在未分配或其他范围的订单");}
+        else if(total.compareTo(amount)!=0) {result="TOLERATED";reasons.add("回款与凭证金额差额不超过5元，按规则忽略；原始金额保持不变");}
+        else {result="BALANCED";reasons.add("当前权限范围内回款与凭证金额相符");}
         if(kind.equals("PAYMENT")) {result="MISSING_EVIDENCE";reasons.clear();reasons.add("尚无可确认交易单号，无法完成跨单核查");}
         if(rows.stream().map(Payment::customer).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个客户，请核对是否为代付或合并付款");
         if(rows.stream().map(Payment::salesperson).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个业务员，请核对归属");
@@ -107,7 +120,15 @@ public final class PaymentVoucherAuditEngine {
         String fingerprint=hash(JSON.writeValueAsString(rows));
         // 不展示包含当前用户不可见回款的历史结论，避免通过备注绕过数据权限。
         var reviews=history.getOrDefault(key,List.of()).stream().filter(r->unique.keySet().containsAll(r.paymentIds())).toList();
+        boolean stale=!reviews.isEmpty()&&!reviews.get(0).fingerprint().equals(fingerprint);
+        if(stale) {result="REVIEW_REQUIRED";reasons.add(0,"关联回款或凭证已变化，原人工结论需重新核查");}
+        else if(!reviews.isEmpty()) {
+            String conclusion=reviews.get(0).conclusion();
+            if(Set.of("NORMAL","NORMAL_COMBINED").contains(conclusion)) {result="REVIEWED_NORMAL";reasons.clear();reasons.add("已人工核查正常："+reviews.get(0).note());}
+            else if("CONFIRMED_DUPLICATE".equals(conclusion)) {result="CONFIRMED_DUPLICATE";reasons.add(0,"已人工确认重复计入："+reviews.get(0).note());}
+            else if("NEED_EVIDENCE".equals(conclusion)) {result="MISSING_EVIDENCE";reasons.add(0,"人工核查要求补充凭证："+reviews.get(0).note());}
+        }
         return new AuditGroup(key,kind,kind.equals("TRANSACTION")?value:null,firstImage,result,reasons,amount,total,excess,unresolved,rows,
-            fingerprint,reviews,!reviews.isEmpty()&&!reviews.get(0).fingerprint().equals(fingerprint));
+            fingerprint,reviews,stale);
     }
 }

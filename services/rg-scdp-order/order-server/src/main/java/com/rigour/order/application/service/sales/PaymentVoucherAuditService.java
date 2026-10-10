@@ -26,7 +26,7 @@ public class PaymentVoucherAuditService {
     @Transactional public Review review(ReviewRequest request) {
         String t=tenant("order:payment:check"); tenant("order:read");
         if(request==null || request.groupKey()==null || request.fingerprint()==null || request.conclusion()==null ||
-                !Set.of("NORMAL_COMBINED","CONFIRMED_DUPLICATE","NEED_EVIDENCE").contains(request.conclusion()) ||
+                !Set.of("NORMAL","NORMAL_COMBINED","CONFIRMED_DUPLICATE","NEED_EVIDENCE").contains(request.conclusion()) ||
                 request.note()==null || request.note().isBlank() || request.note().length()>1000)
             throw new BusinessException(ErrorCode.BAD_REQUEST,"请选择结论并填写不超过1000字的核查说明",List.of());
         var group=PaymentVoucherAuditEngine.scan(store.payments(t,"order:read"),Map.of()).groups().stream()

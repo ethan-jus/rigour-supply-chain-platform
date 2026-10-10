@@ -28,5 +28,7 @@ class PaymentVoucherAuditServiceTest {
         when(store.payments(tenant.toString(),"order:payment:check")).thenReturn(List.of(p));
         service.review(new ReviewRequest(group.key(),group.fingerprint(),"NORMAL_COMBINED"," 已查原图 "));
         verify(store).appendReview(tenant.toString(),group.key(),group.fingerprint(),"NORMAL_COMBINED","已查原图",user.toString(),List.of("1"));
+        service.review(new ReviewRequest(group.key(),group.fingerprint(),"NORMAL","已确认正常"));
+        verify(store).appendReview(tenant.toString(),group.key(),group.fingerprint(),"NORMAL","已确认正常",user.toString(),List.of("1"));
     }
 }

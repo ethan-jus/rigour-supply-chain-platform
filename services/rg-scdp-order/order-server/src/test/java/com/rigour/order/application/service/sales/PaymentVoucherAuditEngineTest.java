@@ -35,7 +35,7 @@ class PaymentVoucherAuditEngineTest {
     }
     @Test void singlePaymentDifferenceIsNotLabeledRepeatedReceipt() {
         var g=transaction(List.of(p("1","78",false,"X",e("a","77.94","X"))),"X");
-        assertThat(g.result()).isEqualTo("AMOUNT_MISMATCH"); assertThat(g.excessAmount()).isEqualByComparingTo("0.06");
+        assertThat(g.result()).isEqualTo("TOLERATED"); assertThat(g.excessAmount()).isEqualByComparingTo("0.06");
     }
     @Test void missingNumberAndReusedImageWithDifferentNumbersAreNotMissed() {
         var scan=PaymentVoucherAuditEngine.scan(List.of(p("1","300",false,"A",e("same","300","A")),p("2","300",false,"B",e("same","300","B")),p("3","40",false,null,e("none",null,null))),Map.of());
@@ -50,4 +50,49 @@ class PaymentVoucherAuditEngineTest {
         var hidden=new Review("h",old.fingerprint(),"NORMAL_COMBINED","secret","u",Instant.now(),List.of("1","hidden"));
         assertThat(PaymentVoucherAuditEngine.scan(old.payments(),Map.of(old.key(),List.of(hidden))).groups().get(0).reviews()).isEmpty();
     }
+    @Test void toleranceIncludesFiveYuanInBothDirectionsButNotFiveYuanOneCent() {
+        for(String paid:List.of("95","105")) {
+            var g=transaction(List.of(p("1",paid,false,"X",e("a","100","X"))),"X");
+            assertThat(g.result()).isEqualTo("TOLERATED");
+            assertThat(g.allocatedAmount()).isEqualByComparingTo(paid);
+        }
+        assertThat(transaction(List.of(p("1","105.01",false,"X",e("a","100","X"))),"X").result()).isEqualTo("AMOUNT_MISMATCH");
+        assertThat(transaction(List.of(p("1","94.99",false,"X",e("a","100","X"))),"X").result()).isEqualTo("UNALLOCATED");
+        assertThat(transaction(List.of(p("1","50",false,"X",e("a","100","X")),p("2","55",false,"X",e("a","100","X"))),"X").result()).isEqualTo("TOLERATED");
+    }
+    @Test void toleranceDoesNotHideUnresolvedSplitsOrMismatchingTransactionNumbers() {
+        assertThat(transaction(List.of(p("1","100",false,"A",e("a","100","A"),e("b","2","B"))),"A").result()).isEqualTo("PENDING_ALLOCATION");
+        var scan=PaymentVoucherAuditEngine.scan(List.of(p("1","50",false,"A",e("same","100","A")),p("2","50",false,"B",e("same","100","B"))),Map.of());
+        assertThat(scan.groups()).anyMatch(g->g.result().equals("IMAGE_REUSE"));
+    }
+    @Test void currentNormalReviewOverridesFindingsAndCountsButLatestConclusionWins() {
+        var initial=transaction(List.of(p("1","300",false,"X",e("a","100","X"))),"X");
+        for(String conclusion:List.of("NORMAL","NORMAL_COMBINED")) {
+            var review=new Review("r",initial.fingerprint(),conclusion,"核对正常","u",Instant.now(),List.of("1"));
+            var scan=PaymentVoucherAuditEngine.scan(initial.payments(),Map.of(initial.key(),List.of(review)));
+            assertThat(scan.groups().getFirst().result()).isEqualTo("REVIEWED_NORMAL");
+            assertThat(scan.counts().get("REVIEWED_NORMAL")).isEqualTo(1);
+            assertThat(scan.counts().get("AMOUNT_MISMATCH")).isZero();
+            var newer=new Review("n",initial.fingerprint(),"CONFIRMED_DUPLICATE","重新确认异常","u",Instant.now(),List.of("1"));
+            assertThat(PaymentVoucherAuditEngine.scan(initial.payments(),Map.of(initial.key(),List.of(newer,review))).groups().getFirst().result()).isEqualTo("CONFIRMED_DUPLICATE");
+        }
+    }
+    @Test void changedEvidenceReopensReviewEvenWhenAmountNowBalances() {
+        var initial=transaction(List.of(p("1","300",false,"X",e("a","100","X"))),"X");
+        var review=new Review("r",initial.fingerprint(),"NORMAL","核对正常","u",Instant.now(),List.of("1"));
+        var scan=PaymentVoucherAuditEngine.scan(List.of(p("1","100",false,"X",e("a","100","X"))),Map.of(initial.key(),List.of(review)));
+        assertThat(scan.groups().getFirst().result()).isEqualTo("REVIEW_REQUIRED");
+        assertThat(scan.groups().getFirst().reviewStale()).isTrue();
+    }
+
+    @Test void reviewedCombinedPaymentResolvesItsMissingNumberRowsButNotOtherConflictingEvidence() {
+        var ps=List.of(p("1","50",false,null,e("same","100",null)),p("2","50",false,null,e("same","100",null)));
+        var initial=PaymentVoucherAuditEngine.scan(ps,Map.of()).groups().stream().filter(g->g.kind().equals("IMAGE")).findFirst().orElseThrow();
+        var review=new Review("r",initial.fingerprint(),"NORMAL_COMBINED","同图合并付款已核实","u",Instant.now(),List.of("1","2"));
+        var scan=PaymentVoucherAuditEngine.scan(ps,Map.of(initial.key(),List.of(review)));
+        assertThat(scan.groups()).hasSize(3).allMatch(g->g.result().equals("REVIEWED_NORMAL"));
+        var changed=PaymentVoucherAuditEngine.scan(List.of(ps.getFirst(),p("2","60",false,null,e("same","100",null))),Map.of(initial.key(),List.of(review)));
+        assertThat(changed.groups()).noneMatch(g->g.result().equals("REVIEWED_NORMAL"));
+    }
+
 }
