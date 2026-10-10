@@ -14,6 +14,9 @@ public final class PaymentVoucherAuditEngine {
     private static final BigDecimal ZERO=BigDecimal.ZERO;
     private static final BigDecimal AMOUNT_TOLERANCE=new BigDecimal("5.00");
     private static final JsonMapper JSON=JsonMapper.builder().build();
+    private record FingerprintEvidence(String key,BigDecimal amount,String transactionNo,String note) {}
+    private record FingerprintPayment(String id,String paymentNo,String orderId,String orderNo,String customer,String salesperson,
+        BigDecimal amount,Instant time,String status,boolean excluded,String primaryTransaction,List<String> attachmentKeys,List<FingerprintEvidence> evidence) {}
     private PaymentVoucherAuditEngine() {}
     private static String number(String x) { return x==null?"":x.trim().toUpperCase(Locale.ROOT); }
     private static String image(String key) {
@@ -123,7 +126,9 @@ public final class PaymentVoucherAuditEngine {
         if(rows.stream().map(Payment::salesperson).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个业务员，请核对归属");
         if(rows.stream().anyMatch(Payment::excluded)) reasons.add("已取消、已删除及未收款记录仅供追溯，不计入本次金额");
         String key=kind+":"+hash(value);
-        String fingerprint=hash(JSON.writeValueAsString(rows));
+        // 新增的城市与凭证时间仅用于展示；保持原金额核查结论的指纹兼容。
+        var fingerprintRows=rows.stream().map(p->new FingerprintPayment(p.id(),p.paymentNo(),p.orderId(),p.orderNo(),p.customer(),p.salesperson(),p.amount(),p.time(),p.status(),p.excluded(),p.primaryTransaction(),p.attachmentKeys(),p.evidence().stream().map(e->new FingerprintEvidence(e.key(),e.amount(),e.transactionNo(),e.note())).toList())).toList();
+        String fingerprint=hash(JSON.writeValueAsString(fingerprintRows));
         // 不展示包含当前用户不可见回款的历史结论，避免通过备注绕过数据权限。
         var reviews=history.getOrDefault(key,List.of()).stream().filter(r->unique.keySet().containsAll(r.paymentIds())).toList();
         boolean stale=!reviews.isEmpty()&&!reviews.get(0).fingerprint().equals(fingerprint);

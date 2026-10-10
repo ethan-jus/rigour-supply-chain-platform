@@ -2,6 +2,9 @@ package com.rigour.order.application.service.sales;
 
 import com.rigour.order.api.v1.model.PaymentVoucherAuditModels.*;
 import com.rigour.order.application.port.out.PaymentVoucherAuditStore;
+import com.rigour.order.application.port.out.CrmCustomerAreaDisplayClient;
+import com.rigour.shared.context.CallerIdentity;
+import java.nio.charset.StandardCharsets;
 import com.rigour.shared.context.AuthorizationContext;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.api.ErrorCode;
@@ -13,7 +16,17 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class PaymentVoucherAuditService {
     private final PaymentVoucherAuditStore store;
-    public PaymentVoucherAuditService(PaymentVoucherAuditStore store) {this.store=store;}
+    private final CrmCustomerAreaDisplayClient areas;
+    public PaymentVoucherAuditService(PaymentVoucherAuditStore store,CrmCustomerAreaDisplayClient areas) {this.store=store;this.areas=areas;}
+    private List<Payment> withCities(String tenant,List<Payment> payments) {
+        var codes=new LinkedHashSet<String>();for(var p:payments)if(p.regionCode()!=null&&!p.regionCode().isBlank())codes.add(p.regionCode());
+        if(codes.isEmpty())return payments;
+        var names=new HashMap<String,String>();
+        var caller=new CallerIdentity("SERVICE",UUID.nameUUIDFromBytes("service:rigour-order-center-service".getBytes(StandardCharsets.UTF_8)),UUID.fromString(tenant),null,null,UUID.randomUUID(),0,0,0,Set.of("ORDER_CENTER"),Set.of("crm:customer:read"));
+        try {for(var a:areas.resolve(caller,codes))if(a!=null&&a.areaCode()!=null)names.put(a.areaCode(),a.areaName());}
+        catch(RuntimeException ignored) { /* 展示名服务不可用时留空，不影响核查。 */ }
+        return payments.stream().map(p->p.withCity(names.get(p.regionCode()))).toList();
+    }
     private String tenant(String permission) {
         var c=AuthorizationContext.requireCurrent();
         if(c.tenantId()==null)throw new AuthorizationDeniedException("tenant-caller");
@@ -21,7 +34,7 @@ public class PaymentVoucherAuditService {
     }
     @Transactional(readOnly=true) public Scan scan() {
         String t=tenant("order:read");
-        return PaymentVoucherAuditEngine.scan(store.payments(t,"order:read"),store.reviews(t));
+        return PaymentVoucherAuditEngine.scan(withCities(t,store.payments(t,"order:read")),store.reviews(t));
     }
     @Transactional public Review review(ReviewRequest request) {
         String t=tenant("order:payment:check"); tenant("order:read");

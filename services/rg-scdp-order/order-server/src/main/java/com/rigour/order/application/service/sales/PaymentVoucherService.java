@@ -30,7 +30,7 @@ public class PaymentVoucherService {
                     .orElse(new VoucherTransaction(key, null, null, "尚无可确认的逐图识别结果，请核对原图", null)));
         return byKey.values().stream().map(v -> new VoucherTransaction(
                 v.voucherKey(), v.voucherAmount(), v.transactionNo(), v.evidenceNote(),
-                urls.temporaryUrl(tenant, v.voucherKey()))).toList();
+                urls.temporaryUrl(tenant, v.voucherKey()), v.paidTime())).toList();
     }
     public List<TransactionMatch> checkTransaction(String transactionNo) {
         String tenant = tenant();

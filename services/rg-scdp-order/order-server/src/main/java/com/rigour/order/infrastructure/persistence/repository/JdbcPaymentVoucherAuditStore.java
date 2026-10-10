@@ -23,12 +23,14 @@ public class JdbcPaymentVoucherAuditStore implements PaymentVoucherAuditStore {
         var result=new LinkedHashMap<String,Payment>();
         jdbc.query("""
             SELECT p.id,p.payment_no,p.order_id,o.order_no,p.customer_name_snapshot,
-              o.owner_employee_name_snapshot,p.paid_amount,p.payment_time,p.payment_status_code,
+              COALESCE(snap.employee_name,o.owner_employee_name_snapshot) AS owner_employee_name_snapshot,
+              COALESCE(snap.region_code,o.region_code) AS region_code,p.paid_amount,p.payment_time,p.payment_status_code,
               p.deleted AS payment_deleted,COALESCE(o.deleted,0) AS order_deleted,
               p.transaction_no,p.voucher_keys_json,e.voucher_key,e.voucher_amount,
-              e.transaction_no AS voucher_transaction,e.evidence_note
+              e.transaction_no AS voucher_transaction,e.evidence_note,e.voucher_paid_time
             FROM order_payment_record p
             JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+            LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'
             LEFT JOIN order_payment_voucher_transaction e ON e.tenant_id=? AND e.payment_id=p.id
             WHERE p.tenant_id=? AND (
             """ + scope.sql() + ") ORDER BY p.id,e.voucher_key", rs -> {
@@ -40,12 +42,13 @@ public class JdbcPaymentVoucherAuditStore implements PaymentVoucherAuditStore {
                         rs.getString("customer_name_snapshot"),rs.getString("owner_employee_name_snapshot"),rs.getBigDecimal("paid_amount"),
                         time==null?null:time.toInstant(ZoneOffset.UTC),status,
                         rs.getBoolean("payment_deleted")||rs.getBoolean("order_deleted")||!Set.of("RECEIVED","CHECKED").contains(status),
-                        rs.getString("transaction_no"),strings(rs.getString("voucher_keys_json")),new ArrayList<>()));
+                        rs.getString("transaction_no"),strings(rs.getString("voucher_keys_json")),new ArrayList<>(),rs.getString("region_code"),null));
                 }
                 String key=rs.getString("voucher_key");
                 // 已移除附件的旧识别结果不能继续充当现有回款证据。
                 if (key!=null && result.get(id).attachmentKeys().contains(key)) result.get(id).evidence().add(new Evidence(key,
-                    rs.getBigDecimal("voucher_amount"),rs.getString("voucher_transaction"),rs.getString("evidence_note")));
+                    rs.getBigDecimal("voucher_amount"),rs.getString("voucher_transaction"),rs.getString("evidence_note"),
+                    rs.getObject("voucher_paid_time",LocalDateTime.class)==null?null:rs.getObject("voucher_paid_time",LocalDateTime.class).toInstant(ZoneOffset.UTC)));
             },args.toArray());
         return new ArrayList<>(result.values());
     }
