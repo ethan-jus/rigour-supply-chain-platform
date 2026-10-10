@@ -23,7 +23,12 @@ public class PaymentVoucherService {
     public List<VoucherTransaction> vouchers(long id) {
         String tenant = tenant();
         if (id < 1) throw badRequest("回款ID无效");
-        return store.vouchers(tenant, id).stream().map(v -> new VoucherTransaction(
+        var byKey = new java.util.LinkedHashMap<String, VoucherTransaction>();
+        var known = store.vouchers(tenant, id);
+        for (var key : store.attachmentKeys(tenant, id)) byKey.put(key,
+                known.stream().filter(v -> v.voucherKey().equals(key)).findFirst()
+                    .orElse(new VoucherTransaction(key, null, null, "尚无可确认的逐图识别结果，请核对原图", null)));
+        return byKey.values().stream().map(v -> new VoucherTransaction(
                 v.voucherKey(), v.voucherAmount(), v.transactionNo(), v.evidenceNote(),
                 urls.temporaryUrl(tenant, v.voucherKey()))).toList();
     }

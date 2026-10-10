@@ -19,6 +19,10 @@ class JdbcPaymentVoucherStoreTest {
         org.mockito.Mockito.when(scopes.predicate("order:read", "o.", null))
                 .thenReturn(new OrderDataScope.Predicate("1=1", java.util.List.of()));
         var store = new JdbcPaymentVoucherStore(jdbc, scopes);
+        jdbc.execute("ALTER TABLE order_payment_record ADD voucher_keys_json VARCHAR(2000)");
+        jdbc.update("UPDATE order_payment_record SET voucher_keys_json=? WHERE tenant_id='a' AND id=11", "[\"a/first\",\"a/second\",\"a/unrecognized\"]");
+        assertThat(store.attachmentKeys("a", 11)).containsExactly("a/first", "a/second", "a/unrecognized");
+        assertThat(store.attachmentKeys("b", 11)).isEmpty();
         var result = store.transactionMatches("a", "TXN");
         assertThat(result).hasSize(2);
         assertThat(result).extracting(v -> v.paymentNo()).containsExactly("PAY-1", "PAY-2");

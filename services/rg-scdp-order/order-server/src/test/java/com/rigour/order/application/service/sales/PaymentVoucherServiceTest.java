@@ -34,6 +34,19 @@ class PaymentVoucherServiceTest {
         service.checkTransaction(" TXN ");
         verify(store).transactionMatches(TENANT_ID.toString(), "TXN");
     }
+    @SuppressWarnings("unchecked")
+    @Test void displaysUnrecognizedImagesAndDoesNotReturnRemovedEvidence() {
+        var store=mock(PaymentVoucherStore.class);
+        ObjectProvider<FundAttachmentUrlResolver> urls=mock(ObjectProvider.class);
+        when(urls.getIfAvailable(any())).thenReturn(FundAttachmentUrlResolver.NONE);
+        when(store.attachmentKeys(TENANT_ID.toString(),1)).thenReturn(List.of("current"));
+        when(store.vouchers(TENANT_ID.toString(),1)).thenReturn(List.of(new com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction("removed",null,"OLD","",null)));
+        TestAuthorizationContext.set(caller("order:read"));
+        var rows=new PaymentVoucherService(store,urls).vouchers(1);
+        org.assertj.core.api.Assertions.assertThat(rows).hasSize(1);
+        org.assertj.core.api.Assertions.assertThat(rows.get(0).voucherKey()).isEqualTo("current");
+        org.assertj.core.api.Assertions.assertThat(rows.get(0).transactionNo()).isNull();
+    }
     private static CallerIdentity caller(String permission) {
         return new CallerIdentity(
                 "TENANT", USER_ID, TENANT_ID, USER_ID, null, UUID.randomUUID(), 0, 0, 0,

@@ -15,6 +15,15 @@ public class JdbcPaymentVoucherStore implements PaymentVoucherStore {
     private final JdbcTemplate jdbc;
     private final OrderDataScope scopes;
     public JdbcPaymentVoucherStore(JdbcTemplate jdbc, OrderDataScope scopes) { this.jdbc = jdbc; this.scopes = scopes; }
+    @Override public List<String> attachmentKeys(String tenantId, long paymentId) {
+        var scope = scopes.predicate("order:read", "o.", null);
+        var args = new ArrayList<Object>(List.of(tenantId, paymentId)); args.addAll(scope.args());
+        return jdbc.query("SELECT p.voucher_keys_json FROM order_payment_record p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id WHERE p.tenant_id=? AND p.id=? AND p.deleted=0 AND (" + scope.sql() + ")",
+            rs -> {
+                if (!rs.next() || rs.getString(1) == null || rs.getString(1).isBlank()) return List.of();
+                return java.util.Arrays.asList(tools.jackson.databind.json.JsonMapper.builder().build().readValue(rs.getString(1), String[].class));
+            }, args.toArray());
+    }
     @Override public List<VoucherTransaction> vouchers(String tenantId, long paymentId) {
         var scope = scopes.predicate("order:read", "o.", null);
         var args = new ArrayList<Object>(List.of(tenantId, tenantId, paymentId)); args.addAll(scope.args());
