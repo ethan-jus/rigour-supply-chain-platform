@@ -7,7 +7,8 @@ import java.util.Map;
 
 public final class PaymentVoucherAuditModels {
     private PaymentVoucherAuditModels() {}
-    public record Evidence(String key, BigDecimal amount, String transactionNo, String note, Instant paidTime) {
+    public record Evidence(String key, BigDecimal amount, String transactionNo, String note, Instant paidTime, String paidTimePrecision) {
+        public Evidence(String key,BigDecimal amount,String transactionNo,String note,Instant paidTime) {this(key,amount,transactionNo,note,paidTime,null);}
         public Evidence(String key, BigDecimal amount, String transactionNo, String note) {this(key,amount,transactionNo,note,null);}
     }
     public record Payment(String id, String paymentNo, String orderId, String orderNo,

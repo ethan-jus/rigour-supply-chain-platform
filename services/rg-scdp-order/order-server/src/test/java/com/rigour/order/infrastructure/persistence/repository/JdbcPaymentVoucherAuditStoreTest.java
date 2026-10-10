@@ -16,6 +16,7 @@ class JdbcPaymentVoucherAuditStoreTest {
         jdbc.execute("INSERT INTO order_payment_record VALUES('a',11,'P1',1,'C',10,'2026-09-01','CHECKED',0,'T','[\"a/image\"]'),('a',12,'P2',2,'C',10,'2026-08-01','CANCELLED',0,'T','[]'),('b',13,'SECRET',3,'X',10,'2026-09-01','CHECKED',0,'T','[]')");
         jdbc.execute("INSERT INTO order_payment_voucher_transaction VALUES('a',11,'a/image',10,'T',''),('a',11,'a/removed',999,'OLD',''),('b',11,'b/private',10,'PRIVATE','')");
         jdbc.execute("ALTER TABLE order_payment_voucher_transaction ADD voucher_paid_time TIMESTAMP");
+        jdbc.execute("ALTER TABLE order_payment_voucher_transaction ADD voucher_paid_time_precision VARCHAR(8)");
         jdbc.execute("UPDATE order_payment_voucher_transaction SET voucher_paid_time='2026-08-03 08:45:38' WHERE tenant_id='a'");
         jdbc.execute("ALTER TABLE order_sales_order ADD region_code VARCHAR(128)");
         jdbc.execute("CREATE TABLE order_attribution_snapshot(tenant_id VARCHAR(36),order_id BIGINT,state VARCHAR(32),employee_name VARCHAR(128),region_code VARCHAR(128))");

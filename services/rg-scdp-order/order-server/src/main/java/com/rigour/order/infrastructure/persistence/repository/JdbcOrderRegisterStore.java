@@ -1385,13 +1385,13 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         if (paymentIds.isEmpty()) return Map.of();
         var args = new ArrayList<Object>(); args.add(tenantId); args.addAll(paymentIds);
         var result = new LinkedHashMap<Long, List<com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction>>();
-        jdbc.query("SELECT payment_id,voucher_key,voucher_amount,transaction_no,evidence_note,voucher_paid_time FROM order_payment_voucher_transaction"
+        jdbc.query("SELECT payment_id,voucher_key,voucher_amount,transaction_no,evidence_note,voucher_paid_time,voucher_paid_time_precision FROM order_payment_voucher_transaction"
                 + " WHERE tenant_id=? AND payment_id IN (" + String.join(",", Collections.nCopies(paymentIds.size(), "?"))
                 + ") ORDER BY payment_id,voucher_key", rs -> {
             var paidTime = rs.getObject("voucher_paid_time", java.time.LocalDateTime.class);
             result.computeIfAbsent(rs.getLong("payment_id"), k -> new ArrayList<>()).add(
                 new com.rigour.order.api.v1.model.PaymentVoucherModels.VoucherTransaction(rs.getString("voucher_key"),rs.getBigDecimal("voucher_amount"),rs.getString("transaction_no"),rs.getString("evidence_note"),null,
-                    paidTime == null ? null : paidTime.toInstant(java.time.ZoneOffset.UTC)));
+                    paidTime == null ? null : paidTime.toInstant(java.time.ZoneOffset.UTC),rs.getString("voucher_paid_time_precision")));
         }, args.toArray());
         return result;
     }

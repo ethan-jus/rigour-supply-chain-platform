@@ -28,13 +28,13 @@ public class JdbcPaymentVoucherStore implements PaymentVoucherStore {
         var scope = scopes.predicate("order:read", "o.", null);
         var args = new ArrayList<Object>(List.of(tenantId, tenantId, paymentId)); args.addAll(scope.args());
         return jdbc.query("""
-                SELECT e.voucher_key,e.voucher_amount,e.transaction_no,e.evidence_note,e.voucher_paid_time
+                SELECT e.voucher_key,e.voucher_amount,e.transaction_no,e.evidence_note,e.voucher_paid_time,e.voucher_paid_time_precision
                 FROM order_payment_voucher_transaction e
                 JOIN order_payment_record p ON p.tenant_id=? AND p.id=e.payment_id
                 JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
                 WHERE e.tenant_id=? AND e.payment_id=? AND p.deleted=0
                 """ + " AND (" + scope.sql() + ") ORDER BY e.voucher_key", (rs, n) -> new VoucherTransaction(rs.getString(1), rs.getBigDecimal(2),
-                        rs.getString(3), rs.getString(4), null, rs.getObject(5,LocalDateTime.class)==null?null:rs.getObject(5,LocalDateTime.class).toInstant(ZoneOffset.UTC)), args.toArray());
+                        rs.getString(3), rs.getString(4), null, rs.getObject(5,LocalDateTime.class)==null?null:rs.getObject(5,LocalDateTime.class).toInstant(ZoneOffset.UTC),rs.getString(6)), args.toArray());
     }
     @Override public List<TransactionMatch> transactionMatches(String tenantId, String transactionNo) {
         // 同时查主单历史单号和逐图单号；历史删除记录也展示，避免误判“从未使用”。

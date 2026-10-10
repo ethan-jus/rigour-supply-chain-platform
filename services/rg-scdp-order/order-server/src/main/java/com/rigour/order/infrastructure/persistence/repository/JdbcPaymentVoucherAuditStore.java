@@ -27,7 +27,7 @@ public class JdbcPaymentVoucherAuditStore implements PaymentVoucherAuditStore {
               COALESCE(snap.region_code,o.region_code) AS region_code,p.paid_amount,p.payment_time,p.payment_status_code,
               p.deleted AS payment_deleted,COALESCE(o.deleted,0) AS order_deleted,
               p.transaction_no,p.voucher_keys_json,e.voucher_key,e.voucher_amount,
-              e.transaction_no AS voucher_transaction,e.evidence_note,e.voucher_paid_time
+              e.transaction_no AS voucher_transaction,e.evidence_note,e.voucher_paid_time,e.voucher_paid_time_precision
             FROM order_payment_record p
             JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
             LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'
@@ -48,7 +48,7 @@ public class JdbcPaymentVoucherAuditStore implements PaymentVoucherAuditStore {
                 // 已移除附件的旧识别结果不能继续充当现有回款证据。
                 if (key!=null && result.get(id).attachmentKeys().contains(key)) result.get(id).evidence().add(new Evidence(key,
                     rs.getBigDecimal("voucher_amount"),rs.getString("voucher_transaction"),rs.getString("evidence_note"),
-                    rs.getObject("voucher_paid_time",LocalDateTime.class)==null?null:rs.getObject("voucher_paid_time",LocalDateTime.class).toInstant(ZoneOffset.UTC)));
+                    rs.getObject("voucher_paid_time",LocalDateTime.class)==null?null:rs.getObject("voucher_paid_time",LocalDateTime.class).toInstant(ZoneOffset.UTC),rs.getString("voucher_paid_time_precision")));
             },args.toArray());
         return new ArrayList<>(result.values());
     }

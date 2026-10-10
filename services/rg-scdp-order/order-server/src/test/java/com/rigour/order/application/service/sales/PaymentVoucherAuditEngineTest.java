@@ -111,7 +111,7 @@ class PaymentVoucherAuditEngineTest {
         var old=p("1","300",false,"A",e("a","300","A"));
         var initial=transaction(List.of(old),"A");
         var updated=new Payment(old.id(),old.paymentNo(),old.orderId(),old.orderNo(),old.customer(),old.salesperson(),old.amount(),old.time(),old.status(),old.excluded(),old.primaryTransaction(),old.attachmentKeys(),
-            List.of(new Evidence("a",new BigDecimal("300"),"A","",Instant.parse("2026-08-03T08:45:38Z"))),"430100","长沙市");
+            List.of(new Evidence("a",new BigDecimal("300"),"A","",Instant.parse("2026-08-03T08:45:00Z"),"MINUTE")),"430100","长沙市");
         var review=new Review("r",initial.fingerprint(),"NORMAL","已核对","u",Instant.now(),List.of("1"));
         var scan=PaymentVoucherAuditEngine.scan(List.of(updated),Map.of(initial.key(),List.of(review)));
         assertThat(scan.groups().getFirst().fingerprint()).isEqualTo(initial.fingerprint());
