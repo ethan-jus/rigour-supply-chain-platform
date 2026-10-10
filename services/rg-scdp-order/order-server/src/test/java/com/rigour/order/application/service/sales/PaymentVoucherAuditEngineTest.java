@@ -40,7 +40,7 @@ class PaymentVoucherAuditEngineTest {
     @Test void missingNumberAndReusedImageWithDifferentNumbersAreNotMissed() {
         var scan=PaymentVoucherAuditEngine.scan(List.of(p("1","300",false,"A",e("same","300","A")),p("2","300",false,"B",e("same","300","B")),p("3","40",false,null,e("none",null,null))),Map.of());
         assertThat(scan.groups()).anyMatch(g->g.kind().equals("IMAGE")&&g.result().equals("EXCESS"));
-        assertThat(scan.groups()).anyMatch(g->g.kind().equals("PAYMENT")&&g.result().equals("MISSING_EVIDENCE"));
+        assertThat(scan.groups()).anyMatch(g->g.kind().equals("PAYMENT")&&g.result().equals("PENDING_RECOGNITION"));
     }
     @Test void reviewBecomesStaleWhenEvidenceChangesAndHiddenPaymentReviewIsNotLeaked() {
         var old=transaction(List.of(p("1","300",false,"A",e("a","300","A"))),"A");
@@ -93,6 +93,18 @@ class PaymentVoucherAuditEngineTest {
         assertThat(scan.groups()).hasSize(3).allMatch(g->g.result().equals("REVIEWED_NORMAL"));
         var changed=PaymentVoucherAuditEngine.scan(List.of(ps.getFirst(),p("2","60",false,null,e("same","100",null))),Map.of(initial.key(),List.of(review)));
         assertThat(changed.groups()).noneMatch(g->g.result().equals("REVIEWED_NORMAL"));
+    }
+
+    @Test void existingImagesAreNotReportedAsMissingVouchers() {
+        var scan=PaymentVoucherAuditEngine.scan(List.of(
+            p("1","189",false,null,e("original",null,null)),
+            p("2","100",false,null),
+            p("3","100",false,null,e("no-number","100",null)),
+            p("4","189",false,null,e("standard","189","4500000266202608037148295716"))),Map.of());
+        assertThat(scan.groups()).anyMatch(g->g.payments().getFirst().id().equals("1")&&g.result().equals("PENDING_RECOGNITION"));
+        assertThat(scan.groups()).anyMatch(g->g.payments().getFirst().id().equals("2")&&g.result().equals("MISSING_EVIDENCE"));
+        assertThat(scan.groups()).anyMatch(g->g.payments().getFirst().id().equals("3")&&g.result().equals("MISSING_TRANSACTION"));
+        assertThat(scan.groups()).anyMatch(g->g.payments().getFirst().id().equals("4")&&g.result().equals("BALANCED"));
     }
 
 }

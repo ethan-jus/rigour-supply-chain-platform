@@ -77,13 +77,13 @@ public final class PaymentVoucherAuditEngine {
         for(var g:groups) if("REVIEWED_NORMAL".equals(g.result()))
             for(var p:g.payments()) if(!p.excluded()) reviewedPayments.putIfAbsent(p.id(),g);
         groups.replaceAll(g->{
-            if(!"PAYMENT".equals(g.kind()) || !"MISSING_EVIDENCE".equals(g.result()) || !g.reviews().isEmpty()) return g;
+            if(!"PAYMENT".equals(g.kind()) || !Set.of("MISSING_EVIDENCE","PENDING_RECOGNITION","MISSING_TRANSACTION").contains(g.result()) || !g.reviews().isEmpty()) return g;
             var reviewed=reviewedPayments.get(g.payments().getFirst().id());
             if(reviewed==null) return g;
             return new AuditGroup(g.key(),g.kind(),g.transactionNo(),g.imageKey(),"REVIEWED_NORMAL",
                 List.of("该回款已在关联合并付款核查中确认正常："+reviewed.reviews().getFirst().note()),g.voucherAmount(),g.allocatedAmount(),g.excessAmount(),g.unresolvedPayments(),g.payments(),g.fingerprint(),reviewed.reviews(),false);
         });
-        List<String> priority=List.of("CONFIRMED_DUPLICATE","EXCESS","AMOUNT_MISMATCH","CONFLICT","REVIEW_REQUIRED","IMAGE_REUSE","PENDING_ALLOCATION","MISSING_EVIDENCE","UNALLOCATED","BALANCED","TOLERATED","REVIEWED_NORMAL");
+        List<String> priority=List.of("CONFIRMED_DUPLICATE","EXCESS","AMOUNT_MISMATCH","CONFLICT","REVIEW_REQUIRED","IMAGE_REUSE","PENDING_ALLOCATION","PENDING_RECOGNITION","MISSING_TRANSACTION","MISSING_EVIDENCE","UNALLOCATED","BALANCED","TOLERATED","REVIEWED_NORMAL");
         groups.sort(Comparator.comparingInt((AuditGroup g)->priority.indexOf(g.result())).thenComparing(AuditGroup::key));
         var counts=new LinkedHashMap<String,Long>();
         for(var status:priority) counts.put(status,groups.stream().filter(g->status.equals(g.result())).count());
@@ -107,12 +107,18 @@ public final class PaymentVoucherAuditEngine {
         if(amounts.size()>1) {result="CONFLICT";reasons.add("同一交易或图片登记了不同的凭证金额，请核对原图和识别结果");}
         else if(excess!=null&&excess.compareTo(AMOUNT_TOLERANCE)>0) {result=rows.stream().filter(p->!p.excluded()).count()>1?"EXCESS":"AMOUNT_MISMATCH";reasons.add("已明确归属到该付款的有效回款合计超出凭证金额；差额也可能来自优惠、抹零或识别偏差，需核对原图");}
         else if(kind.equals("IMAGE")) {result="IMAGE_REUSE";reasons.add("相同原图或附件被多条回款使用，交易单号缺失或不一致");}
+        else if(unresolved>0&&rows.stream().anyMatch(p->!p.excluded()&&evidence(p).stream().anyMatch(e->e.amount()==null))) {result="PENDING_RECOGNITION";reasons.add("已有付款凭证尚未完整识别，暂无法核对回款分配");}
         else if(unresolved>0) {result="PENDING_ALLOCATION";reasons.add("多张凭证或多个交易号尚无法完整解释回款分配，不作金额相符判定");}
-        else if(amount==null) {result="MISSING_EVIDENCE";reasons.add("缺少可确认的凭证付款金额，无法核对上限");}
+        else if(amount==null) {result=rows.stream().anyMatch(p->!p.excluded()&&!evidence(p).isEmpty())?"PENDING_RECOGNITION":"MISSING_EVIDENCE";reasons.add(result.equals("PENDING_RECOGNITION")?"已有付款凭证，金额尚未完整识别，需核对原图":"尚未上传付款凭证，无法核对付款金额");}
         else if(amount.subtract(total).compareTo(AMOUNT_TOLERANCE)>0) {result="UNALLOCATED";reasons.add("凭证金额大于当前权限范围内已关联回款，可能存在未分配或其他范围的订单");}
         else if(total.compareTo(amount)!=0) {result="TOLERATED";reasons.add("回款与凭证金额差额不超过5元，按规则忽略；原始金额保持不变");}
         else {result="BALANCED";reasons.add("当前权限范围内回款与凭证金额相符");}
-        if(kind.equals("PAYMENT")) {result="MISSING_EVIDENCE";reasons.clear();reasons.add("尚无可确认交易单号，无法完成跨单核查");}
+        if(kind.equals("PAYMENT")) {
+            var ev=evidence(rows.getFirst());reasons.clear();
+            if(ev.isEmpty()) {result="MISSING_EVIDENCE";reasons.add("尚未上传付款凭证");}
+            else if(ev.stream().anyMatch(e->e.amount()==null)) {result="PENDING_RECOGNITION";reasons.add("已有付款凭证，金额或交易单号尚未完整识别，需核对原图");}
+            else {result="MISSING_TRANSACTION";reasons.add("已登记凭证金额，尚无完整交易单号，跨单查重需补充或人工核查");}
+        }
         if(rows.stream().map(Payment::customer).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个客户，请核对是否为代付或合并付款");
         if(rows.stream().map(Payment::salesperson).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个业务员，请核对归属");
         if(rows.stream().anyMatch(Payment::excluded)) reasons.add("已取消、已删除及未收款记录仅供追溯，不计入本次金额");
