@@ -34,6 +34,11 @@ public class OrderHistorySyncService {
         return store.sourceOrder(a.tenantId().toString(), c);
     }
 
+    public boolean boundSourceOrder(java.util.UUID connectorId, String sourceNo) {
+        var a = actor(false, true);
+        return store.boundSourceOrder(a.tenantId().toString(), connectorId, sourceNo);
+    }
+
     public Intake cancelSourceOrder(CancelSourceOrder c) {
         var a = actor(true, true);
         return store.cancelSourceOrder(a.tenantId().toString(), a.principalId().toString(), c);

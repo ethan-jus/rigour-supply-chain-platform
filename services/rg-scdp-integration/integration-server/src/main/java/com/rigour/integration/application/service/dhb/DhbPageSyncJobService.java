@@ -40,6 +40,7 @@ public class DhbPageSyncJobService {
                         return t;
                     });
     private final Set<Key> owned = ConcurrentHashMap.newKeySet();
+    private final Map<Key, Completion> pendingCompletions = new ConcurrentHashMap<>();
 
     public DhbPageSyncJobService(
             DhbSyncOrchestrationService delegate, DhbPageSyncJobStore store, Clock clock) {
@@ -93,14 +94,12 @@ public class DhbPageSyncJobService {
                                                             stage,
                                                             clock.instant()),
                                             true);
-                            store.finish(
-                                    key.tenant(),
-                                    key.id(),
+                            complete(key, new Completion(
                                     "FAILED".equals(result.status()) ? "FAILED" : "SUCCEEDED",
                                     "SUCCEEDED".equals(result.status()) ? "同步结束，请查看各项结果"
                                             : "扫描结束，仍有失败或待核对项，请查看各项结果；不代表全部更新成功",
                                     result,
-                                    clock.instant());
+                                    clock.instant()));
                         } catch (RuntimeException error) {
                             log.error(
                                     "订货宝后台同步结束异常 jobId={} type={}",
@@ -113,20 +112,18 @@ public class DhbPageSyncJobService {
                                             instanceof
                                             com.rigour.integration.application.port.out
                                                     .CrmDhbDomainSyncClient.OutcomeUnknown;
-                            store.finish(
-                                    key.tenant(),
-                                    key.id(),
+                            complete(key, new Completion(
                                     uncertain ? "UNKNOWN" : "FAILED",
                                     uncertain ? "跨服务状态暂不可确认，请核对后台任务，勿重复提交" : "后台执行失败，请查看同步批次问题后重试",
                                     null,
-                                    clock.instant());
+                                    clock.instant()));
                         } finally {
                             owned.remove(key);
                         }
                     });
         } catch (RejectedExecutionException full) {
             owned.remove(key);
-            store.finish(key.tenant(), key.id(), "FAILED", "后台任务队列已满，本次未执行", null, clock.instant());
+            complete(key, new Completion("FAILED", "后台任务队列已满，本次未执行", null, clock.instant()));
         }
         return observed(caller.tenantId(), store.find(caller.tenantId(), requestId).orElseThrow());
     }
@@ -168,12 +165,29 @@ public class DhbPageSyncJobService {
     }
 
     private void beat() {
+        pendingCompletions.forEach(this::persistCompletion);
         for (var key : owned)
             try {
                 store.heartbeat(key.tenant(), key.id(), clock.instant());
             } catch (RuntimeException e) {
                 log.warn("同步任务心跳更新失败 jobId={}", key.id());
             }
+    }
+
+    private void complete(Key key, Completion completion) {
+        // 业务执行已结束；数据库暂不可用时只重试同一份结束回执，不重跑业务。
+        pendingCompletions.put(key, completion);
+        persistCompletion(key, completion);
+    }
+
+    private void persistCompletion(Key key, Completion completion) {
+        try {
+            store.finish(key.tenant(), key.id(), completion.status(), completion.stage(),
+                    completion.result(), completion.finishedAt());
+            pendingCompletions.remove(key, completion);
+        } catch (RuntimeException error) {
+            log.warn("同步任务结束状态暂未写入，将重试 jobId={} status={}", key.id(), completion.status());
+        }
     }
 
     @PreDestroy
@@ -183,4 +197,5 @@ public class DhbPageSyncJobService {
     }
 
     private record Key(UUID tenant, UUID id) {}
+    private record Completion(String status, String stage, DhbSyncOrchestrationResult result, Instant finishedAt) {}
 }

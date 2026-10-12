@@ -20,6 +20,10 @@ public class OrderHistorySyncController implements OrderHistorySyncApi {
         return ApiResponse.success(service.overview(id));
     }
 
+    public ApiResponse<Boolean> boundSourceOrder(java.util.UUID connectorId, String sourceNo) {
+        return ApiResponse.success(service.boundSourceOrder(connectorId, sourceNo));
+    }
+
     public ApiResponse<Intake> sourceOrder(SourceOrder c) {
         return ApiResponse.success(service.sourceOrder(c));
     }

@@ -12,6 +12,9 @@ public interface OrderHistorySyncApi {
     @GetMapping(BASE)
     ApiResponse<StoreView> overview(@RequestParam(required = false) Long customerId);
 
+    @GetMapping(BASE + "/source-orders/bound")
+    ApiResponse<Boolean> boundSourceOrder(@RequestParam java.util.UUID connectorId, @RequestParam String sourceNo);
+
     @PostMapping(BASE + "/source-orders")
     ApiResponse<Intake> sourceOrder(@RequestBody SourceOrder command);
 

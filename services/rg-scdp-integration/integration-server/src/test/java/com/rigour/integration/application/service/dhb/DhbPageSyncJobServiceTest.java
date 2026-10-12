@@ -78,6 +78,33 @@ class DhbPageSyncJobServiceTest {
     }
 
     @Test
+    void completionWriteFailureRetainsSuccessfulResultAndNeverRerunsBusinessWork() throws Exception {
+        var delegate = mock(DhbSyncOrchestrationService.class);
+        var store = mock(DhbPageSyncJobStore.class);
+        var failedWrite = new CountDownLatch(1);
+        var result = new DhbSyncOrchestrationResult(id, "SUCCEEDED", "test", now, now, List.of());
+        when(store.reserve(eq(tenant), eq(id), any(), any())).thenReturn(job("QUEUED", now));
+        when(store.claim(eq(tenant), eq(id), any())).thenReturn(true);
+        when(store.find(tenant, id)).thenReturn(Optional.of(job("RUNNING", now)));
+        when(delegate.runPage(any(), any(), any(), eq(true))).thenReturn(result);
+        doAnswer(call -> { failedWrite.countDown(); throw new org.springframework.dao.DataAccessResourceFailureException("database unavailable"); })
+                .doNothing().when(store).finish(eq(tenant), eq(id), eq("SUCCEEDED"), anyString(), eq(result), eq(now));
+        var service = new DhbPageSyncJobService(delegate, store, Clock.fixed(now, ZoneOffset.UTC));
+        try {
+            service.start(caller(tenant), id, command());
+            assertThat(failedWrite.await(2, TimeUnit.SECONDS)).isTrue();
+            var beat = DhbPageSyncJobService.class.getDeclaredMethod("beat");
+            beat.setAccessible(true);
+            beat.invoke(service);
+            verify(store, timeout(2000).times(2)).finish(eq(tenant), eq(id), eq("SUCCEEDED"), anyString(), eq(result), eq(now));
+            verify(store, never()).finish(any(), any(), eq("FAILED"), any(), any(), any());
+            verify(delegate, times(1)).runPage(any(), any(), any(), eq(true));
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test
     void staleHeartbeatIsUnknownWithoutReleasingOrFailingOriginalTask() {
         var delegate = mock(DhbSyncOrchestrationService.class);
         var store = mock(DhbPageSyncJobStore.class);

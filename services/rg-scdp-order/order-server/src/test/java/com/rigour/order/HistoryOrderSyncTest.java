@@ -1167,6 +1167,55 @@ class HistoryOrderSyncTest {
     }
 
     @Test
+    void boundSourceLookupRequiresSameTenantConnectorAndLiveLinkedCustomer() {
+        order(1, 1, "1000", "0", "10");
+        intake("D1", 1, "1000", "10");
+        assertThat(store.boundSourceOrder(tenant, connector, "D1")).isFalse();
+        bind(List.of("D1"), List.of(base(1, "0")));
+        assertThat(store.boundSourceOrder(tenant, connector, "D1")).isTrue();
+        assertThat(store.boundSourceOrder(UUID.randomUUID().toString(), connector, "D1")).isFalse();
+        assertThat(store.boundSourceOrder(tenant, UUID.randomUUID(), "D1")).isFalse();
+        db.update("UPDATE order_sales_order SET customer_id=2");
+        assertThat(store.boundSourceOrder(tenant, connector, "D1")).isFalse();
+        db.update("UPDATE order_sales_order SET customer_id=1,deleted=1");
+        assertThat(store.boundSourceOrder(tenant, connector, "D1")).isFalse();
+    }
+
+    @Test
+    void newReceiptUsesVerifiedNetBaselineInsteadOfArchivedGrossReceipts() {
+        order(1, 1, "1176", "592.80", "10");
+        db.update("UPDATE order_sales_order SET source_system_code='DINGHUOBAO',source_order_no='D1'");
+        intake("D1", 1, "1176", "10");
+        db.update("UPDATE order_sync_source SET state='NEW'");
+        pay(receipt("R1", "D1", "1176", "CONFIRMED", "h1"));
+        db.update("UPDATE order_sync_receipt SET state='BASELINE_COVERED'");
+        db.update("INSERT INTO order_sync_receipt(tenant_id,connector_id,receipt_no,source_order_no,customer_id,amount,occurred_at,source_status,checksum,state)"
+                + " VALUES(?,?,'R2','D1',1,583.20,?,'CONFIRMED','h2','BASELINE_COVERED')",
+                tenant, connector.toString(), java.sql.Timestamp.from(paidAt));
+        db.update("INSERT INTO order_payment_record(id,tenant_id,connector_id,source_system_code,source_record_id,source_document_no,order_id,customer_id,paid_amount,payment_status_code,payment_time,deleted)"
+                + " VALUES(1,?,?,'DINGHUOBAO','R1','R1',1,1,592.80,'CHECKED',?,0)",
+                tenant, connector.toString(), java.time.LocalDateTime.ofInstant(paidAt, java.time.ZoneOffset.UTC));
+
+        db.update("UPDATE order_sales_order SET paid_amount=0");
+        assertThatThrownBy(() -> pay(receipt("R3", "D1", "583.20", "CONFIRMED", "h3")))
+                .isInstanceOf(BusinessException.class);
+        db.update("UPDATE order_sales_order SET paid_amount=592.80");
+        db.update("UPDATE order_payment_record SET source_record_id='unmatched'");
+        assertThatThrownBy(() -> pay(receipt("R3", "D1", "583.20", "CONFIRMED", "h3")))
+                .isInstanceOf(BusinessException.class);
+        db.update("UPDATE order_payment_record SET source_record_id='R1'");
+        assertThat(pay(receipt("R3", "D1", "583.20", "CONFIRMED", "h3")).state()).isEqualTo("NEW");
+        assertThatThrownBy(() -> pay(receipt("R4", "D1", "0.01", "CONFIRMED", "h4")))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CONFLICT));
+        assertThat(paid(1)).isEqualByComparingTo("592.80");
+        assertThat(db.queryForObject("SELECT paid_amount FROM order_payment_record WHERE id=1", BigDecimal.class))
+                .isEqualByComparingTo("592.80");
+        assertThat(db.queryForObject("SELECT payment_time FROM order_payment_record WHERE id=1", java.sql.Timestamp.class))
+                .isEqualTo(java.sql.Timestamp.valueOf(java.time.LocalDateTime.ofInstant(paidAt, java.time.ZoneOffset.UTC)));
+    }
+
+    @Test
     void newReceiptOverSourceAmountReturnsConflictWithoutWritingCash() {
         intake("D1", 1, "1000", "10");
         assertThatThrownBy(() -> pay(receipt("R1", "D1", "1001", "CONFIRMED", "h1")))

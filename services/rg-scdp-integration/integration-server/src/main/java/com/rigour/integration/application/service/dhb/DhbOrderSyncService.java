@@ -670,7 +670,9 @@ public final class DhbOrderSyncService {
                     var mapped = store.findActiveMapping(caller.tenantId(), task.connectorId(),
                             SOURCE_OBJECT_SALES_ORDER, sourceOrderNo);
                     // 已关联历史单仍接收金额和状态变化；Order 保留原业务日期和回款凭证。
-                    if (mapped == null || mapped.internalObjectId() == null) return ProjectionOutcome.DUPLICATE;
+                    if ((mapped == null || mapped.internalObjectId() == null)
+                            && !orderProjectionClient.boundSourceOrder(orderServiceCaller(caller.tenantId()),
+                                    task.connectorId(), sourceOrderNo)) return ProjectionOutcome.DUPLICATE;
                 }
             }
             if (isCancelled(dhbOrderStatusCode(firstNonBlank(summary.status(),
@@ -3795,6 +3797,8 @@ public final class DhbOrderSyncService {
     static String receiptIntakeStatus(DhbClient.Receipt receipt) {
         if(receiptCancelled(receipt==null?null:receipt.status()))return "CANCELLED";
         if(receipt==null)return "UNKNOWN";
+        // 接口以正数返回退款红冲；未经核实不能把该正数投影为新增收款。
+        if("Refund_Red_Reversal".equalsIgnoreCase(receipt.paymentMethod()))return "REFUND_REVIEW";
         if(receipt.status()==null||receipt.status().isBlank())return "UNKNOWN";
         return verifiedReceiptStatus(receipt.status());
     }

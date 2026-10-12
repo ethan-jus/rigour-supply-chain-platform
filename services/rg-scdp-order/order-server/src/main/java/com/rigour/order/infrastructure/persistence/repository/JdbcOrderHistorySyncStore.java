@@ -94,6 +94,17 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 id);
     }
 
+    public boolean boundSourceOrder(String t, UUID connector, String sourceNo) {
+        require(connector != null, "来源连接器缺失");
+        id(sourceNo);
+        return jdbc.queryForObject("SELECT COUNT(*) FROM order_sync_source s"
+                + " JOIN order_history_member m ON m.tenant_id=s.tenant_id AND m.group_id=s.group_id"
+                + " JOIN order_sales_order o ON o.tenant_id=m.tenant_id AND o.id=m.order_id AND o.deleted=0"
+                + " WHERE s.tenant_id=? AND s.connector_id=? AND s.source_no=?"
+                + " AND s.state IN ('BOUND','SOURCE_CHANGED_REVIEW') AND o.customer_id=s.customer_id",
+                Long.class, t, connector.toString(), sourceNo) > 0;
+    }
+
     public StoreView overview(String t, Long c) {
         String where = c == null ? "" : " AND customer_id=?";
         Object[] args = c == null ? new Object[] {t} : new Object[] {t, c};
@@ -935,10 +946,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
             return new Intake("CANCELLED".equals(c.status()) ? "CANCELLED" : "SYNCED", group, null);
         if (sameFacts && !"CANCELLED".equals(text(old, "source_status"))) {
             if (receivedReceipt(c.status())) {
-                BigDecimal other = jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM order_sync_receipt"
-                        + " WHERE tenant_id=? AND connector_id=? AND source_order_no=? AND receipt_no<>?"
-                        + " AND source_status IN ('RECEIVED','CONFIRMED')", BigDecimal.class, t, c.connectorId().toString(),
-                        c.sourceOrderNo(), c.receiptNo());
+                BigDecimal other = sourceReceivedAmount(t, c, sources.getFirst());
                 sameFacts = other.add(c.amount()).compareTo(money(sources.getFirst(), "amount")) <= 0;
             }
             var preserved = new Receipt(c.connectorId(), c.receiptNo(), c.sourceOrderNo(), c.customerId(),
@@ -1012,16 +1020,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 && Objects.equals(old.getFirst().get("customer_id"), customer)
                 && Objects.equals(text(old.getFirst(), "source_status"), c.status());
         if (!sources.isEmpty() && receivedReceipt(c.status()) && !coveredReplay) {
-            var received =
-                    jdbc.queryForObject(
-                            "SELECT COALESCE(SUM(amount),0) FROM order_sync_receipt WHERE"
-                                + " tenant_id=? AND connector_id=? AND source_order_no=? AND"
-                                + " receipt_no<>? AND source_status IN ('RECEIVED','CONFIRMED')",
-                            BigDecimal.class,
-                            t,
-                            c.connectorId().toString(),
-                            c.sourceOrderNo(),
-                            c.receiptNo());
+            var received = sourceReceivedAmount(t, c, sources.getFirst());
             if (received.add(c.amount()).compareTo(money(sources.getFirst(), "amount")) > 0)
                 throw new BusinessException(ErrorCode.CONFLICT,
                         "该来源订单累计回款超过来源订单额，请核实重复款或预收款用途", List.of());
@@ -1256,6 +1255,45 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
         }
         return new Intake(
                 state, group, "ALLOCATION_PENDING".equals(state) ? "已归门店组，待确认组内核销" : "回款来源已保存");
+    }
+
+    private BigDecimal sourceReceivedAmount(String t, Receipt c, Map<String, Object> source) {
+        var receipts = jdbc.queryForList("SELECT receipt_no,amount,state FROM order_sync_receipt"
+                + " WHERE tenant_id=? AND connector_id=? AND source_order_no=?"
+                + " AND source_status IN ('RECEIVED','CONFIRMED')",
+                t, c.connectorId().toString(), c.sourceOrderNo());
+        BigDecimal total = receipts.stream().filter(r -> !c.receiptNo().equals(text(r, "receipt_no")))
+                .map(r -> money(r, "amount")).reduce(BigDecimal.ZERO, BigDecimal::add);
+        var covered = receipts.stream().filter(r -> "BASELINE_COVERED".equals(text(r, "state")))
+                .map(r -> text(r, "receipt_no")).collect(java.util.stream.Collectors.toSet());
+        if (!"NEW".equals(text(source, "state")) || covered.isEmpty() || covered.contains(c.receiptNo())) return total;
+        // 已人工对账的毛款/红冲归档，以同一来源订单可完整追溯的实际净回款校验后续补款。
+        // 未关联、头明细不一致或缺少来源的记录仍用原有限额，不能将未知款当作零。
+        var orders = jdbc.queryForList("SELECT id,paid_amount,customer_id FROM order_sales_order"
+                + " WHERE tenant_id=? AND source_system_code='DINGHUOBAO' AND source_order_no=? AND deleted=0 FOR UPDATE",
+                t, c.sourceOrderNo());
+        if (orders.size() != 1 || !Objects.equals(orders.getFirst().get("customer_id"), c.customerId())) return total;
+        var order = orders.getFirst();
+        var paid = jdbc.queryForList("SELECT p.paid_amount,p.customer_id,p.connector_id,p.source_system_code,r.receipt_no,r.source_status"
+                + " FROM order_payment_record p LEFT JOIN order_sync_receipt r ON r.tenant_id=p.tenant_id"
+                + " AND r.connector_id=p.connector_id AND r.receipt_no=COALESCE(p.source_record_id,p.source_document_no)"
+                + " AND r.source_order_no=? WHERE p.tenant_id=? AND p.order_id=? AND p.deleted=0"
+                + " AND p.payment_status_code IN ('RECEIVED','CHECKED')",
+                c.sourceOrderNo(), t, num(order, "id"));
+        if (paid.isEmpty() || paid.stream().anyMatch(p -> text(p, "receipt_no") == null
+                || !c.connectorId().toString().equals(text(p, "connector_id"))
+                || !"DINGHUOBAO".equals(text(p, "source_system_code"))
+                || !Objects.equals(p.get("customer_id"), c.customerId())
+                || !receivedReceipt(text(p, "source_status")))
+                || paid.stream().map(p -> money(p, "paid_amount")).reduce(BigDecimal.ZERO, BigDecimal::add)
+                        .compareTo(money(order, "paid_amount")) != 0) return total;
+        var coveredPayments = paid.stream().filter(p -> covered.contains(text(p, "receipt_no"))).toList();
+        if (coveredPayments.isEmpty()) return total;
+        BigDecimal gross = receipts.stream().filter(r -> covered.contains(text(r, "receipt_no")))
+                .map(r -> money(r, "amount")).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal net = coveredPayments.stream().map(p -> money(p, "paid_amount"))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        return net.signum() >= 0 && net.compareTo(gross) <= 0 ? total.subtract(gross).add(net) : total;
     }
 
     private boolean hasManagedReceiptBaseline(String t, long orderId) {

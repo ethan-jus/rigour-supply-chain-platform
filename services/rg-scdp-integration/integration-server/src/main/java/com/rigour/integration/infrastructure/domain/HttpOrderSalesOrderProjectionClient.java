@@ -529,6 +529,20 @@ public final class HttpOrderSalesOrderProjectionClient implements OrderSalesOrde
         return historyIntake(caller, "/source-orders/cancel", command);
     }
 
+    @Override
+    public boolean boundSourceOrder(CallerIdentity caller, UUID connectorId, String sourceNo) {
+        requireCaller(caller);
+        URI uri = UriComponentsBuilder.fromUri(baseUri)
+                .path(com.rigour.order.api.v1.OrderHistorySyncApi.BASE + "/source-orders/bound")
+                .queryParam("connectorId", connectorId).queryParam("sourceNo", sourceNo).build().encode().toUri();
+        ApiResponse<Boolean> response = restClient.get().uri(uri).accept(MediaType.APPLICATION_JSON)
+                .headers(headers -> signedHeaders("GET", uri, caller).forEach(headers::set))
+                .header(RequestHeaders.REQUEST_ID, requestId())
+                .exchange((request, httpResponse) -> SignedDomainRequest.readResponse(httpResponse,
+                        new TypeReference<ApiResponse<Boolean>>() {}, "历史订单关联查询"));
+        return Boolean.TRUE.equals(SignedDomainRequest.required(response, "Order历史订单关联查询"));
+    }
+
     public com.rigour.order.api.v1.model.HistorySyncModels.Intake registerSourceOrder(CallerIdentity caller,
             com.rigour.order.api.v1.model.HistorySyncModels.SourceOrder command) {
         return historyIntake(caller,"/source-orders",command);

@@ -6,6 +6,8 @@ import com.rigour.order.api.v1.model.HistorySyncModels.*;
 public interface OrderHistorySyncStore {
     StoreView overview(String tenant, Long customerId);
 
+    boolean boundSourceOrder(String tenant, java.util.UUID connectorId, String sourceNo);
+
     Intake sourceOrder(String tenant, SourceOrder c);
 
     Intake cancelSourceOrder(String tenant, String actor, CancelSourceOrder c);

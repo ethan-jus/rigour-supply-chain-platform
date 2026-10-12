@@ -15,6 +15,16 @@ import java.util.*;
 
 class DhbScheduledHistoryProtectionTest {
     @ParameterizedTest
+    @ValueSource(strings = {"pend_receipted", "canceled"})
+    void refundRedReversalCannotBecomePositiveReceivedCash(String status) {
+        var receipt = new DhbClient.Receipt("R1", "R1", "D1", null, null, "9", "Refund_Red_Reversal",
+                new BigDecimal("583.20"), status, Instant.now(), Instant.now(), Instant.now(),
+                null, null, null, null, null, Map.of());
+        assertThat(DhbOrderSyncService.receiptIntakeStatus(receipt))
+                .isEqualTo("canceled".equals(status) ? "CANCELLED" : "REFUND_REVIEW");
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"order", "payment"})
     void historicalBusinessDateIsExcludedBeforeAnyWriteEvenIfOperationIsAfterCutover(String object)
             throws Exception {
@@ -120,7 +130,46 @@ class DhbScheduledHistoryProtectionTest {
             outcome = method.invoke(service, actor, task, UUID.randomUUID(), data);
         }
         assertThat(outcome).isEqualTo(DhbOrderSyncService.ProjectionOutcome.DUPLICATE);
-        verifyNoInteractions(store, client, projection, hr);
+        if (object.equals("order")) {
+            verify(store).findActiveMapping(tenant, task.connectorId(), "SALES_ORDER", "D1");
+            verify(projection).boundSourceOrder(any(), eq(task.connectorId()), eq("D1"));
+            verifyNoMoreInteractions(store, projection);
+            verifyNoInteractions(client, hr);
+        } else verifyNoInteractions(store, client, projection, hr);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"cancelled", "finished"})
+    void boundHistoryWithoutIntegrationMappingStillReceivesCancellationOrZeroSettlement(String status) throws Exception {
+        var tenant = UUID.randomUUID();
+        var actor = new CallerIdentity("SERVICE", UUID.randomUUID(), tenant, null, null,
+                UUID.randomUUID(), 0, 0, 0, Set.of("DHB_PROTECT_HISTORY"), Set.of());
+        var task = new DhbSyncStore.SyncTaskContext(tenant, UUID.randomUUID(), UUID.randomUUID(),
+                "orders", "ORDER", "ACTIVE", "https://example.test", "test", "ACTIVE", 100, 1, 0, true);
+        var store = mock(DhbSyncStore.class);
+        var client = mock(DhbClient.class);
+        var projection = mock(OrderSalesOrderProjectionClient.class);
+        var service = new DhbOrderSyncService(store, client, projection, mock(HrDhbStaffSyncClient.class));
+        var old = Instant.parse("2026-08-27T00:00:00Z");
+        var updated = Instant.parse("2026-10-09T09:55:52Z");
+        var summary = new DhbClient.OrderSummary("D1", "D1", status, BigDecimal.ZERO, old, updated,
+                null, null, Map.of("OrderDate", old.getEpochSecond()));
+        when(projection.boundSourceOrder(any(), eq(task.connectorId()), eq("D1"))).thenReturn(true);
+        when(store.persistRawObject(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new DhbSyncStore.RawObjectPersistResult(UUID.randomUUID(), "hash", true));
+        when(projection.cancelSourceOrder(any(), any()))
+                .thenReturn(new com.rigour.order.api.v1.model.HistorySyncModels.Intake("CANCELLED", "group", null));
+        var detail = mock(DhbClient.OrderDetail.class);
+        when(detail.status()).thenReturn(status);
+        when(detail.attributes()).thenReturn(Map.of("DiscountTotal", BigDecimal.ZERO));
+        when(client.getOrderContent(any(), eq("D1"))).thenReturn(detail);
+        var method = DhbOrderSyncService.class.getDeclaredMethod("projectOrder", CallerIdentity.class,
+                DhbSyncStore.SyncTaskContext.class, UUID.class, DhbClient.OrderSummary.class, Map.class, Map.class);
+        method.setAccessible(true);
+        assertThat(method.invoke(service, actor, task, UUID.randomUUID(), summary, new HashMap<>(), new HashMap<>()))
+                .isEqualTo(DhbOrderSyncService.ProjectionOutcome.CHANGED);
+        verify(projection).cancelSourceOrder(any(), argThat(c -> c.sourceNo().equals("D1")));
+        verify(projection, never()).createSalesOrder(any(), any());
     }
     @ParameterizedTest
     @ValueSource(strings = {"SYNCED", "HISTORY_REVIEW", "SOURCE_CHANGED_REVIEW", "STALE"})
