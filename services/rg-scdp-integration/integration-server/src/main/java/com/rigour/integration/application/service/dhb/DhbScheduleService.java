@@ -5,12 +5,15 @@ import com.rigour.shared.context.*;
 import com.rigour.shared.core.scheduling.*;
 
 import org.springframework.stereotype.Service;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.*;
 import java.util.*;
 
 @Service
 public class DhbScheduleService {
+    private static final Logger log = LoggerFactory.getLogger(DhbScheduleService.class);
     private final SyncScheduleStore schedules;
     private final DhbPageSyncJobStore jobs;
     private final DhbPageSyncJobService worker;
@@ -81,13 +84,8 @@ public class DhbScheduleService {
             var job = jobs.find(UUID.fromString(entry.tenant()), UUID.fromString(p.runningJobId()));
             if (job.isEmpty()) {
                 if (p.lastStartedAt().isBefore(clock.instant().minusSeconds(120)))
-                    schedules.finish(
-                            entry.tenant(),
-                            p.key(),
-                            p.runningJobId(),
-                            "UNKNOWN",
-                            "任务提交状态待核实，已暂停自动重试",
-                            clock.instant());
+                    // 工作线程必须先持久化任务并原子认领；重试同一编号不会重复执行业务。
+                    submitScheduled(entry.tenant(), p.key(), UUID.fromString(p.runningJobId()));
                 continue;
             }
             var j = job.get();
@@ -117,28 +115,21 @@ public class DhbScheduleService {
             var id = UUID.randomUUID();
             if (!schedules.claim(
                     entry.tenant(), p.key(), p.version(), id.toString(), clock.instant())) continue;
-            try {
-                var job =
-                        worker.startScheduled(
-                                UUID.fromString(entry.tenant()), id, UUID.fromString(p.key()));
-                if (!job.jobId().equals(id))
-                    schedules.finish(
-                            entry.tenant(),
-                            p.key(),
-                            id.toString(),
-                            "SKIPPED",
-                            "连接器已有同步任务，本轮跳过",
-                            clock.instant());
-            } catch (RuntimeException error) {
-                // 提交回执异常时可能已经进入工作线程，不能推断未执行。
-                schedules.finish(
-                        entry.tenant(),
-                        p.key(),
-                        id.toString(),
-                        "UNKNOWN",
-                        "任务提交结果待核实，已暂停自动重试",
-                        clock.instant());
-            }
+            submitScheduled(entry.tenant(), p.key(), id);
+        }
+    }
+
+    private void submitScheduled(String tenant, String connector, UUID id) {
+        try {
+            var job = worker.startScheduled(UUID.fromString(tenant), id, UUID.fromString(connector));
+            if (!job.jobId().equals(id))
+                schedules.finish(tenant, connector, id.toString(), "SKIPPED",
+                        "连接器已有同步任务，本轮跳过", clock.instant());
+        } catch (RuntimeException error) {
+            log.warn("订货宝任务提交回执异常 jobId={}", id, error);
+            // 已持久化的任务仍按真实状态核对；只有任务记录缺失才重试同一编号。
+            schedules.finish(tenant, connector, id.toString(), "UNKNOWN",
+                    "任务提交结果待核实，已暂停自动重试", clock.instant());
         }
     }
 }

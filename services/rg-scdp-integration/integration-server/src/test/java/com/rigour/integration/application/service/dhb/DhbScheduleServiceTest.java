@@ -106,25 +106,60 @@ class DhbScheduleServiceTest {
         verifyNoInteractions(worker);
     }
 
+    private UUID missingJob(long age) {
+        var token = UUID.randomUUID();
+        when(store.running()).thenReturn(List.of(new SyncScheduleStore.Entry(
+                tenant.toString(), plan(connector.toString(), token.toString(), now.minusSeconds(age)), now)));
+        return token;
+    }
+
+    private com.rigour.integration.api.v1.model.DhbPageSyncJob job(UUID id, String status) {
+        return new com.rigour.integration.api.v1.model.DhbPageSyncJob(
+                id, connector, "BUSINESS_CHAIN", status, "test", now.minusSeconds(300),
+                now.minusSeconds(300), null, null);
+    }
+
     @Test
-    void missingJobAfterGracePeriodIsHeldUnknownNotResubmitted() {
-        var token = UUID.randomUUID().toString();
-        when(store.running())
-                .thenReturn(
-                        List.of(
-                                new SyncScheduleStore.Entry(
-                                        tenant.toString(),
-                                        plan(connector.toString(), token, now.minusSeconds(121)),
-                                        now)));
+    void missingJobRetriesOriginalIdAfterGracePeriod() {
+        var token = missingJob(121);
+        when(worker.startScheduled(tenant, token, connector)).thenReturn(job(token, "RUNNING"));
         service.tick();
-        verify(store)
-                .finish(
-                        eq(tenant.toString()),
-                        eq(connector.toString()),
-                        eq(token),
-                        eq("UNKNOWN"),
-                        anyString(),
-                        eq(now));
+        verify(worker).startScheduled(tenant, token, connector);
+        verify(store, never()).finish(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void missingJobWithinGracePeriodDoesNotSubmit() {
+        missingJob(119);
+        service.tick();
         verifyNoInteractions(worker);
+    }
+
+    @Test
+    void failedMissingJobRetryRetainsOriginalReservation() {
+        var token = missingJob(121);
+        when(worker.startScheduled(tenant, token, connector)).thenThrow(new IllegalStateException("database unavailable"));
+        service.tick();
+        verify(store).finish(eq(tenant.toString()), eq(connector.toString()), eq(token.toString()),
+                eq("UNKNOWN"), anyString(), eq(now));
+    }
+
+    @Test
+    void anotherActiveJobSkipsOnlyEmptyReservation() {
+        var token = missingJob(121);
+        when(worker.startScheduled(tenant, token, connector)).thenReturn(job(UUID.randomUUID(), "RUNNING"));
+        service.tick();
+        verify(store).finish(eq(tenant.toString()), eq(connector.toString()), eq(token.toString()),
+                eq("SKIPPED"), anyString(), eq(now));
+    }
+
+    @Test
+    void persistedJobWithStaleHeartbeatIsNeverResubmitted() {
+        var token = missingJob(300);
+        when(jobs.find(tenant, token)).thenReturn(Optional.of(job(token, "RUNNING")));
+        service.tick();
+        verifyNoInteractions(worker);
+        verify(store).finish(eq(tenant.toString()), eq(connector.toString()), eq(token.toString()),
+                eq("UNKNOWN"), anyString(), eq(now));
     }
 }
