@@ -389,10 +389,15 @@ public final class DhbOrderSyncService {
                 if (selectedScope == null || "SALES_ORDER".equals(selectedScope)) {
                 PageRequest pageRequest = PageRequest.first(pageSize);
                 int pages = 0;
+                Long expectedTotal = null;
                 while (true) {
                     Page<OrderSummary> page = client.getOrders(task.connector(), new OrderQuery(
                             pageRequest, "all", null, timeWindow(window),
                             "all", "all", null, null));
+                    // 来源在扫描期间更新会移出固定时间窗口，偏移分页可能跳过尚未读取的订单。
+                    if (expectedTotal != null && expectedTotal.longValue() != page.total())
+                        throw new IllegalStateException("DHB_PAGE_TOTAL_CHANGED: 来源订单数量在分页期间变化，未推进游标，下次重试原窗口");
+                    expectedTotal = page.total();
                     pages++;
                     counts.fetched += page.items().size();
                     store.persistOrderPage(caller.tenantId(), taskId, started.runId(),
