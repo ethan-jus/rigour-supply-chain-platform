@@ -75,6 +75,10 @@ public final class HistorySyncModels {
             Instant updatedAt,
             String checksum) {}
 
+    /** 人工核实已退出销售回款的取消款或退款红冲，不改动销售入账金额。 */
+    public record ReceiptReview(UUID connectorId, String receiptNo, int revision,
+                                String pendingChecksum, String evidence) {}
+
     public record Allocation(long orderId, BigDecimal amount) {}
 
     public record Allocate(

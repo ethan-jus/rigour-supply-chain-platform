@@ -937,7 +937,8 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 && money(old, "amount").compareTo(c.amount()) == 0
                 && Objects.equals(text(old, "source_order_no"), c.sourceOrderNo())
                 && Objects.equals(old.get("customer_id"), c.customerId())
-                && !sources.isEmpty() && !"CANCELLED".equals(text(sources.getFirst(), "state"))
+                && !sources.isEmpty() && (!"CANCELLED".equals(text(sources.getFirst(), "state"))
+                    || "CANCELLED".equals(c.status()))
                 && Objects.equals(text(sources.getFirst(), "group_id"), group)
                 && Objects.equals(sources.getFirst().get("customer_id"), c.customerId());
         if (sameFacts && Objects.equals(text(old, "source_status"), c.status())
@@ -972,6 +973,60 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                     + " WHERE tenant_id=? AND connector_id=? AND receipt_no=?", JSON.writeValueAsString(c),
                     c.checksum(), t, c.connectorId().toString(), c.receiptNo());
         return new Intake("SOURCE_CHANGED_REVIEW", group, "历史回款金额、关联或状态需核对，已保留原日期及入账事实");
+    }
+
+    /** 仅关闭有核实依据且不再占用销售回款的来源记录，保留原金额、日期与凭证。 */
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Intake reviewReceiptExclusion(String t, String actor, ReceiptReview c) {
+        require(c != null && c.connectorId() != null, "收款来源连接器缺失");
+        HistorySyncRules.evidence(c.evidence());
+        var old = one("SELECT * FROM order_sync_receipt WHERE tenant_id=? AND connector_id=?"
+                + " AND receipt_no=? FOR UPDATE", t, c.connectorId().toString(), c.receiptNo());
+        require(num(old, "revision") == c.revision() && c.pendingChecksum() != null
+                && c.pendingChecksum().equals(text(old, "pending_checksum"))
+                && old.get("pending_payload") != null, "来源版本已变化，请重新核对");
+        var next = JSON.readValue(text(old, "pending_payload"), Receipt.class);
+        require(c.connectorId().equals(next.connectorId()) && c.receiptNo().equals(next.receiptNo())
+                && c.pendingChecksum().equals(next.checksum())
+                && money(old, "amount").compareTo(next.amount()) == 0
+                && Objects.equals(text(old, "source_order_no"), next.sourceOrderNo())
+                && Objects.equals(instant(old.get("occurred_at")), next.occurredAt())
+                && (next.customerId() == null || Objects.equals(old.get("customer_id"), next.customerId())),
+                "来源金额、日期或关联有变化，不能直接关闭");
+        boolean cancelled = "CANCELLED".equals(next.status());
+        require(cancelled || ("REFUND_REVIEW".equals(next.status()) && next.sourceOrderNo() == null),
+                "仅支持已取消款及无销售订单关联的退款红冲核实");
+        if (cancelled) {
+            var sources = source(t, c.connectorId(), next.sourceOrderNo(), true);
+            require(!sources.isEmpty() && "CANCELLED".equals(text(sources.getFirst(), "state")),
+                    "来源订单尚未退出有效统计，不能直接关闭取消款");
+        }
+        var active = jdbc.queryForList("SELECT id FROM order_payment_record WHERE tenant_id=? AND connector_id=?"
+                + " AND source_system_code='DINGHUOBAO' AND (source_record_id=? OR source_document_no=?)"
+                + " AND deleted=0 FOR UPDATE", t, c.connectorId().toString(), c.receiptNo(), c.receiptNo());
+        var allocations = jdbc.queryForList("SELECT * FROM order_sync_allocation WHERE tenant_id=?"
+                + " AND connector_id=? AND receipt_no=? FOR UPDATE", t, c.connectorId().toString(), c.receiptNo());
+        require(active.isEmpty() && allocations.isEmpty(), "仍存在有效回款或核销，需先核对入账，不可直接关闭");
+        var funds = jdbc.queryForList("SELECT * FROM order_fund_document WHERE tenant_id=? AND connector_id=?"
+                + " AND source_system_code='DINGHUOBAO' AND direction_code='RECEIPT' AND source_document_no=?"
+                + " AND deleted=0 FOR UPDATE", t, c.connectorId().toString(), c.receiptNo());
+        require(cancelled || funds.isEmpty(), "退款红冲存在资金收款单，需先核对资金事实");
+        auditChange(t, c.connectorId(), "RECEIPT_REVIEW", c.receiptNo(), Map.of("receipt", old, "funds", funds),
+                Map.of("actor", actor, "evidence", c.evidence(), "source", next));
+        int revision = c.revision() + 1;
+        jdbc.update("INSERT INTO order_sync_receipt_revision(tenant_id,connector_id,receipt_no,revision,payload,created_at)"
+                + " VALUES(?,?,?,?,?,?)", t, c.connectorId().toString(), c.receiptNo(), revision,
+                JSON.writeValueAsString(old), ts(Instant.now()));
+        String state = cancelled ? "CANCELLED" : "REFUND_RECORDED";
+        jdbc.update("UPDATE order_sync_receipt SET source_status=?,state=?,checksum=?,source_updated_at=?,revision=?,"
+                + "pending_payload=NULL,pending_checksum=NULL WHERE tenant_id=? AND connector_id=? AND receipt_no=?",
+                next.status(), state, next.checksum(), ts(next.updatedAt()), revision, t,
+                c.connectorId().toString(), c.receiptNo());
+        for (var fund : funds)
+            jdbc.update("UPDATE order_fund_document SET document_status_code='CANCELLED',revision=revision+1,"
+                    + "updated_by=?,updated_time=? WHERE tenant_id=? AND id=?",
+                    actor, ts(Instant.now()), t, num(fund, "id"));
+        return new Intake(state, text(old, "group_id"), c.evidence());
     }
 
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
@@ -1041,6 +1096,24 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                     && c.updatedAt() != null
                     && c.updatedAt().isBefore(instant(v.get("source_updated_at"))))
                 return new Intake("STALE", text(v, "group_id"), "旧版本响应已忽略");
+            // 人工核实的退款红冲只承认已核实版本；来源变化必须重新核对。
+            if ("REFUND_RECORDED".equals(text(v, "state"))) {
+                if (v.get("pending_payload") != null) {
+                    var pending = JSON.readValue(text(v, "pending_payload"), Receipt.class);
+                    if (pending.updatedAt() != null && c.updatedAt() != null && c.updatedAt().isBefore(pending.updatedAt()))
+                        return new Intake("STALE", text(v, "group_id"), "旧版本退款响应已忽略");
+                }
+                if (v.get("pending_payload") == null && c.checksum().equals(text(v, "checksum")) && "REFUND_REVIEW".equals(c.status())
+                        && Objects.equals(c.sourceOrderNo(), text(v, "source_order_no"))
+                        && money(v, "amount").compareTo(c.amount()) == 0
+                        && Objects.equals(c.occurredAt(), instant(v.get("occurred_at")))
+                        && (customer == null || Objects.equals(customer, v.get("customer_id"))))
+                    return new Intake("REFUND_RECORDED", text(v, "group_id"), "退款红冲已核实，不计作新增收款");
+                jdbc.update("UPDATE order_sync_receipt SET pending_payload=?,pending_checksum=?,revision=revision+1"
+                        + " WHERE tenant_id=? AND connector_id=? AND receipt_no=?", JSON.writeValueAsString(c),
+                        c.checksum(), t, c.connectorId().toString(), c.receiptNo());
+                return new Intake("SOURCE_CHANGED_REVIEW", text(v, "group_id"), "已核实退款来源变化，需重新核对");
+            }
             if (c.checksum().equals(text(v, "checksum"))
                     && Objects.equals(group, text(v, "group_id"))
                     && Objects.equals(instant(v.get("occurred_at")), c.occurredAt())
@@ -1764,7 +1837,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                             + " 0 END),0) allocation_pending_amount,COALESCE(SUM(CASE WHEN"
                             + " pending_payload IS NOT NULL THEN amount ELSE 0 END),0)"
                             + " changed_review_amount FROM order_sync_receipt WHERE tenant_id=? AND"
-                            + " source_status<>'CANCELLED' AND occurred_at>=? AND occurred_at<?",
+                            + " source_status<>'CANCELLED' AND state<>'REFUND_RECORDED' AND occurred_at>=? AND occurred_at<?",
                         t,
                         from,
                         to);

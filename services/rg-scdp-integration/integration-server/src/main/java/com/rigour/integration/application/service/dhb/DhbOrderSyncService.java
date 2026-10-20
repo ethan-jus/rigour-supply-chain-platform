@@ -1238,7 +1238,7 @@ public final class DhbOrderSyncService {
                 store.markRawProcessed(caller.tenantId(), raw.rawLandingId());
                 return ProjectionOutcome.DUPLICATE;
             }
-            if ("ORDER_CANCELLED".equals(receiptIntake.state())) {
+            if (Set.of("ORDER_CANCELLED", "REFUND_RECORDED").contains(receiptIntake.state())) {
                 store.markRawProcessed(caller.tenantId(), raw.rawLandingId());
                 resolveProjectionIssues(caller, SOURCE_OBJECT_SALES_PAYMENT, sourceReceiptNo);
                 return ProjectionOutcome.ACCEPTED;

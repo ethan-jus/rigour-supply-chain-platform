@@ -43,6 +43,9 @@ public interface OrderHistorySyncApi {
     @PostMapping(BASE + "/receipts/historical-status")
     ApiResponse<Intake> historicalReceiptStatus(@RequestBody Receipt command);
 
+    @PostMapping(BASE + "/receipts/review-exclusion")
+    ApiResponse<Intake> reviewReceiptExclusion(@RequestBody ReceiptReview command);
+
     @PostMapping(BASE + "/allocations")
     ApiResponse<Void> allocate(@RequestBody Allocate command);
 

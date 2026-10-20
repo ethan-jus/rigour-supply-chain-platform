@@ -26,6 +26,8 @@ public interface OrderHistorySyncStore {
 
     Intake historicalReceiptStatus(String tenant, Receipt c);
 
+    Intake reviewReceiptExclusion(String tenant, String actor, ReceiptReview c);
+
     void allocate(String tenant, String actor, Allocate c);
 
     void allocateProducts(String tenant, String actor, AllocateProducts c);

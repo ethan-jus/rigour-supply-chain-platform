@@ -207,4 +207,32 @@ class DhbScheduledHistoryProtectionTest {
         if (state.endsWith("REVIEW")) verify(store, never()).markRawProcessed(any(), any());
     }
 
+    @org.junit.jupiter.api.Test
+    void reviewedRefundNeverCreatesPositiveSalesOrFundReceipt() throws Exception {
+        var tenant = UUID.randomUUID();
+        var actor = new CallerIdentity("SERVICE", UUID.randomUUID(), tenant, null, null,
+                UUID.randomUUID(), 0, 0, 0, Set.of("DHB_PROTECT_HISTORY"), Set.of());
+        var task = new DhbSyncStore.SyncTaskContext(tenant, UUID.randomUUID(), UUID.randomUUID(),
+                "orders", "ORDER", "ACTIVE", "https://example.test", "test", "ACTIVE", 100, 1, 0, true);
+        var store = mock(DhbSyncStore.class);
+        var projection = mock(OrderSalesOrderProjectionClient.class);
+        var service = new DhbOrderSyncService(store, mock(DhbClient.class), projection, mock(HrDhbStaffSyncClient.class));
+        var time = Instant.parse("2026-09-08T06:13:47Z");
+        var data = new DhbClient.Receipt("R1", "R1", null, null, null, "6", "Refund_Red_Reversal",
+                new BigDecimal("74.04"), "pend_receipted", time, time, time, null, null, null, null, null, Map.of());
+        when(store.persistRawObject(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new DhbSyncStore.RawObjectPersistResult(UUID.randomUUID(), "hash", true));
+        when(projection.registerReceipt(any(), any()))
+                .thenReturn(new com.rigour.order.api.v1.model.HistorySyncModels.Intake("REFUND_RECORDED", null, "已核实"));
+        var method = DhbOrderSyncService.class.getDeclaredMethod("projectReceipt", CallerIdentity.class,
+                DhbSyncStore.SyncTaskContext.class, UUID.class, DhbClient.Receipt.class);
+        method.setAccessible(true);
+        assertThat(method.invoke(service, actor, task, UUID.randomUUID(), data))
+                .isEqualTo(DhbOrderSyncService.ProjectionOutcome.ACCEPTED);
+        verify(projection).registerReceipt(any(), argThat(c -> "REFUND_REVIEW".equals(c.status())));
+        verify(projection, never()).createFundDocument(any(), any());
+        verify(projection, never()).createSalesPayment(any(), any());
+        verify(store).markRawProcessed(any(), any());
+    }
+
 }

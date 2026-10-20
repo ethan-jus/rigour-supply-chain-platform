@@ -83,6 +83,11 @@ public class OrderHistorySyncService {
         return store.historicalReceiptStatus(a.tenantId().toString(), c);
     }
 
+    public Intake reviewReceiptExclusion(ReceiptReview c) {
+        var a = actor(true, false);
+        return store.reviewReceiptExclusion(a.tenantId().toString(), a.principalId().toString(), c);
+    }
+
     public void allocate(Allocate c) {
         var a = actor(true, false);
         store.allocate(a.tenantId().toString(), a.principalId().toString(), c);

@@ -63,6 +63,10 @@ public class OrderHistorySyncController implements OrderHistorySyncApi {
         return ApiResponse.success(service.historicalReceiptStatus(c));
     }
 
+    public ApiResponse<Intake> reviewReceiptExclusion(ReceiptReview c) {
+        return ApiResponse.success(service.reviewReceiptExclusion(c));
+    }
+
     public ApiResponse<Void> allocate(Allocate c) {
         service.allocate(c);
         return ApiResponse.success(null);

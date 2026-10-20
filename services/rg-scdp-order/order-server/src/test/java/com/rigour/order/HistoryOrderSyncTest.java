@@ -1403,4 +1403,74 @@ class HistoryOrderSyncTest {
         assertThat(september.sales()).isEmpty();
         assertThat(september.receipts().getFirst().get("employee_code")).isEqualTo("LI");
     }
+    private ReceiptReview exclusionReview(String status) {
+        pendingHistoricalReceipt();
+        db.update("UPDATE order_payment_record SET deleted=1");
+        db.update("UPDATE order_sync_source SET state='CANCELLED'");
+        db.update("UPDATE order_sync_receipt SET occurred_at=?", java.time.LocalDateTime.ofInstant(date, java.time.ZoneOffset.UTC));
+        var next = new Receipt(connector, "R1", "D1", 1L, new BigDecimal("300"), date,
+                status, paidAt, "reviewed-source");
+        if ("REFUND_REVIEW".equals(status)) {
+            db.update("UPDATE order_sync_receipt SET source_order_no=NULL,group_id=NULL");
+            db.update("DELETE FROM order_fund_document");
+            next = new Receipt(connector, "R1", null, null, new BigDecimal("300"), date,
+                    status, paidAt, "reviewed-source");
+        }
+        db.update("UPDATE order_sync_receipt SET pending_payload=?,pending_checksum='reviewed-source'",
+                JsonMapper.builder().build().writeValueAsString(next));
+        return new ReceiptReview(connector, "R1", db.queryForObject("SELECT revision FROM order_sync_receipt", Integer.class),
+                "reviewed-source", "已核对来源取消状态及退货原始记录，保留金额与日期");
+    }
+
+    @Test
+    void cancelledExcludedReceiptClosesMetadataWithoutChangingMoneyAndReplays() {
+        var command = exclusionReview("CANCELLED");
+        var paymentsBefore = db.queryForList("SELECT * FROM order_payment_record");
+        var ordersBefore = db.queryForList("SELECT * FROM order_sales_order");
+        assertThat(tx.execute(s -> store.reviewReceiptExclusion(tenant, "reviewer", command)).state()).isEqualTo("CANCELLED");
+        assertThat(db.queryForObject("SELECT document_status_code FROM order_fund_document", String.class)).isEqualTo("CANCELLED");
+        var replay = new Receipt(connector, "R1", "D1", 1L, new BigDecimal("300"), date,
+                "CANCELLED", paidAt, "reviewed-source");
+        assertThat(syncHistorical(replay).state()).isEqualTo("CANCELLED");
+        assertThat(syncHistorical(replay).state()).isEqualTo("CANCELLED");
+        assertThat(db.queryForList("SELECT * FROM order_payment_record")).isEqualTo(paymentsBefore);
+        assertThat(db.queryForList("SELECT * FROM order_sales_order")).isEqualTo(ordersBefore);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_dhb_projection_change_audit WHERE object_type='RECEIPT_REVIEW'", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void refundExclusionReplaysButSourceChangesRequireNewReview() {
+        var command = exclusionReview("REFUND_REVIEW");
+        assertThat(tx.execute(s -> store.reviewReceiptExclusion(tenant, "reviewer", command)).state()).isEqualTo("REFUND_RECORDED");
+        var replay = new Receipt(connector, "R1", null, null, new BigDecimal("300"), date,
+                "REFUND_REVIEW", paidAt, "reviewed-source");
+        assertThat(pay(replay).state()).isEqualTo("REFUND_RECORDED");
+        assertThat(pay(replay).state()).isEqualTo("REFUND_RECORDED");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_payment_record WHERE deleted=0", Integer.class)).isZero();
+        var changed = new Receipt(connector, "R1", null, null, new BigDecimal("400"), date,
+                "REFUND_REVIEW", paidAt.plusSeconds(1), "changed");
+        assertThat(pay(changed).state()).isEqualTo("SOURCE_CHANGED_REVIEW");
+        assertThat(pay(replay).state()).isEqualTo("STALE");
+        assertThat(db.queryForObject("SELECT amount FROM order_sync_receipt", BigDecimal.class)).isEqualByComparingTo("300");
+        assertThat(db.queryForObject("SELECT pending_checksum FROM order_sync_receipt", String.class)).isEqualTo("changed");
+    }
+
+    @Test
+    void exclusionRejectsActiveMoneyStaleVersionMissingEvidenceAndOtherTenant() {
+        var command = exclusionReview("CANCELLED");
+        db.update("UPDATE order_payment_record SET deleted=0");
+        assertThatThrownBy(() -> tx.execute(s -> store.reviewReceiptExclusion(tenant, "reviewer", command)))
+                .isInstanceOf(IllegalArgumentException.class);
+        db.update("UPDATE order_payment_record SET deleted=1");
+        for (var invalid : List.of(
+                new ReceiptReview(connector, "R1", command.revision()+1, command.pendingChecksum(), command.evidence()),
+                new ReceiptReview(connector, "R1", command.revision(), "wrong", command.evidence()),
+                new ReceiptReview(connector, "R1", command.revision(), command.pendingChecksum(), "")))
+            assertThatThrownBy(() -> tx.execute(s -> store.reviewReceiptExclusion(tenant, "reviewer", invalid)))
+                    .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> tx.execute(s -> store.reviewReceiptExclusion(UUID.randomUUID().toString(), "reviewer", command)))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_dhb_projection_change_audit WHERE object_type='RECEIPT_REVIEW'", Integer.class)).isZero();
+    }
+
 }
