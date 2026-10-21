@@ -65,10 +65,12 @@ public class BiSourceSnapshotProjector {
         String tenant = tenantId.toString();
         for (var d : datasets) {
             String checkpoint = checkpointPrefix + d.code();
+            // 与归属检查点一致，初始化时取得写锁，避免共享锁升级死锁；不覆盖已发布版本。
             jdbc.update(
-                    "INSERT IGNORE INTO"
+                    "INSERT INTO"
                         + " bi_source_snapshot_checkpoint(tenant_id,dataset,source_version,projected_at)"
-                        + " VALUES(?,?,'UNINITIALIZED',UTC_TIMESTAMP(6))",
+                        + " VALUES(?,?,'UNINITIALIZED',UTC_TIMESTAMP(6))"
+                        + " ON DUPLICATE KEY UPDATE source_version=source_version",
                     tenant,
                     checkpoint);
             String previous =
