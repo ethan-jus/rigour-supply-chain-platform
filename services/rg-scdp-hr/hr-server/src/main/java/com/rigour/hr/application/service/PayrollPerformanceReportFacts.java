@@ -15,8 +15,10 @@ final class PayrollPerformanceReportFacts {
             PayrollEmployeeView employee, AttendanceRow attendance,
             List<TargetSettingsModels.Target> targets, List<TargetSettingsModels.Subject> subjects) {
         var snapshot = row.calculation().scheme();
-        var definition = snapshot == null ? null : snapshot.scheme().definition();
-        var role = definition == null ? employee.payrollCategory() : definition.role();
+        var definition = snapshot == null || snapshot.scheme() == null ? null : snapshot.scheme().definition();
+        var role = SalesPayrollBoardService.payrollRole(row, employee.payrollCategory());
+        var manager = "CITY_MANAGER".equals(role) || "TRAINEE_CITY_MANAGER".equals(role)
+                || definition != null && "MANAGER".equals(definition.performanceMode());
         var issues = new LinkedHashSet<>(report.issues());
         var subject = subjects.stream().filter(s -> "SALES_OWNER".equals(s.dimensionType()) && row.employeeCode().equals(s.code())).findFirst().orElse(null);
         String cityCode = subject != null && Objects.equals(row.cityName(), subject.cityName()) ? subject.cityCode() : null;
@@ -26,18 +28,24 @@ final class PayrollPerformanceReportFacts {
                 continue;
             var configured = definition == null || definition.manager() == null ? null : definition.manager().metrics().stream()
                     .filter(m -> item.getKey().equals(ManagerCityTargetResolver.metric(m))).findFirst().orElse(null);
-            var saved = snapshot == null ? null : snapshot.metrics().stream()
+            var saved = snapshot == null || snapshot.metrics() == null ? null : snapshot.metrics().stream()
                     .filter(m -> item.getKey().equals(m.code()) || configured != null && configured.code().equals(m.code())).findFirst().orElse(null);
-            var personal = targets.stream().filter(t -> row.month().equals(t.month()) && "SALES_OWNER".equals(t.dimensionType())
-                    && row.employeeCode().equals(t.code()) && item.getKey().equals(t.metric())).findFirst().orElse(null);
+            var personal = manager ? null : targets.stream().filter(t -> row.month().equals(t.month())
+                    && "SALES_OWNER".equals(t.dimensionType()) && row.employeeCode().equals(t.code())
+                    && item.getKey().equals(t.metric())).findFirst().orElse(null);
             var target = saved != null ? saved.target() : personal != null ? personal.value() : null;
-            // 城市总固定目标可来自旧绩效规则；关联城市指标时必须采用实际城市月目标，不能拿默认值补缺。
-            if (target == null && configured != null && configured.cityMetric() == null) target = configured.target();
+            // 管辖城市目标必须采用核算快照。只有固定目标规则可在没有快照时显示其配置值。
+            if (saved == null && configured != null && definition.ruleReferences() == null
+                    && !"ACTUAL_COMPLETION".equals(definition.manager().calculationMode()))
+                target = configured.target();
             var actual = saved != null ? saved.actual() : null;
-            if ("SALES_AMOUNT".equals(item.getKey())) actual = report.salesAmount();
             String evidence = saved != null ? saved.evidence() : "";
+            if (saved == null && !manager && "SALES_AMOUNT".equals(item.getKey())) {
+                actual = report.salesAmount();
+                evidence = personal == null ? "按本次导出的订单汇总" : "按本次导出的订单汇总；目标来自员工月度指标";
+            }
             metrics.add(new PayrollPerformanceExportView.Metric(item.getKey(), item.getValue(), actual, target,
-                    configured == null ? null : configured.weight(), evidence));
+                    saved != null ? saved.weight() : configured == null ? null : configured.weight(), evidence));
         }
         boolean confirmed=attendance!=null && "CONFIRMED".equals(attendance.attendanceStatus());
         var summary=processSummary(row,attendance,issues);
@@ -68,10 +76,17 @@ final class PayrollPerformanceReportFacts {
             }
         }
         if (!confirmed) issues.add("考勤尚未确认，应/实出勤待核定");
+        if ("SALES".equals(role) && !manager) {
+            var performance = row.calculation().performanceDetail();
+            var actual = performance == null ? report.collectionAmount() : performance.collections();
+            var source = performance == null ? "按本次导出的整单付清业绩汇总" : "按工资快照的整单付清业绩";
+            metrics.add(new PayrollPerformanceExportView.Metric("FULLY_PAID_RECEIPT_BASIS",
+                    "整单付清业绩", actual, target, null, source + "；" + basis));
+        }
         return new PayrollPerformanceExportView(report.payrollId(), report.payrollRevision(), report.month(), report.employeeCode(), report.employeeName(), report.cityName(),
                 report.categories(), report.clothSales(), report.salesAmount(), report.collectionAmount(), report.refundAmount(), target, report.salesTarget(), report.commission(),
                 List.copyOf(issues), cityCode, role, employee.entryDate(), employee.leaveDate(), summary,
-                List.copyOf(metrics), basis, report.cityBreakdown());
+                List.copyOf(metrics), basis, report.cityBreakdown(), report.commissionCities());
     }
 
     static boolean collectionExempt(

@@ -68,6 +68,78 @@ class PayrollPerformanceReportFactsTest {
         assertThat(result.issues()).contains("打卡/拜访采用人工核定实绩");
     }
 
+    @Test void individualReceiptMetricUsesItsSavedBasisIndependentlyOfOrderCityTotals() {
+        var node = (ObjectNode)json.valueToTree(rowWithPerformanceDetail("800", "0", "800", "1200", "800"));
+        var performance = (ObjectNode)node.get("calculation").get("performanceDetail");
+        performance.put("collections", new BigDecimal("1234.56"));
+        performance.put("collectionTarget", new BigDecimal("5000"));
+        var r = json.treeToValue(node, PayrollDetailView.class);
+        var report = HrPayrollPerformanceExportService.summarize(r, List.of(), Map.of(), Map.of(),
+                new BigDecimal("5000"), null);
+        var employee = new PayrollEmployeeView("E1", "测试", 1L, "北京", "北京",
+                LocalDate.of(2026, 9, 29), null, "SALES");
+        var result = PayrollPerformanceReportFacts.enrich(r, report, employee, null, List.of(), List.of());
+        assertThat(report.collectionAmount()).isZero();
+        assertThat(result.metrics()).filteredOn(m -> m.code().equals("FULLY_PAID_RECEIPT_BASIS"))
+                .singleElement().satisfies(m -> {
+                    assertThat(m.actual()).isEqualByComparingTo("1234.56");
+                    assertThat(m.target()).isEqualByComparingTo("5000");
+                    assertThat(m.evidence()).contains("工资快照");
+                });
+    }
+
+    @Test void managerExportKeepsSavedManagedSalesAndItsWeightInsteadOfPersonalSales() {
+        var node = (ObjectNode)json.valueToTree(row());
+        var scheme = (ObjectNode)node.get("calculation").get("scheme");
+        var definition = (ObjectNode)scheme.get("scheme").get("definition");
+        definition.put("role", "CITY_MANAGER");
+        definition.put("performanceMode", "MANAGER");
+        definition.set("manager", json.valueToTree(new PayrollManagerPolicy(
+                List.of(new PayrollMetricDefinition("city-sales", "销售总额", "ORDER_SALES",
+                        new BigDecimal("900"), new BigDecimal("90"), List.of(), null, "SALES_AMOUNT")),
+                null, null, List.of(), "ACTUAL_COMPLETION")));
+        var saved = new PayrollMetricResultView("city-sales", "销售总额", new BigDecimal("120000"),
+                new BigDecimal("150000"), new BigDecimal("60"), null, null, null, "两地管辖任期汇总");
+        scheme.set("metrics", json.valueToTree(List.of(saved)));
+        var r = json.treeToValue(node, PayrollDetailView.class);
+        var employee = new PayrollEmployeeView("E1", "测试", 1L, "北京", "北京",
+                LocalDate.of(2026, 1, 1), null, "CITY_MANAGER");
+        var personal = new TargetSettingsModels.Target("2026-10", "SALES_OWNER", "E1", "测试",
+                "SALES_AMOUNT", new BigDecimal("999"), 1);
+        var report = HrPayrollPerformanceExportService.summarize(r, List.of(), Map.of(), Map.of(), null, null);
+        var result = PayrollPerformanceReportFacts.enrich(r, report, employee, null, List.of(personal), List.of());
+        assertThat(result.metrics()).filteredOn(m -> m.code().equals("SALES_AMOUNT")).singleElement().satisfies(m -> {
+            assertThat(m.actual()).isEqualByComparingTo("120000");
+            assertThat(m.target()).isEqualByComparingTo("150000");
+            assertThat(m.weight()).isEqualByComparingTo("60");
+            assertThat(m.evidence()).isEqualTo("两地管辖任期汇总");
+        });
+        assertThat(result.metrics()).noneMatch(m -> m.code().equals("FULLY_PAID_RECEIPT_BASIS"));
+
+        scheme.remove("metrics");
+        var unsaved = json.treeToValue(node, PayrollDetailView.class);
+        assertThat(PayrollPerformanceReportFacts.enrich(unsaved, report, employee, null, List.of(personal), List.of())
+                .metrics()).filteredOn(m -> m.code().equals("SALES_AMOUNT")).singleElement().satisfies(m -> {
+                    assertThat(m.actual()).isNull();
+                    assertThat(m.target()).isNull();
+                });
+    }
+
+    @Test void legacySalarySourceKeepsTheSavedRoleAfterAnEmployeeChangesRoles() {
+        var node = (ObjectNode) json.valueToTree(row());
+        var calculation = (ObjectNode) node.get("calculation");
+        calculation.remove("scheme");
+        calculation.set("salarySource", json.valueToTree(
+                new PayrollSalarySourceView("SALES", null, null, null, null, null)));
+        var wage = json.treeToValue(node, PayrollDetailView.class);
+        var current = new PayrollEmployeeView("E1", "测试", 1L, "北京", "北京",
+                LocalDate.of(2026, 1, 1), null, "CITY_MANAGER");
+        var report = HrPayrollPerformanceExportService.summarize(wage, List.of(), Map.of(), Map.of(), null, null);
+        var result = PayrollPerformanceReportFacts.enrich(wage, report, current, null, List.of(), List.of());
+        assertThat(result.role()).isEqualTo("SALES");
+        assertThat(result.metrics()).anyMatch(m -> m.code().equals("FULLY_PAID_RECEIPT_BASIS"));
+    }
+
     @Test void exportsSeparateDeductionsFromTheSavedComponentDetailBeforeProration() {
         var historical = rowWithPerformanceDetail("800", "120", "680", "1200", "720");
         var summary = PayrollPerformanceReportFacts.processSummary(historical, null, new HashSet<>());

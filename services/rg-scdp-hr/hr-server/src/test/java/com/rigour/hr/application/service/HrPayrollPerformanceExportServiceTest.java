@@ -207,6 +207,9 @@ class HrPayrollPerformanceExportServiceTest {
         assertThat(report.salesAmount()).isEqualByComparingTo("300");
         assertThat(report.collectionAmount()).isEqualByComparingTo("300");
         assertThat(report.commission()).isEqualByComparingTo("17");
+        assertThat(report.commissionCities()).containsExactly(
+                new PayrollPerformanceExportView.CommissionCity("J1", "JINHUA", "金华市"),
+                new PayrollPerformanceExportView.CommissionCity("N1", "NINGBO", "宁波市"));
         assertThat(report.cityBreakdown()).satisfiesExactly(j -> {
             assertThat(j.cityName()).isEqualTo("金华市");
             assertThat(j.salesAmount()).isEqualByComparingTo("100");
@@ -243,6 +246,12 @@ class HrPayrollPerformanceExportServiceTest {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(report.salesAmount());
         assertThat(report.cityBreakdown().stream().map(PayrollPerformanceExportView.CityPerformance::collectionAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(report.collectionAmount());
+        assertThat(report.cityBreakdown()).allSatisfy(city -> {
+            assertThat(city.categories().stream().map(PayrollPerformanceExportView.Category::salesAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(city.salesAmount());
+            assertThat(city.categories().stream().map(PayrollPerformanceExportView.Category::collectionAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(city.collectionAmount());
+        });
     }
 
     private OrderPayrollLineView lineInCity(String id, String order, String city, String amount) {

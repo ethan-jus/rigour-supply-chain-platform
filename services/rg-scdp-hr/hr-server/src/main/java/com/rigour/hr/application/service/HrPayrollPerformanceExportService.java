@@ -212,11 +212,12 @@ public final class HrPayrollPerformanceExportService {
                     throw HrPayrollService.bad("商品行金额缺失或异常，请先核对订单");
             }
             var weights = orderLines.stream().map(OrderPayrollLineView::lineAmount).toList();
-            var sales = soldThisMonth ? allocate(first.orderAmount(), weights) : Collections.nCopies(orderLines.size(), BigDecimal.ZERO);
-            var paid = allocate(paidThisMonth ? first.orderAmount() : BigDecimal.ZERO, weights);
+            var sales = soldThisMonth
+                    ? allocate(roundedIncrement(totalSales, first.orderAmount()), weights)
+                    : Collections.nCopies(orderLines.size(), ZERO);
+            var paid = allocate(paidThisMonth ? roundedIncrement(totalReceipts, first.orderAmount()) : ZERO, weights);
             var city = cities.city(first.orderId(), null);
-            cities.addOrderTotals(city, soldThisMonth ? first.orderAmount() : ZERO,
-                    paidThisMonth ? first.orderAmount() : ZERO);
+            if (first.orderAmount().signum() != 0) cities.include(city);
             for (int i = 0; i < orderLines.size(); i++) {
                 var line = orderLines.get(i);
                 var product = products.get(line.productVariantId());
@@ -252,17 +253,27 @@ public final class HrPayrollPerformanceExportService {
             for (var order : receipts.orders()) {
                 if (order.refundedAmount() != null) refunds = refunds.add(order.refundedAmount());
                 if (order.amount() == null) continue;
-                addReceipt(order, products, categories, buckets, quantities, issues, cities);
+                var paid = roundedIncrement(totalReceipts, order.amount());
+                addReceipt(order, paid, products, categories, buckets, quantities, issues, cities);
                 totalReceipts = totalReceipts.add(order.amount());
             }
             if (receipts.amount() != null && receipts.amount().compareTo(totalReceipts) != 0) {
                 var other = buckets.get("OTHER");
-                other.receipts = other.receipts.add(receipts.amount().subtract(totalReceipts));
+                other.receipts = other.receipts.add(money(receipts.amount()).subtract(money(totalReceipts)));
                 issues.add("历史工资未保留完整结清商品明细，品类未分配金额列入其他品类");
             }
             totalReceipts = receipts.amount();
             if (totalReceipts == null)
                 issues.add("回款总额待核，品类回款及台呢数量仅包含已核定订单");
+        }
+        var commissionCities = new LinkedHashMap<String, String>();
+        for (var detail : row.calculation().details()) {
+            var trace = detail.trace();
+            var line = detail.sourceLineId();
+            if (line == null || line.isBlank()) continue;
+            var city = trace == null ? null : cities.city(trace.orderId(), trace.cityCode());
+            if (!commissionCities.containsKey(line)) commissionCities.put(line, city);
+            else if (!Objects.equals(commissionCities.get(line), city)) commissionCities.put(line, null);
         }
         for (var detail : row.calculation().details()) {
             var product = detail.trace() == null ? null : detail.trace().product();
@@ -271,9 +282,7 @@ public final class HrPayrollPerformanceExportService {
             if (detail.released() == null) amount.commissionPending = true;
             else {
                 amount.commission = amount.commission.add(detail.released());
-                var trace = detail.trace();
-                var city = trace == null ? null : cities.city(trace.orderId(), trace.cityCode());
-                cities.add(city, code, ZERO, ZERO, detail.released());
+                cities.add(commissionCities.get(detail.sourceLineId()), code, ZERO, ZERO, detail.released());
             }
         }
         if (row.calculation().commission() == null) issues.add("提成待核对，详见核对事项");
@@ -294,26 +303,35 @@ public final class HrPayrollPerformanceExportService {
                         quantities.get(e.getKey()).entrySet().stream().map(q -> new PayrollPerformanceExportView.UnitQuantity(q.getKey(), q.getValue())).toList())).toList(),
                 money(totalSales), totalReceipts == null ? null : money(totalReceipts), money(refunds), collectionTarget, salesTarget, row.calculation().commission(), List.copyOf(issues),
                 null, null, null, null, null, List.of(), null,
-                cities.finish(totalReceipts, row.calculation().commission(), cityNames));
+                cities.finish(totalReceipts, row.calculation().commission(), cityNames),
+                commissionCities.entrySet().stream().map(entry -> new PayrollPerformanceExportView.CommissionCity(
+                        entry.getKey(), entry.getValue(), entry.getValue() == null ? null : cityNames.get(entry.getValue())))
+                        .toList());
     }
 
-    private static void addReceipt(PayrollCollectionEvidenceView order, Map<Long, ErpPayrollProductView> products,
+    private static BigDecimal roundedIncrement(BigDecimal prior, BigDecimal amount) {
+        if (amount == null) throw HrPayrollService.bad("订单金额缺失，无法汇总销售额");
+        return money(prior.add(amount)).subtract(money(prior));
+    }
+
+    private static void addReceipt(PayrollCollectionEvidenceView order, BigDecimal paidAmount,
+            Map<Long, ErpPayrollProductView> products,
             Map<Long, ErpPayrollCategoryView> categories, Map<String, Amounts> buckets,
             Map<String, Map<String, BigDecimal>> quantities, Set<String> issues,
             PayrollPerformanceCityBreakdown cities) {
         var lines = order.productLines();
         var city = cities.city(orderId(order), null);
-        cities.addOrderTotals(city, ZERO, order.amount());
+        if (order.amount().signum() != 0) cities.include(city);
         boolean invalidLines = lines == null || lines.isEmpty()
                 || lines.stream().anyMatch(l -> l.lineAmount() == null || l.lineAmount().signum() < 0);
         if (invalidLines || lines.stream().allMatch(l -> l.lineAmount().signum() == 0)) {
             var other = buckets.get("OTHER");
-            other.receipts = other.receipts.add(order.amount());
-            cities.add(city, "OTHER", ZERO, order.amount(), ZERO);
+            other.receipts = other.receipts.add(paidAmount);
+            cities.add(city, "OTHER", ZERO, paidAmount, ZERO);
             issues.add(order.orderNo() + " 结清商品行缺失或金额异常，回款列入其他品类");
             return;
         }
-        var paid = allocate(order.amount(), lines.stream().map(PayrollCollectionEvidenceView.ProductLine::lineAmount).toList());
+        var paid = allocate(paidAmount, lines.stream().map(PayrollCollectionEvidenceView.ProductLine::lineAmount).toList());
         for (int i = 0; i < lines.size(); i++) {
             var line = lines.get(i);
             var product = line.productVariantId() == null ? null : products.get(line.productVariantId());
