@@ -183,6 +183,23 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     }
 
     @Override
+    public Long payrollDepartmentAt(String tenant, String employee, LocalDate date) {
+        var departments = payrollDepartmentsDuring(tenant, employee, date, date);
+        return departments.size() == 1 ? departments.iterator().next() : null;
+    }
+
+    @Override
+    public Set<Long> payrollDepartmentsDuring(
+            String tenant, String employee, LocalDate from, LocalDate to) {
+        return Set.copyOf(
+                references.payrollDepartmentsAt(
+                        tenant,
+                        employee,
+                        from.atStartOfDay().minusHours(8),
+                        to.plusDays(1).atStartOfDay().minusHours(8)));
+    }
+
+    @Override
     public Map<String, Long> preparationDepartments(
             String tenant, List<String> employees, String month, LocalDate date) {
         if (employees.isEmpty()) return Map.of();

@@ -47,6 +47,15 @@ public interface HrPayrollStore {
 
     Set<Long> departmentsDuring(String tenant, String employee, LocalDate from, LocalDate to);
 
+    default Long payrollDepartmentAt(String tenant, String employee, LocalDate date) {
+        return departmentAt(tenant, employee, date);
+    }
+
+    default Set<Long> payrollDepartmentsDuring(
+            String tenant, String employee, LocalDate from, LocalDate to) {
+        return departmentsDuring(tenant, employee, from, to);
+    }
+
     /** Only codes already selected through the caller's employee data scope may be supplied. */
     default Map<String, Long> preparationDepartments(
             String tenant, List<String> employees, String month, LocalDate date) {
@@ -56,7 +65,7 @@ public interface HrPayrollStore {
             Long department =
                     input.departmentOverrideId() != null
                             ? input.departmentOverrideId()
-                            : departmentAt(tenant, employee, date);
+                            : payrollDepartmentAt(tenant, employee, date);
             if (department != null) result.put(employee, department);
         }
         return Map.copyOf(result);

@@ -72,7 +72,7 @@ public class ConfiguredPayrollService {
         Long department =
                 input.departmentOverrideId() != null
                         ? input.departmentOverrideId()
-                        : payroll.departmentAt(
+                        : payroll.payrollDepartmentAt(
                                 tenant, employee.employeeCode(), lastEmploymentDay(employee.leaveDate(), month));
         if (rules == null) throw new IllegalStateException("薪资规则匹配服务未初始化");
         var match = rules.resolve(tenant, employee, department, month);
@@ -125,7 +125,7 @@ public class ConfiguredPayrollService {
             var department =
                     override != null
                             ? override
-                            : payroll.departmentAt(tenant, e.employeeCode(), lastEmploymentDay);
+                            : payroll.payrollDepartmentAt(tenant, e.employeeCode(), lastEmploymentDay);
             var calendarVersion = components.calendar(tenant, department, month.atDay(1));
             if (calendarVersion.isEmpty()) return pending(tenant, e, month, "本月部门工作日历缺失，请在考勤规则中配置");
             definition =
@@ -219,10 +219,10 @@ public class ConfiguredPayrollService {
                 && !e.entryDate().isAfter(month.atEndOfMonth()))
             firstEmploymentDay = e.entryDate();
         if (!formerSettlement && input.departmentOverrideId() == null) {
-            Long departmentBefore = payroll.departmentAt(tenant, e.employeeCode(), firstEmploymentDay);
-            Long departmentAfter = payroll.departmentAt(tenant, e.employeeCode(), lastEmploymentDay);
+            Long departmentBefore = payroll.payrollDepartmentAt(tenant, e.employeeCode(), firstEmploymentDay);
+            Long departmentAfter = payroll.payrollDepartmentAt(tenant, e.employeeCode(), lastEmploymentDay);
             if (!Objects.equals(departmentBefore, departmentAfter)
-                    || payroll.departmentsDuring(tenant, e.employeeCode(), firstEmploymentDay, lastEmploymentDay).size() > 1)
+                    || payroll.payrollDepartmentsDuring(tenant, e.employeeCode(), firstEmploymentDay, lastEmploymentDay).size() > 1)
                 issues.add("月内部门发生变化，请核定当月薪酬适用部门");
         }
         var monthly = schemes.facts(tenant, e.employeeCode(), month.toString());
@@ -1083,7 +1083,7 @@ public class ConfiguredPayrollService {
                 || !assignments.isEmpty()
                 || employee.entryDate() == null) return true;
         var departments =
-                payroll.departmentsDuring(
+                payroll.payrollDepartmentsDuring(
                         tenant,
                         employee.employeeCode(),
                         employee.entryDate(),

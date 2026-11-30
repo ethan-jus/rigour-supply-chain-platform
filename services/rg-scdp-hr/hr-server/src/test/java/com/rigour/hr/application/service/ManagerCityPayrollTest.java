@@ -49,7 +49,7 @@ class ManagerCityPayrollTest {
                                 "核定"));
         when(payroll.input(anyString(), anyString(), anyString()))
                 .thenReturn(new PayrollInputCommand(0, null, null, BigDecimal.ZERO, ""));
-        when(payroll.departmentAt(anyString(), anyString(), any())).thenReturn(1L);
+        when(payroll.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(1L);
         when(payroll.rules("t"))
                 .thenReturn(
                         List.of(

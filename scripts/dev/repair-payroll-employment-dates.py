@@ -19,7 +19,6 @@ REPO = Path(__file__).resolve().parents[2]
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 CREATION_EVENTS = {"EMPLOYEE_CREATE", "EMPLOYEE_SOURCE_CREATE", "EMPLOYEE_ROSTER_IMPORT"}
 REGISTRATION_EVENTS = CREATION_EVENTS | {"EMPLOYEE_UPDATE"}
-NORMAL_UPDATES = {"EMPLOYEE_UPDATE", "EMPLOYEE_SOURCE_UPDATE"}
 ACTION = "FIRST_ASSIGNMENT_DATE_REPAIR"
 
 
@@ -38,20 +37,20 @@ def read_plan(cursor, args, applying):
     cursor.execute(
         """
         WITH terms AS (
-            SELECT employee_code, COUNT(*) term_count
-              FROM hr_employee_assignment WHERE tenant_id=%s GROUP BY employee_code
+            SELECT a.*,
+                   ROW_NUMBER() OVER (PARTITION BY employee_code ORDER BY effective_from,id) term_rank,
+                   COUNT(*) OVER (PARTITION BY employee_code,effective_from) same_start_count
+              FROM hr_employee_assignment a WHERE tenant_id=%s
         )
         SELECT e.employee_code,e.entry_date,e.employment_status,e.revision employee_revision,
                e.department_id current_department,e.primary_position_code current_position,
-               COALESCE(t.term_count,0) term_count,
+               COALESCE(a.same_start_count,0) same_start_count,
                a.id assignment_id,a.department_id,a.position_code,a.effective_from,a.effective_to,
                a.revision assignment_revision,a.actor_id assignment_actor
           FROM hr_employee e
-          LEFT JOIN terms t ON t.employee_code COLLATE utf8mb4_general_ci=e.employee_code COLLATE utf8mb4_general_ci
-          LEFT JOIN hr_employee_assignment a
-            ON a.tenant_id COLLATE utf8mb4_general_ci=e.tenant_id COLLATE utf8mb4_general_ci
-           AND a.employee_code COLLATE utf8mb4_general_ci=e.employee_code COLLATE utf8mb4_general_ci
-           AND t.term_count=1
+          LEFT JOIN terms a
+            ON a.employee_code COLLATE utf8mb4_general_ci=e.employee_code COLLATE utf8mb4_general_ci
+           AND a.term_rank=1
          WHERE e.tenant_id=%s AND e.deleted=0
          ORDER BY e.employee_code
         """,
@@ -89,10 +88,10 @@ def read_plan(cursor, args, applying):
 
 
 def classify(employee, events):
-    if employee["term_count"] == 0:
+    if employee["same_start_count"] == 0:
         return "no_assignment_review"
-    if employee["term_count"] > 1:
-        return "multiple_assignments_review"
+    if employee["same_start_count"] > 1:
+        return "ambiguous_first_assignment_review"
     if employee["entry_date"] is None:
         return "no_entry_date_review"
     local_date = employee["entry_date"].replace(tzinfo=timezone.utc).astimezone(SHANGHAI).date()
@@ -102,9 +101,9 @@ def classify(employee, events):
         return "already_aligned"
     if start < entry:
         return "starts_before_entry_review"
-    if employee["effective_to"] is not None or employee["employment_status"] != "ACTIVE":
-        return "closed_or_inactive_review"
-    if (employee["department_id"] != employee["current_department"]
+    if employee["effective_to"] is None and (
+            employee["employment_status"] != "ACTIVE"
+            or employee["department_id"] != employee["current_department"]
             or employee["position_code"] != employee["current_position"]):
         return "current_assignment_mismatch_review"
 
@@ -126,11 +125,8 @@ def classify(employee, events):
         event["version"] < registration["version"] and event != creation
         for event in events
     )
-    other_later_events = any(
-        event["version"] > registration["version"] and event["event_type"] not in NORMAL_UPDATES
-        for event in events
-    )
-    if intervening or other_later_events:
+    # Later transitions keep their own terms. They do not undo a proven initial registration.
+    if intervening:
         return "other_employment_events_review"
 
     employee["corrected_effective_from"] = entry
@@ -165,11 +161,12 @@ def apply_plan(cursor, args, plan):
              AND e.employee_code COLLATE utf8mb4_general_ci=a.employee_code COLLATE utf8mb4_general_ci
                SET a.effective_from=%s,a.revision=a.revision+1
              WHERE a.tenant_id=%s AND a.id=%s AND a.revision=%s
-               AND a.effective_from=%s AND a.effective_to IS NULL
+               AND a.effective_from=%s AND a.effective_to <=> %s
                AND e.deleted=0 AND e.revision=%s
             """,
             (row["corrected_effective_from"], args.tenant, row["assignment_id"],
-             row["assignment_revision"], row["effective_from"], row["employee_revision"]),
+             row["assignment_revision"], row["effective_from"], row["effective_to"],
+             row["employee_revision"]),
         )
         if cursor.rowcount != 1:
             raise RuntimeError("任职或员工档案版本已变更，已取消本批处理")

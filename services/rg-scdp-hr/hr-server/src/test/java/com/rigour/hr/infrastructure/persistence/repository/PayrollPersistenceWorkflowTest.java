@@ -644,7 +644,7 @@ class PayrollPersistenceWorkflowTest {
         doReturn(List.of(e)).when(references).employees(any());
         doReturn(List.of(1L))
                 .when(references)
-                .departmentsAt(anyString(), anyString(), any(), any());
+                .payrollDepartmentsAt(anyString(), anyString(), any(), any());
         doReturn(null).when(references).salarySource(anyString(), anyString());
         var source = mock(com.rigour.hr.application.port.out.HrPayrollSource.class);
         var schemes = mock(com.rigour.hr.application.port.out.HrPayrollSchemeStore.class);
@@ -813,7 +813,7 @@ class PayrollPersistenceWorkflowTest {
         doReturn(List.of(e)).when(references).employees(any());
         doReturn(List.of(1L))
                 .when(references)
-                .departmentsAt(anyString(), anyString(), any(), any());
+                .payrollDepartmentsAt(anyString(), anyString(), any(), any());
         doReturn(null).when(references).salarySource(anyString(), anyString());
         var json = JsonMapper.builder().build();
         var node = (tools.jackson.databind.node.ObjectNode) json.valueToTree(calculation("HQ"));

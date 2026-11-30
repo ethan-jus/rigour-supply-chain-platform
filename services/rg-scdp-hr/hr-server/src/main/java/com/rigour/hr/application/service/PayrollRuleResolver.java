@@ -117,7 +117,10 @@ public class PayrollRuleResolver {
         var salary =
                 one(all, "SALARY", null, null, employee.employeeCode(), date, issues, "员工薪资标准");
         String role = salary == null ? null : salary.definition().role();
-        if (department == null) issues.add("本月任职部门缺失");
+        if (department == null) {
+            issues.add("本月任职部门缺失");
+            return new PayrollRuleMatch(null, List.copyOf(issues));
+        }
         var performance = one(all, "PERFORMANCE", role, department, null, date, issues, "绩效规则");
         // Fixed allowances are a sales-only component, not a required zero-value manager rule.
         var personal = salary == null ? null : salary.definition().salary().personalPolicy();

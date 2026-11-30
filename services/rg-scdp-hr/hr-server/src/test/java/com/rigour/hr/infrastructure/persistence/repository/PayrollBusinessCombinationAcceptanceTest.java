@@ -51,7 +51,7 @@ class PayrollBusinessCombinationAcceptanceTest {
         employee = new PayrollEmployeeView("E1", "李四", 1L, "总部", null,
                 LocalDate.of(2026, 1, 1), null, "HEADQUARTERS");
         doAnswer(invocation -> List.of(employee)).when(database.references).employees(any());
-        doReturn(List.of(1L)).when(database.references).departmentsAt(anyString(), anyString(), any(), any());
+        doReturn(List.of(1L)).when(database.references).payrollDepartmentsAt(anyString(), anyString(), any(), any());
         doReturn(null).when(database.references).salarySource(anyString(), anyString());
         source = mock(HrPayrollSource.class);
         schemes = mock(HrPayrollSchemeStore.class);
@@ -149,7 +149,7 @@ class PayrollBusinessCombinationAcceptanceTest {
         doAnswer(invocation -> {
             LocalDateTime from = invocation.getArgument(2);
             return List.of(from.plusHours(8).getDayOfMonth() < 15 ? 1L : 2L);
-        }).when(database.references).departmentsAt(anyString(), anyString(), any(), any());
+        }).when(database.references).payrollDepartmentsAt(anyString(), anyString(), any(), any());
         var pending = service.calculate(new PayrollCalculateCommand("2026-09", List.of("E1"))).getFirst();
         assertThat(pending.statusCode()).isEqualTo("REVIEW");
         assertThat(pending.calculation().issues()).anyMatch(issue -> issue.contains("月内部门发生变化"));

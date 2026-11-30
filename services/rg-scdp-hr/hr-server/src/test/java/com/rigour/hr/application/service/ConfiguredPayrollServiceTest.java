@@ -42,7 +42,7 @@ class ConfiguredPayrollServiceTest {
                 .thenReturn(new PayrollSchemeFactsView(0, null, List.of(), ""));
         when(payroll.input(anyString(), anyString(), anyString()))
                 .thenReturn(new PayrollInputCommand(0, null, null, BigDecimal.ZERO, ""));
-        when(payroll.departmentAt(anyString(), anyString(), any())).thenReturn(1L);
+        when(payroll.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(1L);
         when(commissions.calculate(
                         anyString(), any(), any(), any(), anyList(), anyList(), anyList()))
                 .thenReturn(
@@ -123,7 +123,7 @@ class ConfiguredPayrollServiceTest {
             tools.jackson.databind.node.ObjectNode node = mapper.valueToTree(fact);
             node.putNull("departmentId");
             fact = mapper.treeToValue(node, com.rigour.order.api.v1.model.OrderPayrollLineView.class);
-            when(payroll.departmentAt(eq("t"), eq("A"), any())).thenAnswer(i ->
+            when(payroll.payrollDepartmentAt(eq("t"), eq("A"), any())).thenAnswer(i ->
                     ((LocalDate) i.getArgument(2)).isBefore(LocalDate.of(2026, 9, 16)) ? null : 1L);
         }
         when(source.payrollLines(eq("t"), eq("A"), isNull(), any())).thenReturn(List.of(fact));
@@ -240,10 +240,10 @@ class ConfiguredPayrollServiceTest {
         employee =
                 new PayrollEmployeeView(
                         "A", "员工", 1L, "销售部", null, month.atDay(29), null, "SALES");
-        when(payroll.departmentAt("t", "A", month.atDay(1))).thenReturn(null);
+        when(payroll.payrollDepartmentAt("t", "A", month.atDay(1))).thenReturn(null);
         var result = service.calculateIfConfigured("t", employee, month).orElseThrow();
         assertThat(result.issues()).noneMatch(issue -> issue.contains("月内部门发生变化"));
-        verify(payroll).departmentAt("t", "A", month.atDay(29));
+        verify(payroll).payrollDepartmentAt("t", "A", month.atDay(29));
     }
 
     private YearMonth lateEntryAttendance(String actual) {
@@ -275,7 +275,7 @@ class ConfiguredPayrollServiceTest {
                 .thenReturn(new HrAttendanceStore.Employee(
                         "A", "员工", 1L, "销售部", employee.entryDate(), null,
                         new AttendanceRecordCommand(actualDays, null, "NONE", "核定出勤", 1), confirmed));
-        when(payroll.departmentAt("t", "A", month.atDay(1))).thenReturn(null);
+        when(payroll.payrollDepartmentAt("t", "A", month.atDay(1))).thenReturn(null);
         return month;
     }
 
@@ -353,7 +353,7 @@ class ConfiguredPayrollServiceTest {
     @Test
     void lateEntryStillRequiresConfirmationForAnActualDepartmentTransfer() {
         var month = lateEntryAttendance("2");
-        when(payroll.departmentAt("t", "A", month.atEndOfMonth())).thenReturn(2L);
+        when(payroll.payrollDepartmentAt("t", "A", month.atEndOfMonth())).thenReturn(2L);
         var result = service.calculateIfConfigured("t", employee, month).orElseThrow();
         assertThat(result.issues()).anyMatch(issue -> issue.contains("月内部门发生变化"));
     }
@@ -502,7 +502,7 @@ class ConfiguredPayrollServiceTest {
     @Test
     void headquartersWithMissingAssignmentHistoryDoesNotAssumeNoHistoricalCommission() {
         useIndependentHeadquartersPolicy("NONE", List.of());
-        when(payroll.departmentsDuring(anyString(), anyString(), any(), any()))
+        when(payroll.payrollDepartmentsDuring(anyString(), anyString(), any(), any()))
                 .thenReturn(Set.of());
         when(source.payrollLines(anyString(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("order source offline"));
@@ -551,7 +551,7 @@ class ConfiguredPayrollServiceTest {
                                 PayrollSchemeTestFixture.version(definition), List.of()));
         when(schemes.versions("t"))
                 .thenReturn(List.of(PayrollSchemeTestFixture.version(definition)));
-        when(payroll.departmentsDuring(anyString(), anyString(), any(), any()))
+        when(payroll.payrollDepartmentsDuring(anyString(), anyString(), any(), any()))
                 .thenReturn(Set.of(1L));
     }
 

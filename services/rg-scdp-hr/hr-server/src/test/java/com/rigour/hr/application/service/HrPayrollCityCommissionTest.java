@@ -237,7 +237,7 @@ class HrPayrollCityCommissionTest {
                                 BigDecimal.ZERO,
                                 BigDecimal.ZERO,
                                 "测试调整"));
-        when(store.departmentAt(anyString(), anyString(), any())).thenReturn(10L);
+        when(store.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(10L);
     }
 
     PayrollCalculationView result() {

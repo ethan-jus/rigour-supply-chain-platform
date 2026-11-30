@@ -204,7 +204,7 @@ class HrPayrollComponentServiceTest {
                 .thenReturn(List.of(
                         new PayrollDepartmentView(1L, null, "销售部", 0),
                         new PayrollDepartmentView(2L, null, "旧部门", 1)));
-        when(payroll.departmentAt(tenant.toString(), current.employeeCode(), assignmentDate))
+        when(payroll.payrollDepartmentAt(tenant.toString(), current.employeeCode(), assignmentDate))
                 .thenReturn("missing-assignment".equals(scenario) ? null : 1L);
         var saved =
                 new PayrollComponentVersionView(
@@ -217,7 +217,7 @@ class HrPayrollComponentServiceTest {
         try {
             if (Set.of("valid", "same-department", "established", "left-during-month").contains(scenario)) {
                 assertThat(service.save(command)).isSameAs(saved);
-                verify(payroll).departmentAt(tenant.toString(), current.employeeCode(), assignmentDate);
+                verify(payroll).payrollDepartmentAt(tenant.toString(), current.employeeCode(), assignmentDate);
                 verify(catalog).save(eq(tenant.toString()), eq(command), anyString());
             } else {
                 var expected = switch (scenario) {
@@ -233,7 +233,7 @@ class HrPayrollComponentServiceTest {
                 verify(catalog, never()).save(anyString(), any(), anyString());
             }
             verify(payroll, never())
-                    .departmentAt(eq(tenant.toString()), eq(left.employeeCode()), any());
+                    .payrollDepartmentAt(eq(tenant.toString()), eq(left.employeeCode()), any());
             verify(payroll, never()).employees(anyString(), anyString());
         } finally {
             TestAuthorizationContext.clear();
@@ -672,6 +672,49 @@ class HrPayrollComponentServiceTest {
         assertThat(match.snapshot().definition().allowances()).isEqualTo(base.allowances());
         assertThat(match.snapshot().definition().ruleReferences().allowanceId())
                 .isEqualTo("allowance");
+    }
+
+    @Test
+    void eachRuleFamilyUsesTheChosenMonthAcrossYearBoundaryWithoutReusingExpiredVersions() {
+        var december = YearMonth.of(2027, 12);
+        var january = december.plusMonths(1);
+        var original = List.copyOf(rules);
+        rules.clear();
+        for (var rule : original) {
+            rules.add(ruleInMonth(rule, december));
+            if (!"ALLOWANCE".equals(rule.definition().kind()))
+                rules.add(ruleInMonth(rule, january));
+        }
+
+        var decemberResult = resolver.resolve("t", employee, 1L, december);
+        assertThat(decemberResult.issues()).isEmpty();
+        assertThat(decemberResult.snapshot().definition().ruleReferences().allowanceId())
+                .isEqualTo("allowance-2027-12");
+
+        var januaryResult = resolver.resolve("t", employee, 1L, january);
+        assertThat(januaryResult.snapshot()).isNull();
+        assertThat(januaryResult.issues()).containsExactly("销售补贴规则未配置");
+
+        rules.add(ruleInMonth(original.stream().filter(r -> r.id().equals("allowance")).findFirst().orElseThrow(), january));
+        var updatedJanuary = resolver.resolve("t", employee, 1L, january);
+        assertThat(updatedJanuary.issues()).isEmpty();
+        var references = updatedJanuary.snapshot().definition().ruleReferences();
+        assertThat(references.salaryId()).isEqualTo("salary-2028-01");
+        assertThat(references.performanceId()).isEqualTo("performance-2028-01");
+        assertThat(references.allowanceId()).isEqualTo("allowance-2028-01");
+        assertThat(references.commissionId()).isEqualTo("commission-2028-01");
+        assertThat(references.attendanceId()).isEqualTo("calendar-2028-01");
+    }
+
+    private static PayrollComponentVersionView ruleInMonth(
+            PayrollComponentVersionView rule, YearMonth month) {
+        var definition = rule.definition();
+        var inMonth = new PayrollComponentDefinition(
+                definition.name(), definition.kind(), definition.role(), definition.departmentIds(),
+                month.atDay(1), month.atEndOfMonth(), definition.salary(), definition.performance(),
+                definition.commission(), definition.calendar(), definition.allowance(), definition.employeeCodes());
+        return new PayrollComponentVersionView(
+                rule.id() + "-" + month, rule.ruleId(), rule.version(), inMonth, "", "actor", Instant.EPOCH);
     }
 
     @Test

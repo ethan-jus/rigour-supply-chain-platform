@@ -417,7 +417,8 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
         }
         String previousStatus = employee.employmentStatus;
         var previousAssignment = new JdbcHrOrganizationStore.PreviousAssignment(
-                previousStatus, employee.leaveDate, employee.departmentId, employee.primaryPositionCode);
+                previousStatus, employee.leaveDate, employee.departmentId, employee.primaryPositionCode,
+                employee.entryDate);
         boolean wasActive = "ACTIVE".equals(previousStatus);
         String previousCity = employee.cityName;
         copyEmployeeFields(employee, sourceSystem, row, primaryPosition);

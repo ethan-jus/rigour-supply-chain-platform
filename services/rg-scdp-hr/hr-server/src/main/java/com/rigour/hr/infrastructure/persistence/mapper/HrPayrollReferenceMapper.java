@@ -17,6 +17,65 @@ import java.util.List;
 
 @Mapper
 public interface HrPayrollReferenceMapper extends BaseMapper<HrEmployeeEntity> {
+    // 只补齐有组织审计佐证的首任空窗。后续任职继续使用实际生效时间。
+    String PAYROLL_ENTRY_DAY_START =
+            "CONVERT_TZ(DATE(CONVERT_TZ(e.entry_date,'+00:00','+08:00')),'+08:00','+00:00')";
+
+    String FIRST_ASSIGNMENT = """
+NOT EXISTS (
+    SELECT 1 FROM hr_employee_assignment earlier
+    WHERE earlier.tenant_id=a.tenant_id AND earlier.employee_code=a.employee_code
+      AND earlier.id != a.id AND a.effective_from >= earlier.effective_from
+)
+""";
+
+    String PAYROLL_ASSIGNMENT_START = "CASE WHEN a.effective_from > " + PAYROLL_ENTRY_DAY_START + """
+
+  AND (a.effective_to IS NOT NULL OR (e.employment_status='ACTIVE' AND a.department_id=e.department_id
+       AND a.position_code=e.primary_position_code COLLATE utf8mb4_general_ci))
+  AND
+""" + FIRST_ASSIGNMENT + """
+  AND 1 = (
+      SELECT COUNT(*) FROM hr_organization_change registration
+      WHERE registration.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+        AND registration.object_ref=e.employee_code COLLATE utf8mb4_general_ci
+        AND registration.actor_id=a.actor_id COLLATE utf8mb4_general_ci
+        AND registration.event_type IN ('EMPLOYEE_CREATE','EMPLOYEE_SOURCE_CREATE',
+                                        'EMPLOYEE_ROSTER_IMPORT','EMPLOYEE_UPDATE')
+        AND registration.created_time >= a.effective_from
+        AND TIMESTAMPADD(SECOND,10,a.effective_from) >= registration.created_time
+  )
+  AND EXISTS (
+      SELECT 1 FROM hr_organization_change creation
+      JOIN hr_organization_change registration
+        ON registration.tenant_id=creation.tenant_id AND registration.object_ref=creation.object_ref
+      WHERE creation.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+        AND creation.object_ref=e.employee_code COLLATE utf8mb4_general_ci
+        AND creation.event_type IN ('EMPLOYEE_CREATE','EMPLOYEE_SOURCE_CREATE','EMPLOYEE_ROSTER_IMPORT')
+        AND registration.event_type IN ('EMPLOYEE_CREATE','EMPLOYEE_SOURCE_CREATE',
+                                        'EMPLOYEE_ROSTER_IMPORT','EMPLOYEE_UPDATE')
+        AND registration.actor_id=a.actor_id COLLATE utf8mb4_general_ci
+        AND registration.version >= creation.version
+        AND registration.created_time >= creation.created_time
+        AND registration.created_time >= a.effective_from
+        AND TIMESTAMPADD(SECOND,10,a.effective_from) >= registration.created_time
+        AND NOT EXISTS (
+            SELECT 1 FROM hr_organization_change other
+            WHERE other.tenant_id=creation.tenant_id AND other.object_ref=creation.object_ref
+              AND other.id != creation.id
+              AND (other.event_type IN ('EMPLOYEE_CREATE','EMPLOYEE_SOURCE_CREATE','EMPLOYEE_ROSTER_IMPORT')
+                   OR (registration.version > other.version AND other.event_type LIKE 'EMPLOYEE%'))
+        )
+  )
+THEN
+""" + PAYROLL_ENTRY_DAY_START + " ELSE a.effective_from END";
+
+    String PAYROLL_ASSIGNMENT_OVERLAP = """
+ AND (a.effective_to IS NULL OR a.effective_to > #{from})
+ AND (#{until} > a.effective_from
+      OR (#{until} > e.entry_date AND #{until} >
+""" + PAYROLL_ASSIGNMENT_START + "))\n";
+
     @Select(
             """
 SELECT e.employee_code employeeCode,e.employee_name employeeName,e.department_id departmentId,d.department_name departmentName,
@@ -51,13 +110,27 @@ WHERE e.tenant_id=#{tenant} AND e.employee_code=#{employee} AND e.deleted=0
 
     @Select(
             """
+SELECT DISTINCT a.department_id
+FROM hr_employee e
+JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+ AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
+WHERE e.tenant_id=#{tenant} AND e.employee_code=#{employee} AND e.deleted=0
+""" + PAYROLL_ASSIGNMENT_OVERLAP)
+    List<Long> payrollDepartmentsAt(
+            @Param("tenant") String tenant,
+            @Param("employee") String employee,
+            @Param("from") LocalDateTime from,
+            @Param("until") LocalDateTime until);
+
+    @Select(
+            """
 <script>
 SELECT e.employee_code employeeCode,
        COALESCE(i.department_override_id, CASE WHEN COUNT(DISTINCT a.department_id)=1 THEN MAX(a.department_id) ELSE NULL END) departmentId
 FROM hr_employee e
 LEFT JOIN hr_payroll_input i ON i.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci AND i.employee_code=e.employee_code COLLATE utf8mb4_general_ci AND i.payroll_month=#{month}
 LEFT JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
- AND a.effective_from &lt; #{until} AND (a.effective_to IS NULL OR a.effective_to &gt; #{from})
+""" + PAYROLL_ASSIGNMENT_OVERLAP + """
 WHERE e.tenant_id=#{tenant} AND e.deleted=0 AND e.employee_code IN
 <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
 GROUP BY e.employee_code,i.department_override_id

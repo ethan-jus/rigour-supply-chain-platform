@@ -28,7 +28,7 @@ class CommissionTransferCombinationAcceptanceTest {
     @BeforeEach
     void setup() {
         fixture.setup();
-        when(fixture.store.departmentAt(anyString(), anyString(), any())).thenAnswer(invocation -> {
+        when(fixture.store.payrollDepartmentAt(anyString(), anyString(), any())).thenAnswer(invocation -> {
             LocalDate date = invocation.getArgument(2);
             return date.isBefore(LocalDate.of(2026, 10, 1)) ? 1L : 2L;
         });
@@ -88,7 +88,7 @@ class CommissionTransferCombinationAcceptanceTest {
         when(catalog.versions("t")).thenReturn(List.of(commission("may-rule", 2, "2026-05-01", "9999-12-31", "FULLY_PAID_DATE",
                 scenario.equals("ORDER_DATE_POLICY") ? "ORDER_DATE" : "FULLY_PAID_DATE", "4", "1")));
         fixture.service.setRules(new PayrollRuleResolver(catalog));
-        when(fixture.store.departmentAt(eq("t"), eq("A"), any())).thenAnswer(i -> {
+        when(fixture.store.payrollDepartmentAt(eq("t"), eq("A"), any())).thenAnswer(i -> {
             LocalDate date = i.getArgument(2);
             return date.isBefore(LocalDate.of(2026, 9, 16))
                     ? scenario.equals("KNOWN_OTHER_DEPARTMENT") ? 1L : null

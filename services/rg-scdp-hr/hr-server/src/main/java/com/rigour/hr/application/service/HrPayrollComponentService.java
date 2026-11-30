@@ -130,7 +130,7 @@ public class HrPayrollComponentService {
                     // 月度规则从月初生效；月中入职须核对本次档案入职日的任职，不能借用同名旧档。
                     assignmentDate = employee.entryDate();
                 }
-                var department = payroll.departmentAt(tenant, employeeCode, assignmentDate);
+                var department = payroll.payrollDepartmentAt(tenant, employeeCode, assignmentDate);
                 if (department == null)
                     throw bad("该员工在薪资生效月份没有唯一有效的任职部门，请核对入职日期和任职记录");
                 if (!plan.definition().departmentIds().contains(department))

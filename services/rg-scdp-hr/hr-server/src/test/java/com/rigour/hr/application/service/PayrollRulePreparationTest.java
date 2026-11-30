@@ -51,6 +51,23 @@ class PayrollRulePreparationTest {
     }
 
     @Test
+    void unresolvedHistoricalDepartmentDoesNotClaimThatDepartmentRulesAreMissing() {
+        var store = mock(HrPayrollComponentStore.class);
+        var employee = new PayrollEmployeeView("E1", "在职员工", 1L, "当前部门", null,
+                LocalDate.of(2026, 10, 24), null, "SALES");
+        var salary = new PayrollComponentDefinition(
+                "新员工薪资", "SALARY", "SALES", List.of(), LocalDate.of(2026, 10, 1),
+                LocalDate.of(2026, 10, 31), null, null, null, null, null, List.of("E1"));
+        when(store.versions("t")).thenReturn(List.of(
+                new PayrollComponentVersionView("salary", "salary", 1, salary, "", "actor", Instant.EPOCH)));
+
+        var match = new PayrollRuleResolver(store).resolve("t", employee, null, YearMonth.of(2026, 10));
+
+        assertThat(match.snapshot()).isNull();
+        assertThat(match.issues()).containsExactly("本月任职部门缺失");
+    }
+
+    @Test
     void missingSalaryNeverGuessesAStandardOrQueriesEmployeeDepartments() {
         var store = mock(HrPayrollComponentStore.class);
         when(store.versions("tenant-a")).thenReturn(List.of());

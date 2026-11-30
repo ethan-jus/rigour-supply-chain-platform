@@ -35,7 +35,7 @@ class ConfiguredCommissionServiceTest {
         employee =
                 new PayrollEmployeeView(
                         "A", "测试", 1L, "销售", null, LocalDate.of(2026, 9, 1), null, "SALES");
-        when(store.departmentAt(anyString(), anyString(), any())).thenReturn(1L);
+        when(store.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(1L);
         when(store.releasedForCalculation("t", "A", "2026-10")).thenReturn(Set.of());
         when(source.productsByVariants(eq("t"), anyList()))
                 .thenReturn(List.of(product(1, 10), product(2, 20), product(3, 21)));
@@ -336,7 +336,7 @@ class ConfiguredCommissionServiceTest {
         employee =
                 new PayrollEmployeeView(
                         "M", "城市总", 1L, "北京", null, LocalDate.of(2026, 9, 1), null, "CITY_MANAGER");
-        when(store.departmentAt("t", "A", LocalDate.of(2026, 9, 2))).thenReturn(2L);
+        when(store.payrollDepartmentAt("t", "A", LocalDate.of(2026, 9, 2))).thenReturn(2L);
         var f = line("team", 1, "C", true);
         var teamOrder =
                 new OrderPayrollLineView(

@@ -72,7 +72,7 @@ public class ConfiguredCommissionService {
                 int issueCount = issues.size();
                 Long orderDepartment = fact.departmentId() != null
                         ? fact.departmentId()
-                        : payroll.departmentAt(tenant, employee.employeeCode(), fact.orderDate());
+                        : payroll.payrollDepartmentAt(tenant, employee.employeeCode(), fact.orderDate());
                 var execution =
                         execution(
                                 tenant,
@@ -90,7 +90,7 @@ public class ConfiguredCommissionService {
                         .allMatch(i -> i.equals(fact.orderNo() + "：提成规则未配置"));
                 if (execution == null && missingOnly) {
                     var paidPolicy = execution(tenant, employee.employeeCode(),
-                            payroll.departmentAt(tenant, employee.employeeCode(), fact.fullyPaidDate()),
+                            payroll.payrollDepartmentAt(tenant, employee.employeeCode(), fact.fullyPaidDate()),
                             fact.fullyPaidDate(), selected, versions, issues, fact.orderNo());
                     if (paidPolicy != null && "FULLY_PAID_DATE".equals(paidPolicy.definition().commission().standardDate())
                             && (orderDepartment == null
@@ -133,7 +133,7 @@ public class ConfiguredCommissionService {
                     execution(
                             tenant,
                             original,
-                            payroll.departmentAt(tenant, original, fact.orderDate()),
+                            payroll.payrollDepartmentAt(tenant, original, fact.orderDate()),
                             fact.orderDate(),
                             selected,
                             versions,
@@ -425,7 +425,7 @@ public class ConfiguredCommissionService {
                                                 && standardDate.equals(f.orderDate())
                                                 && f.departmentId() != null
                                         ? f.departmentId()
-                                        : payroll.departmentAt(
+                                        : payroll.payrollDepartmentAt(
                                                 tenant,
                                                 execution.definition().employeeCodes().getFirst(),
                                                 standardDate),

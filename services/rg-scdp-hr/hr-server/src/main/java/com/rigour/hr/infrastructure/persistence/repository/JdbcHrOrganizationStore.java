@@ -1,5 +1,9 @@
 package com.rigour.hr.infrastructure.persistence.repository;
 
+import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.FIRST_ASSIGNMENT;
+import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.PAYROLL_ASSIGNMENT_START;
+import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.PAYROLL_ENTRY_DAY_START;
+
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.HrOrganizationStore;
 import com.rigour.hr.domain.code.HrBusinessCodeRules;
@@ -63,7 +67,13 @@ public class JdbcHrOrganizationStore implements HrOrganizationStore {
     }
 
     record PreviousAssignment(
-            String status, LocalDateTime leaveDate, Long departmentId, String positionCode) {}
+            String status, LocalDateTime leaveDate, Long departmentId, String positionCode,
+            LocalDateTime entryDate) {
+        PreviousAssignment(
+                String status, LocalDateTime leaveDate, Long departmentId, String positionCode) {
+            this(status, leaveDate, departmentId, positionCode, null);
+        }
+    }
 
     void sourceEmployeeChanged(
             String tenant,
@@ -74,9 +84,10 @@ public class JdbcHrOrganizationStore implements HrOrganizationStore {
             boolean changedDepartmentOrPosition,
             String actor) {
         String previousStatus = previous == null ? null : previous.status();
-        if (!Objects.equals(previousStatus, currentStatus)) {
+        boolean active = "ACTIVE".equals(currentStatus);
+        if (!Objects.equals(previousStatus, currentStatus)
+                || active && (changedDepartmentOrPosition || !hasOpenAssignment(tenant, employee))) {
             var now = assignmentClock();
-            boolean active = "ACTIVE".equals(currentStatus);
             boolean restored = active && restoreScheduledAssignment(tenant, employee, previous, now);
             if (!restored || changedDepartmentOrPosition)
                 closeAssignment(tenant, employee, closingTime(currentStatus, leaveDate, now));
@@ -100,12 +111,56 @@ WHERE e.tenant_id=? AND e.employee_code=? AND e.deleted=0
                         employee);
             }
         }
+        if (active && "ACTIVE".equals(previousStatus))
+            alignFirstAssignmentStart(tenant, employee, previous.entryDate(), actor);
         change(
                 tenant,
                 previousStatus == null ? "EMPLOYEE_SOURCE_CREATE" : "EMPLOYEE_SOURCE_UPDATE",
                 employee,
                 actor);
     }
+
+    /** 同一组织事务内同步首任起始日，后续调岗和返聘期间不参与。 */
+    private void alignFirstAssignmentStart(
+            String tenant, String employee, LocalDateTime previousEntry, String actor) {
+        var priorDay = previousEntry == null
+                ? null
+                : utcBusinessDayStart(previousEntry.toInstant(ZoneOffset.UTC).atZone(BUSINESS_ZONE).toLocalDate());
+        var assignment = jdbc.query(
+                """
+SELECT a.id,a.revision,a.effective_from,a.effective_to,
+       CASE WHEN a.effective_from=? THEN %s
+            ELSE %s
+       END AS corrected_start
+FROM hr_employee e JOIN hr_employee_assignment a
+    ON a.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+   AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
+WHERE e.tenant_id=? AND e.employee_code=? AND e.deleted=0 AND e.entry_date IS NOT NULL
+  AND %s
+""".formatted(PAYROLL_ENTRY_DAY_START, PAYROLL_ASSIGNMENT_START, FIRST_ASSIGNMENT),
+                (rs, n) -> new FirstAssignmentStart(
+                        rs.getLong("id"),
+                        rs.getInt("revision"),
+                        rs.getObject("effective_from", LocalDateTime.class),
+                        rs.getObject("effective_to", LocalDateTime.class),
+                        rs.getObject("corrected_start", LocalDateTime.class)),
+                priorDay, tenant, employee);
+        if (assignment.isEmpty()) return;
+        var first = assignment.getFirst();
+        if (first.corrected().equals(first.recorded())
+                || first.end() != null && !first.corrected().isBefore(first.end())) return;
+        if (jdbc.update(
+                        """
+UPDATE hr_employee_assignment SET effective_from=?,revision=revision+1
+WHERE tenant_id=? AND employee_code=? AND id=? AND revision=?
+""",
+                        first.corrected(), tenant, employee, first.id(), first.revision()) != 1)
+            throw new BusinessException(ErrorCode.CONFLICT, "任职记录已修改，请刷新", List.of());
+        change(tenant, "EMPLOYEE_FIRST_ASSIGNMENT_DATE_REPAIR", employee, actor);
+    }
+
+    private record FirstAssignmentStart(
+            long id, int revision, LocalDateTime recorded, LocalDateTime end, LocalDateTime corrected) {}
 
     private boolean restoreScheduledAssignment(
             String tenant, String employee, PreviousAssignment previous, LocalDateTime now) {
@@ -474,6 +529,13 @@ UPDATE hr_employee_assignment SET effective_to=UTC_TIMESTAMP(6),revision=revisio
                             }
                             if ((old == null ? 0 : old.employeeRevision()) != c.revision())
                                 throw new BusinessException(ErrorCode.CONFLICT, "员工已修改，请刷新", List.of());
+                            LocalDateTime previousEntry = null;
+                            if (old != null && "ACTIVE".equals(old.employmentStatus())
+                                    && "ACTIVE".equals(c.employmentStatus())) {
+                                previousEntry = jdbc.queryForObject(
+                                        "SELECT entry_date FROM hr_employee WHERE tenant_id=? AND id=? AND deleted=0",
+                                        LocalDateTime.class, tenant, id);
+                            }
                             PreviousAssignment previous = null;
                             if (old != null && "LEFT".equals(old.employmentStatus())
                                     && "ACTIVE".equals(c.employmentStatus())) {
@@ -659,6 +721,9 @@ INSERT INTO hr_employee_assignment(tenant_id,employee_code,department_id,departm
                                             actor);
                                 }
                             }
+                            if (old != null && "ACTIVE".equals(old.employmentStatus())
+                                    && "ACTIVE".equals(c.employmentStatus()))
+                                alignFirstAssignmentStart(tenant, code, previousEntry, actor);
                             change(
                                     tenant,
                                     id == null ? "EMPLOYEE_CREATE" : "EMPLOYEE_UPDATE",
@@ -802,7 +867,9 @@ SELECT e.id,e.employee_code,e.employee_name,e.employment_status,e.department_id,
         scopes.requireEmployee(tenant, employeeId, "hr:employee:read");
         return jdbc.query(
                 """
-SELECT a.* FROM hr_employee_assignment a JOIN hr_employee e
+SELECT a.*, """ + PAYROLL_ASSIGNMENT_START + """
+ AS payroll_effective_from
+FROM hr_employee_assignment a JOIN hr_employee e
   ON e.tenant_id=a.tenant_id AND e.employee_code=a.employee_code
  WHERE e.tenant_id=? AND e.id=? AND e.deleted=0 ORDER BY a.effective_from DESC,a.id DESC
 """,
@@ -816,7 +883,8 @@ SELECT a.* FROM hr_employee_assignment a JOIN hr_employee e
                                 rs.getTimestamp("effective_from").toInstant(),
                                 rs.getTimestamp("effective_to") == null
                                         ? null
-                                        : rs.getTimestamp("effective_to").toInstant()),
+                                        : rs.getTimestamp("effective_to").toInstant(),
+                                rs.getTimestamp("payroll_effective_from").toInstant()),
                 tenant,
                 employeeId);
     }

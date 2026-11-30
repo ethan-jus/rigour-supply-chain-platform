@@ -80,10 +80,24 @@ class HrInitialAssignmentDateTest {
     }
 
     @Test
-    void sameStatusDoesNotRecreateOrCloseAnAssignment() {
+    void sameStatusKeepsTheOpenAssignmentWhenThereIsNoProvenDateCorrection() {
+        when(jdbc.queryForObject(
+                contains("AND employee_code=? AND effective_to IS NULL"),
+                eq(Integer.class), eq("tenant"), eq("employee"))).thenReturn(1);
         store.sourceEmployeeChanged("tenant", "employee", previous("ACTIVE"), "ACTIVE", null, false, "actor");
         assertThat(mockingDetails(jdbc).getInvocations()).noneMatch(i ->
-                i.getArgument(0) instanceof String sql && sql.contains("hr_employee_assignment"));
+                i.getArgument(0) instanceof String sql &&
+                        (sql.startsWith("INSERT INTO hr_employee_assignment")
+                                || sql.startsWith("UPDATE hr_employee_assignment")));
+    }
+
+    @Test
+    void activeSourceRecordWithAFirstAssignmentMissingStartsAtEntryDate() {
+        store.sourceEmployeeChanged("tenant", "employee", previous("ACTIVE"), "ACTIVE", null, false, "actor");
+        var insert = mockingDetails(jdbc).getInvocations().stream()
+                .filter(i -> i.getArgument(0) instanceof String sql && sql.contains("INSERT INTO hr_employee_assignment"))
+                .findFirst().orElseThrow();
+        assertThat((Boolean) insert.getArgument(1)).isTrue();
     }
 
     private static JdbcHrOrganizationStore.PreviousAssignment previous(String status) {

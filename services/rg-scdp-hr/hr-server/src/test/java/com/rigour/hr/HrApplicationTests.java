@@ -2,7 +2,19 @@ package com.rigour.hr;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.rigour.hr.api.v1.model.PayrollAllowanceStandard;
+import com.rigour.hr.api.v1.model.PayrollComponentDefinition;
+import com.rigour.hr.api.v1.model.PayrollComponentSaveCommand;
+import com.rigour.hr.api.v1.model.PayrollPerformanceStandard;
+import com.rigour.hr.api.v1.model.PayrollSalaryStandard;
+import com.rigour.hr.api.v1.model.PayrollSchemeBaseSalary;
+import com.rigour.hr.application.port.out.HrPayrollComponentStore;
 import com.rigour.hr.application.port.out.HrPayrollStore;
+import com.rigour.hr.application.service.HrPayrollWorkflowService;
+import com.rigour.hr.application.service.PayrollSchemeTestFixture;
+import com.rigour.shared.context.CallerIdentity;
+import com.rigour.shared.context.TestAuthorizationContext;
+import com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,8 +26,15 @@ import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @SpringBootTest
@@ -57,6 +76,10 @@ class HrApplicationTests {
     @Autowired private com.rigour.hr.application.port.out.HrEmployeeStore employeeResolution;
 
     @Autowired private HrPayrollStore payroll;
+
+    @Autowired private HrPayrollComponentStore payrollComponents;
+
+    @Autowired private HrPayrollWorkflowService payrollWorkflow;
 
     @Test
     void looksUpOnlyTenantLockedSalesSettlementEvidenceAcrossMonths() {
@@ -654,6 +677,334 @@ class HrApplicationTests {
         assertThat(terms.getFirst().effectiveFrom()).isAfter(endExclusive);
         assertThat(terms.getLast().effectiveFrom()).isEqualTo(entryDate);
         assertThat(terms.getLast().effectiveTo()).isEqualTo(endExclusive);
+    }
+
+    @Test
+    void payrollUsesEntryDayForAnAuditedLateFirstAssignmentWithoutChangingHistory() {
+        var fixture = latePayrollAssignment();
+        recordFirstAssignmentAudit(fixture.tenant());
+        LocalDate entryDay = LocalDate.of(2026, 10, 24);
+        LocalDate monthEnd = LocalDate.of(2026, 10, 31);
+        var otherTenant = latePayrollAssignment();
+        assertThat(payroll.payrollDepartmentAt(otherTenant.tenant(), "E1", monthEnd)).isNull();
+        recordFirstAssignmentAudit(otherTenant.tenant());
+
+        assertThat(payroll.payrollDepartmentAt(fixture.tenant(), "E1", entryDay.minusDays(1))).isNull();
+        assertThat(payroll.payrollDepartmentAt(fixture.tenant(), "E1", entryDay))
+                .isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(fixture.tenant(), "E1", monthEnd))
+                .isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentsDuring(fixture.tenant(), "E1", entryDay, monthEnd))
+                .containsExactly(fixture.first());
+        assertThat(payroll.preparationDepartments(fixture.tenant(), List.of("E1"), "2026-10", monthEnd))
+                .containsExactlyEntriesOf(java.util.Map.of("E1", fixture.first()));
+        assertThat(payroll.preparationDepartments(otherTenant.tenant(), List.of("E1"), "2026-10", monthEnd))
+                .containsExactlyEntriesOf(java.util.Map.of("E1", otherTenant.first()));
+
+        assertThat(payroll.departmentAt(fixture.tenant(), "E1", monthEnd)).isNull();
+        assertThat(organizations.assignments(fixture.tenant(), fixture.employeeId()))
+                .singleElement().satisfies(term -> {
+                    assertThat(term.effectiveFrom()).isEqualTo(Instant.parse("2026-11-03T05:52:47.359832Z"));
+                    assertThat(term.payrollEffectiveFrom()).isEqualTo(Instant.parse("2026-10-23T16:00:00Z"));
+                });
+        assertThat(payroll.byMonth(fixture.tenant(), "E1", "2026-10")).isEmpty();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"2025-12-31", "2024-02-29"})
+    void monthlyPreparationUsesHireDateAcrossYearEndAndLeapFebruary(String date) {
+        LocalDate hire = LocalDate.parse(date);
+        YearMonth hireMonth = YearMonth.from(hire);
+        YearMonth nextMonth = hireMonth.plusMonths(1);
+        LocalDate transfer = hireMonth.plusMonths(2).atDay(9);
+        var businessZone = ZoneId.of("Asia/Shanghai");
+        LocalDateTime entry = LocalDateTime.ofInstant(hire.atTime(13, 0).atZone(businessZone).toInstant(),
+                ZoneOffset.UTC);
+        LocalDateTime registration = entry.plusDays(4);
+        LocalDateTime transferStart = LocalDateTime.ofInstant(transfer.atStartOfDay(businessZone).toInstant(),
+                ZoneOffset.UTC);
+        var fixture = latePayrollAssignment(entry, registration);
+        String tenant = fixture.tenant();
+        payrollOrgEvent(tenant, 1, "EMPLOYEE_CREATE", "onboarding", registration.minusDays(1).toString());
+        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "registration", registration.plusNanos(295_000).toString());
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1'",
+                transferStart, tenant);
+        jdbcTemplate.update("UPDATE hr_employee SET department_id=? WHERE tenant_id=? AND employee_code='E1'",
+                fixture.next(), tenant);
+        addPayrollAssignment(tenant, fixture.next(), transferStart, null, "transfer-actor");
+        payrollOrgEvent(tenant, 3, "EMPLOYEE_UPDATE", "transfer-actor", transferStart.toString());
+        configurePayrollForHireMonth(fixture, hireMonth);
+
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", hire.minusDays(1))).isNull();
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", hire)).isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", hireMonth.atEndOfMonth())).isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", nextMonth.atEndOfMonth())).isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", transfer.minusDays(1))).isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", transfer)).isEqualTo(fixture.next());
+
+        authorizePayrollPreparation(tenant);
+        try {
+            assertThat(payrollWorkflow.preparation(hireMonth.minusMonths(1).toString()).employees()).isEmpty();
+            assertThat(payrollWorkflow.preparation(hireMonth.toString()).employees())
+                    .singleElement().satisfies(row -> {
+                        assertThat(row.entryDate()).isEqualTo(hire);
+                        assertThat(row.departmentId()).isEqualTo(fixture.first());
+                        assertThat(row.ruleIssues()).isEmpty();
+                        assertThat(row.canCalculate()).isTrue();
+                    });
+            assertThat(payrollWorkflow.preparation(nextMonth.toString()).employees())
+                    .singleElement().satisfies(row -> {
+                        assertThat(row.departmentId()).isEqualTo(fixture.first());
+                        assertThat(row.ruleIssues()).containsExactly(
+                                "绩效规则未配置", "销售补贴规则未配置", "提成规则未配置", "考勤规则未配置");
+                        assertThat(row.canCalculate()).isFalse();
+                    });
+            assertThat(payroll.byMonth(tenant, "E1", hireMonth.toString())).isEmpty();
+        } finally {
+            TestAuthorizationContext.clear();
+        }
+    }
+
+    private void authorizePayrollPreparation(String tenant) {
+        UUID tenantId = UUID.fromString(tenant), user = UUID.randomUUID();
+        String permission = "hr:payroll:read";
+        var caller = new CallerIdentity("TENANT", user, tenantId, user, null, UUID.randomUUID(),
+                1, 1, 1, Set.of(), Set.of(permission));
+        var none = new SupplyAuthorizationView.Limit("NONE", List.of());
+        var scope = new SupplyAuthorizationView.Clause(UUID.randomUUID(), "EMPLOYEE", "ALL",
+                none, none, none, false);
+        org.mockito.Mockito.when(authorizations.authorization(caller, permission)).thenReturn(
+                new SupplyAuthorizationView("ACTIVE", tenantId, user, "HR", 1, 1, 1, 1, Set.of(permission),
+                        permission, true, List.of(scope), none, none));
+        TestAuthorizationContext.set(caller);
+    }
+
+    private void configurePayrollForHireMonth(LatePayrollAssignment fixture, YearMonth month) {
+        var template = PayrollSchemeTestFixture.definition();
+        var salary = new PayrollSalaryStandard(
+                new PayrollSchemeBaseSalary("FIXED", new BigDecimal("6000"), List.of(), null),
+                new BigDecimal("1000"), template.proration());
+        var departments = List.of(fixture.first());
+        var from = month.atDay(1);
+        var to = month.atEndOfMonth();
+        // Keep personal salary active in the next month to isolate expiration of departmental rules.
+        for (var definition : List.of(
+                new PayrollComponentDefinition("销售薪资", "SALARY", "SALES", List.of(), from,
+                        month.plusMonths(1).atEndOfMonth(), salary, null, null, null, null, List.of("E1")),
+                new PayrollComponentDefinition("部门绩效", "PERFORMANCE", "SALES", departments, from, to,
+                        null, new PayrollPerformanceStandard("FIXED", null, null), null, null),
+                new PayrollComponentDefinition("部门提成", "COMMISSION", "SALES", departments, from, to,
+                        null, null, template.commission(), null),
+                new PayrollComponentDefinition("部门考勤", "ATTENDANCE", "SALES", departments, from, to,
+                        null, null, null, template.calendar()),
+                new PayrollComponentDefinition("销售补贴", "ALLOWANCE", "SALES", departments, from, to, null, null,
+                        null, null, new PayrollAllowanceStandard(List.of(), "NONE"), List.of()))) {
+            payrollComponents.save(fixture.tenant(),
+                    new PayrollComponentSaveCommand(UUID.randomUUID().toString(), null, definition, "测试工资规则"),
+                    "payroll-fixture");
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void sourceSyncAlignsFirstAssignmentForAnAlreadyActiveEmployee(boolean legacyLateRegistration) {
+        var fixture = latePayrollAssignment();
+        String tenant = fixture.tenant();
+        Long existingAssignmentId = null;
+        if (legacyLateRegistration) {
+            recordFirstAssignmentAudit(tenant);
+            existingAssignmentId = organizations.assignments(tenant, fixture.employeeId()).getFirst().id();
+        } else {
+            jdbcTemplate.update("DELETE FROM hr_employee_assignment WHERE tenant_id=? AND employee_code='E1'", tenant);
+            payrollOrgEvent(tenant, 1, "EMPLOYEE_SOURCE_CREATE", "source-actor", "2026-10-26T06:48:27.684558");
+        }
+        jdbcTemplate.update("INSERT INTO hr_organization_state(tenant_id,version) VALUES(?,2)", tenant);
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee_source_binding(tenant_id,employee_code,source_system,
+                    source_tenant_key,source_employee_id)
+                VALUES(?,'E1','FEISHU','DEFAULT','staff-1')
+                """, tenant);
+        var incoming = new com.rigour.hr.api.v1.model.ExternalEmployeeRowCommand(
+                null, "DEFAULT", "staff-1", "source-account", "来源员工", null, null, null,
+                null, null, null, null, null, "ACTIVE", Instant.parse("2026-10-24T03:00:00Z"),
+                null, null, null, "payroll-assignment-update", "{}");
+        var codes = new com.rigour.shared.core.code.BusinessCodeGenerator();
+
+        var result = employeeStore.syncExternalEmployees(tenant, "FEISHU", List.of(incoming), "source-actor", codes);
+
+        assertThat(result.failed()).isZero();
+        assertThat(result.updated()).isEqualTo(1);
+        var terms = organizations.assignments(tenant, fixture.employeeId());
+        assertThat(terms).singleElement().satisfies(term -> {
+            assertThat(term.effectiveFrom()).isEqualTo(Instant.parse("2026-10-23T16:00:00Z"));
+            assertThat(term.departmentId()).isEqualTo(fixture.first());
+            assertThat(term.effectiveTo()).isNull();
+        });
+        if (legacyLateRegistration) assertThat(terms.getFirst().id()).isEqualTo(existingAssignmentId);
+        assertThat(payroll.departmentAt(tenant, "E1", LocalDate.of(2026, 10, 31))).isEqualTo(fixture.first());
+
+        var retry = employeeStore.syncExternalEmployees(tenant, "FEISHU", List.of(incoming), "source-actor", codes);
+        assertThat(retry.unchanged()).isEqualTo(1);
+        assertThat(organizations.assignments(tenant, fixture.employeeId())).isEqualTo(terms);
+        assertThat(assignmentDateRepairCount(tenant, "E1")).isEqualTo(legacyLateRegistration ? 1 : 0);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"2025-10-20", "2025-10-27"})
+    void employeeEntryDateCorrectionRealignsTheExistingFirstAssignment(String correctedDate) {
+        String tenant = UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO hr_position(tenant_id,position_code,position_name,status_code) VALUES(?,'SALES','销售','ACTIVE')
+                """, tenant);
+        var department = organizations.saveDepartment(tenant, null,
+                new com.rigour.hr.api.v1.model.HrDepartmentCommand(
+                        null, "入职日期测试部", 0, "ACTIVE", 0, null, null, null), "hr");
+        Instant original = Instant.parse("2025-10-24T03:00:00Z");
+        long employeeId = organizations.saveEmployee(
+                tenant, null, employeeWithEntryDate(department.id(), original, 0), "hr");
+        var first = organizations.assignments(tenant, employeeId).getFirst();
+        assertThat(first.effectiveFrom()).isEqualTo(Instant.parse("2025-10-23T16:00:00Z"));
+
+        var businessDay = LocalDate.parse(correctedDate);
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        Instant corrected = businessDay.atTime(11, 0).atZone(zone).toInstant();
+        organizations.saveEmployee(tenant, employeeId, employeeWithEntryDate(department.id(), corrected, 1), "hr");
+
+        assertThat(organizations.assignments(tenant, employeeId)).singleElement().satisfies(term -> {
+            assertThat(term.id()).isEqualTo(first.id());
+            assertThat(term.departmentId()).isEqualTo(first.departmentId());
+            assertThat(term.effectiveFrom()).isEqualTo(businessDay.atStartOfDay(zone).toInstant());
+            assertThat(term.effectiveTo()).isNull();
+        });
+        String code = jdbcTemplate.queryForObject(
+                "SELECT employee_code FROM hr_employee WHERE tenant_id=? AND id=?", String.class, tenant, employeeId);
+        assertThat(payroll.departmentAt(tenant, code, businessDay.minusDays(1))).isNull();
+        assertThat(payroll.departmentAt(tenant, code, businessDay)).isEqualTo(department.id());
+        assertThat(assignmentDateRepairCount(tenant, code)).isEqualTo(1);
+    }
+
+    private static com.rigour.hr.api.v1.model.HrEmployeeCommand employeeWithEntryDate(
+            long department, Instant entryDate, int revision) {
+        return new com.rigour.hr.api.v1.model.HrEmployeeCommand(
+                "入职日期测试员工", department, "SALES", "ACTIVE", null, null,
+                entryDate, null, null, revision, null, null);
+    }
+
+    private int assignmentDateRepairCount(String tenant, String employeeCode) {
+        return jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM hr_organization_change WHERE tenant_id=? AND object_ref=?
+                  AND event_type='EMPLOYEE_FIRST_ASSIGNMENT_DATE_REPAIR'
+                """, Integer.class, tenant, employeeCode);
+    }
+
+    @Test
+    void payrollKeepsTransferDateAndExplicitMonthlyDepartment() {
+        var fixture = latePayrollAssignment();
+        String tenant = fixture.tenant();
+        recordFirstAssignmentAudit(tenant);
+        LocalDateTime nextStart = LocalDateTime.parse("2026-12-08T16:00:00");
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1'",
+                nextStart, tenant);
+        jdbcTemplate.update("UPDATE hr_employee SET department_id=? WHERE tenant_id=? AND employee_code='E1'",
+                fixture.next(), tenant);
+        addPayrollAssignment(tenant, fixture.next(), nextStart, null, "transfer-actor");
+        payrollOrgEvent(tenant, 3, "EMPLOYEE_UPDATE", "transfer-actor", "2026-12-08T16:00:00");
+
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", LocalDate.of(2026, 10, 31)))
+                .isEqualTo(fixture.first());
+        LocalDate transferDay = LocalDate.of(2026, 12, 9);
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", transferDay.minusDays(1)))
+                .isEqualTo(fixture.first());
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", transferDay)).isEqualTo(fixture.next());
+        assertThat(payroll.payrollDepartmentsDuring(tenant, "E1", transferDay.minusDays(1), transferDay))
+                .containsExactlyInAnyOrder(fixture.first(), fixture.next());
+
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_input(tenant_id,employee_code,payroll_month,deduction,reason,
+                                             updated_by,department_override_id)
+                VALUES(?,'E1','2026-12',0,'人工核定','payroll',?)
+                """, tenant, fixture.first());
+        assertThat(payroll.preparationDepartments(tenant, List.of("E1"), "2026-12", transferDay))
+                .containsEntry("E1", fixture.first());
+    }
+
+    @Test
+    void payrollLeavesAnUnverifiedFirstAssignmentGapAndRehireGapUnresolved() {
+        var fixture = latePayrollAssignment();
+        String tenant = fixture.tenant();
+        LocalDate monthEnd = LocalDate.of(2026, 10, 31);
+        payrollOrgEvent(tenant, 1, "EMPLOYEE_CREATE", "onboarding", "2026-10-26T06:48:27.684558");
+        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "different-actor", "2026-11-03T05:52:47.360127");
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", monthEnd)).isNull();
+        assertThat(payroll.preparationDepartments(tenant, List.of("E1"), "2026-10", monthEnd)).isEmpty();
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", LocalDate.of(2026, 11, 3)))
+                .isEqualTo(fixture.first());
+
+        jdbcTemplate.update("DELETE FROM hr_organization_change WHERE tenant_id=?", tenant);
+        recordFirstAssignmentAudit(tenant);
+        payrollOrgEvent(tenant, 3, "EMPLOYEE_UPDATE", "registration", "2026-11-03T05:52:48");
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", monthEnd)).isNull();
+
+        var rehired = latePayrollAssignment();
+        recordFirstAssignmentAudit(rehired.tenant());
+        addPayrollAssignment(rehired.tenant(), rehired.next(), LocalDateTime.parse("2026-08-31T16:00:00"),
+                LocalDateTime.parse("2026-09-30T16:00:00"), "earlier-actor");
+        assertThat(payroll.payrollDepartmentAt(rehired.tenant(), "E1", monthEnd)).isNull();
+        assertThat(payroll.preparationDepartments(rehired.tenant(), List.of("E1"), "2026-10", monthEnd))
+                .isEmpty();
+    }
+
+    private record LatePayrollAssignment(String tenant, long employeeId, long first, long next) {}
+
+    private LatePayrollAssignment latePayrollAssignment() {
+        return latePayrollAssignment(LocalDateTime.parse("2026-10-23T16:00:00"),
+                LocalDateTime.parse("2026-11-03T05:52:47.359832"));
+    }
+
+    private LatePayrollAssignment latePayrollAssignment(LocalDateTime entry, LocalDateTime registration) {
+        String tenant = UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO hr_department(tenant_id,department_code,department_name)
+                VALUES(?,'FIRST','首任部门'),(?,'NEXT','调入部门')
+                """, tenant, tenant);
+        long first = jdbcTemplate.queryForObject(
+                "SELECT id FROM hr_department WHERE tenant_id=? AND department_code='FIRST'", Long.class, tenant);
+        long next = jdbcTemplate.queryForObject(
+                "SELECT id FROM hr_department WHERE tenant_id=? AND department_code='NEXT'", Long.class, tenant);
+        jdbcTemplate.update("""
+                INSERT INTO hr_position(tenant_id,position_code,position_name,status_code)
+                VALUES(?,'SALES','销售','ACTIVE')
+                """, tenant);
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee(tenant_id,employee_code,employee_name,department_id,
+                                        primary_position_code,entry_date,payroll_category)
+                VALUES(?,'E1','新入职销售',?,'SALES',?,'SALES')
+                """, tenant, first, entry);
+        long employeeId = jdbcTemplate.queryForObject(
+                "SELECT id FROM hr_employee WHERE tenant_id=? AND employee_code='E1'", Long.class, tenant);
+        addPayrollAssignment(tenant, first, registration, null, "registration");
+        return new LatePayrollAssignment(tenant, employeeId, first, next);
+    }
+
+    private void addPayrollAssignment(
+            String tenant, long department, LocalDateTime start, LocalDateTime end, String actor) {
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee_assignment(tenant_id,employee_code,department_id,
+                    department_name_snapshot,position_code,position_name_snapshot,effective_from,effective_to,actor_id)
+                VALUES(?,'E1',?,'部门快照','SALES','销售',?,?,?)
+                """, tenant, department, start, end, actor);
+    }
+
+    private void recordFirstAssignmentAudit(String tenant) {
+        payrollOrgEvent(tenant, 1, "EMPLOYEE_CREATE", "onboarding", "2026-10-26T06:48:27.684558");
+        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "registration", "2026-11-03T05:52:47.360127");
+    }
+
+    private void payrollOrgEvent(String tenant, long version, String type, String actor, String timestamp) {
+        jdbcTemplate.update("""
+                INSERT INTO hr_organization_change(tenant_id,version,event_type,object_ref,actor_id,created_time)
+                VALUES(?,?,?,'E1',?,?)
+                """, tenant, version, type, actor, LocalDateTime.parse(timestamp));
     }
 
     @org.junit.jupiter.params.ParameterizedTest

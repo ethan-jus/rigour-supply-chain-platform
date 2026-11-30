@@ -89,7 +89,7 @@ class HrPayrollSalaryProfileTest {
                                 "SALES", false, null, "5000", "3000", LocalDate.of(2026, 1, 1)));
         when(store.input(anyString(), eq("E1"), anyString()))
                 .thenReturn(new PayrollInputCommand(0, null, null, BigDecimal.ZERO, ""));
-        when(store.departmentAt(anyString(), anyString(), any())).thenReturn(10L);
+        when(store.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(10L);
         when(store.saveCalculation(
                         anyString(), anyString(), anyString(), any(), any(), anyString()))
                 .thenAnswer(

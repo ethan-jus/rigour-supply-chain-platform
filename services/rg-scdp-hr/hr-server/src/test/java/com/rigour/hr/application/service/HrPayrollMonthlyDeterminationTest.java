@@ -111,7 +111,7 @@ class HrPayrollMonthlyDeterminationTest {
         when(store.input(anyString(), anyString(), anyString()))
                 .thenReturn(new PayrollInputCommand(0, null, null, BigDecimal.ZERO, ""));
         when(store.input(tenant, "E1", "2026-09")).thenReturn(input(20L));
-        when(store.departmentAt(anyString(), anyString(), any())).thenReturn(null);
+        when(store.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(null);
         when(store.employee(tenant, "E1", "hr:payroll:calculate")).thenReturn(employee);
         when(store.departments(tenant, "hr:payroll:calculate"))
                 .thenReturn(List.of(new PayrollDepartmentView(20L, null, "核定部门", 0)));
