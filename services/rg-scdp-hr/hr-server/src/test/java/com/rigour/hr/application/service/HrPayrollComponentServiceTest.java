@@ -150,7 +150,7 @@ class HrPayrollComponentServiceTest {
     @ValueSource(
             strings = {
                 "valid", "same-department", "established", "left-during-month", "wrong-department", "wrong-role",
-                "stopped", "future", "missing-assignment", "later-entry"
+                "stopped", "future", "missing-assignment", "later-entry", "successor", "successor-unreadable"
             })
     void personalAllowanceUsesSelectedEmploymentAndItsFirstWorkingDay(String scenario) {
         var tenant = UUID.randomUUID();
@@ -172,13 +172,14 @@ class HrPayrollComponentServiceTest {
                         "E-LEFT", "同名员工", "same-department".equals(scenario) ? 1L : 2L,
                         "same-department".equals(scenario) ? "销售部" : "旧部门", null,
                         month.minusYears(1), month.minusDays(1), "SALES");
+        boolean revised = scenario.startsWith("successor");
         var allowance =
                 new PayrollComponentDefinition(
                         "销售补贴", "ALLOWANCE",
                         "wrong-role".equals(scenario) ? "HEADQUARTERS" : "SALES",
                         List.of("wrong-department".equals(scenario) ? 2L : 1L),
-                        "future".equals(scenario) ? month.plusMonths(1) : month,
-                        LocalDate.of(9999, 12, 31), null, null, null, null,
+                        "future".equals(scenario) ? month.plusMonths(1) : revised ? month.minusMonths(1) : month,
+                        revised ? month.minusDays(1) : LocalDate.of(9999, 12, 31), null, null, null, null,
                         new PayrollAllowanceStandard(base.allowances(), "NONE"), List.of());
         var plan =
                 new PayrollComponentVersionView(
@@ -212,6 +213,14 @@ class HrPayrollComponentServiceTest {
                             "former-salary", "former-family", 1, formerDefinition,
                             "离职档案历史薪资", "HR", Instant.EPOCH);
             when(catalog.versions(tenant.toString())).thenReturn(List.of(plan, formerSalary));
+        } else if (revised) {
+            var scope = "successor-unreadable".equals(scenario) ? List.of(1L, 2L) : List.of(1L);
+            var nextPlan = new PayrollComponentDefinition(
+                    allowance.name(), "ALLOWANCE", "SALES", scope, month, LocalDate.of(9999, 12, 31),
+                    null, null, null, null, allowance.allowance(), List.of());
+            var next = new PayrollComponentVersionView(
+                    "current-allowance", plan.ruleId(), 2, nextPlan, "修订", "HR", Instant.EPOCH);
+            when(catalog.versions(tenant.toString())).thenReturn(List.of(next, plan));
         } else {
             when(catalog.versions(tenant.toString())).thenReturn(List.of(plan));
         }
@@ -223,6 +232,10 @@ class HrPayrollComponentServiceTest {
                 .thenReturn(List.of(
                         new PayrollDepartmentView(1L, null, "销售部", 0),
                         new PayrollDepartmentView(2L, null, "旧部门", 1)));
+        if ("successor-unreadable".equals(scenario)) {
+            when(payroll.departments(tenant.toString(), "hr:payroll-rule:read"))
+                    .thenReturn(List.of(new PayrollDepartmentView(1L, null, "销售部", 0)));
+        }
         when(payroll.payrollDepartmentAt(tenant.toString(), current.employeeCode(), assignmentDate))
                 .thenReturn("missing-assignment".equals(scenario) ? null : 1L);
         var saved =
@@ -234,15 +247,20 @@ class HrPayrollComponentServiceTest {
                         "TENANT", actor, tenant, actor, null, UUID.randomUUID(),
                         0, 0, 0, Set.of(), Set.of("*:*:*")));
         try {
-            if (Set.of("valid", "same-department", "established", "left-during-month").contains(scenario)) {
+            if (Set.of("valid", "same-department", "established", "left-during-month", "successor").contains(scenario)) {
                 assertThat(service.save(command)).isSameAs(saved);
                 verify(payroll).payrollDepartmentAt(tenant.toString(), current.employeeCode(), assignmentDate);
                 verify(catalog).save(eq(tenant.toString()), eq(command), anyString());
+            } else if ("successor-unreadable".equals(scenario)) {
+                assertThatThrownBy(() -> service.save(command))
+                        .isInstanceOf(AuthorizationDeniedException.class);
+                verify(catalog, never()).save(anyString(), any(), anyString());
             } else {
                 var expected = switch (scenario) {
                     case "wrong-department" -> "任职部门";
                     case "wrong-role" -> "人员身份";
-                    case "stopped", "future" -> "未生效或已停用";
+                    case "stopped" -> "未生效或已停用";
+                    case "future" -> "未生效";
                     case "missing-assignment" -> "没有唯一有效的任职部门";
                     default -> "早于该员工档案的入职月份";
                 };
@@ -569,11 +587,120 @@ class HrPayrollComponentServiceTest {
                                         Instant.now(),
                                         true,
                                         List.of(1L)))));
+        rules.add(row(
+                "replacement-allowance", "ALLOWANCE", null, null, null, null,
+                original.definition().allowance()));
+        linkPersonalAllowance(original.id());
+        var result = resolver.resolve("t", employee, 1L, YearMonth.of(2026, 9));
+        assertThat(result.snapshot()).isNull();
+        assertThat(result.issues()).singleElement().satisfies(issue -> assertThat(issue).contains("个人关联的补贴"));
+    }
+
+    @Test
+    void personalAllowanceFollowsTheEffectiveVersionAndKeepsTheActualVersionInEachSnapshot() {
+        var old = rules.get(4);
+        var october = YearMonth.of(2026, 10);
+        var november = october.plusMonths(1);
+        var january = november.plusMonths(2);
+        var changedAllowances = List.of(new PayrollSchemeAllowance(
+                "VEHICLE", "交通补贴", new java.math.BigDecimal("600.00")));
+        rules.add(allowanceRevision(old, 2, november, base.effectiveTo(), "SALES", List.of(1L),
+                new PayrollAllowanceStandard(changedAllowances, "CONFIRMED_ATTENDANCE"), List.of()));
+        rules.add(allowanceRevision(old, 3, january, base.effectiveTo(), "SALES", List.of(1L),
+                old.definition().allowance(), List.of()));
+        rules.add(row("unrelated", "ALLOWANCE", null, null, null, null, old.definition().allowance()));
+        linkPersonalAllowance(old.id());
+
+        var originalSnapshot = resolver.resolve("t", employee, 1L, october).snapshot().definition();
+        assertThat(originalSnapshot.ruleReferences().allowanceId()).isEqualTo(old.id());
+        assertThat(originalSnapshot.proration().allowance()).isEqualTo("NONE");
+        assertThat(originalSnapshot.allowances()).isEqualTo(base.allowances());
+
+        for (var month : List.of(november, november.plusMonths(1))) {
+            var snapshot = resolver.resolve("t", employee, 1L, month).snapshot().definition();
+            assertThat(snapshot.ruleReferences().allowanceId()).isEqualTo("allowance-v2");
+            assertThat(snapshot.personalPolicy().allowanceVersionId()).isEqualTo(old.id());
+            assertThat(snapshot.proration().allowance()).isEqualTo("CONFIRMED_ATTENDANCE");
+            assertThat(snapshot.allowances()).isEqualTo(changedAllowances);
+        }
+        assertThat(resolver.resolve("t", employee, 1L, january).snapshot().definition()
+                .ruleReferences().allowanceId()).isEqualTo("allowance-v3");
+
+        linkPersonalAllowance("allowance-v2");
+        assertThat(resolver.resolve("t", employee, 1L, october).snapshot().definition()
+                .ruleReferences().allowanceId()).isEqualTo(old.id());
+    }
+
+    @Test
+    void deletedAnchorStillIdentifiesItsFamilyWhileDeletedRevisionsAreNeverApplied() {
+        var old = rules.get(4);
+        var november = YearMonth.of(2026, 11);
+        var december = november.plusMonths(1);
+        var next = allowanceRevision(old, 2, november, base.effectiveTo(), "SALES", List.of(1L),
+                old.definition().allowance(), List.of());
+        var deletedRevision = allowanceRevision(old, 3, december, base.effectiveTo(), "SALES", List.of(1L),
+                old.definition().allowance(), List.of());
+        rules.set(4, deleted(old));
+        rules.add(next);
+        rules.add(deleted(deletedRevision));
+        linkPersonalAllowance(old.id());
+
+        for (var month : List.of(november, december)) {
+            var result = resolver.resolve("t", employee, 1L, month);
+            assertThat(result.issues()).isEmpty();
+            assertThat(result.snapshot().definition().ruleReferences().allowanceId()).isEqualTo(next.id());
+        }
+        assertThat(resolver.resolve("t", employee, 1L, november.minusMonths(1)).snapshot()).isNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stopped", "expired", "partial-month", "wrong-role", "wrong-department"})
+    void personalAllowanceRejectsInapplicableSuccessorWithoutUsingAnOlderOrUnrelatedRule(String scenario) {
+        var old = rules.get(4);
+        var november = YearMonth.of(2026, 11);
+        var start = "expired".equals(scenario) ? november.minusMonths(1) : november;
+        var end = switch (scenario) {
+            case "expired" -> november.minusMonths(1).atEndOfMonth();
+            case "partial-month" -> november.atDay(15);
+            default -> base.effectiveTo();
+        };
+        var role = "wrong-role".equals(scenario) ? "HEADQUARTERS" : "SALES";
+        var scope = "wrong-department".equals(scenario) ? List.of(2L) : List.of(1L);
+        var states = "stopped".equals(scenario)
+                ? List.of(new PayrollComponentStateChange(1, november.toString(), false, "停用", "HR", Instant.EPOCH))
+                : List.<PayrollComponentStateChange>of();
+        rules.add(allowanceRevision(old, 2, start, end, role, scope, old.definition().allowance(), states));
+        rules.add(row("unrelated", "ALLOWANCE", null, null, null, null, old.definition().allowance()));
+        linkPersonalAllowance(old.id());
+
+        var result = resolver.resolve("t", employee, 1L, november);
+        assertThat(result.snapshot()).isNull();
+        assertThat(result.issues()).singleElement().satisfies(issue -> assertThat(issue).contains("个人关联的补贴"));
+    }
+
+    private static PayrollComponentVersionView allowanceRevision(
+            PayrollComponentVersionView previous, int version, YearMonth start, LocalDate end,
+            String role, List<Long> departments, PayrollAllowanceStandard allowance, List<PayrollComponentStateChange> states) {
+        var definition = new PayrollComponentDefinition(
+                previous.definition().name(), "ALLOWANCE", role, departments, start.atDay(1), end,
+                null, null, null, null, allowance, List.of());
+        return new PayrollComponentVersionView(
+                previous.id() + "-v" + version, previous.ruleId(), version, definition,
+                "修订补贴", "HR", Instant.EPOCH, previous.ruleCode(), 1, false, states);
+    }
+
+    private static PayrollComponentVersionView deleted(PayrollComponentVersionView row) {
+        return new PayrollComponentVersionView(
+                row.id(), row.ruleId(), row.version(), row.definition(), row.reason(),
+                row.createdBy(), row.createdTime(), row.ruleCode(), row.revision(), true, row.stateChanges());
+    }
+
+    private void linkPersonalAllowance(String allowanceVersionId) {
         var salary = rules.getFirst();
         var d = salary.definition();
         var personal =
                 new PayrollPersonalPolicy(
-                        List.of(), original.id(), null, null, null, null, null, null);
+                        List.of(), allowanceVersionId, null, null, null, null, null, null);
         var definition =
                 new PayrollComponentDefinition(
                         d.name(),
@@ -603,9 +730,6 @@ class HrPayrollComponentServiceTest {
                         "HR",
                         Instant.EPOCH,
                         salary.ruleCode()));
-        var result = resolver.resolve("t", employee, 1L, YearMonth.of(2026, 9));
-        assertThat(result.snapshot()).isNull();
-        assertThat(result.issues()).contains("个人关联的补贴版本不适用本月、身份或部门，请调整员工薪资标准");
     }
 
     @Test

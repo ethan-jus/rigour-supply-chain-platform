@@ -108,16 +108,10 @@ public class HrPayrollComponentService {
         if (d.salary() != null && d.salary().personalPolicy() != null) {
             var id = d.salary().personalPolicy().allowanceVersionId();
             if (id != null && !id.isBlank()) {
-                var plan =
-                        versions.stream()
-                                .filter(
-                                        v ->
-                                                !v.deleted()
-                                                        && v.id().equals(id)
-                                                        && "ALLOWANCE"
-                                                                .equals(v.definition().kind()))
-                                .findFirst()
-                                .orElseThrow(() -> bad("关联补贴版本不存在"));
+                var anchor = PayrollRuleResolver.allowanceAnchor(versions, id);
+                if (anchor == null) throw bad("关联补贴方案不存在");
+                var plan = PayrollRuleResolver.allowanceVersionAt(versions, anchor, d.effectiveFrom());
+                if (plan == null) throw bad("关联补贴方案在薪资生效月份未生效，请重新选择");
                 requireAllowanceReadScope(tenant, plan);
                 if (!plan.definition().role().equals(d.role()))
                     throw bad("关联补贴方案的人员身份与员工薪资身份不一致，请重新选择");
@@ -136,8 +130,7 @@ public class HrPayrollComponentService {
                 if (!plan.definition().departmentIds().contains(department))
                     throw bad("关联补贴方案不适用于该员工在薪资生效月份的任职部门，请重新选择");
                 if (!plan.enabledForDepartmentAt(department, d.effectiveFrom())
-                        || plan.definition().effectiveFrom().isAfter(d.effectiveFrom())
-                        || plan.definition().effectiveTo().isBefore(d.effectiveFrom()))
+                        || plan.definition().effectiveTo().isBefore(YearMonth.from(d.effectiveFrom()).atEndOfMonth()))
                     throw bad("关联补贴方案在薪资生效月份未生效或已停用，请重新选择");
             }
         }

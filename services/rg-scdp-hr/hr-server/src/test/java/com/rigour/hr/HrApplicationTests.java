@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.rigour.hr.api.HrPayrollComponentController;
 import com.rigour.hr.api.HrPayrollSalaryTemplateController;
 import com.rigour.hr.api.v1.model.PayrollAllowanceStandard;
+import com.rigour.hr.api.v1.model.PayrollComponentActionCommand;
 import com.rigour.hr.api.v1.model.PayrollComponentDefinition;
 import com.rigour.hr.api.v1.model.PayrollComponentSaveCommand;
 import com.rigour.hr.api.v1.model.PayrollPerformanceStandard;
@@ -103,7 +104,7 @@ class HrApplicationTests {
     @Autowired private tools.jackson.databind.ObjectMapper json;
 
     @Test
-    void appliesCitySalaryTemplatesWithAllowanceAndFullSalesBaseWithoutChangingSavedPayroll() throws Exception {
+    void reenabledAllowanceUpdatesLinkedEmployeesAndTemplatesWithoutChangingSavedPayroll() throws Exception {
         var zone = ZoneId.of("Asia/Shanghai");
         var currentMonth = YearMonth.now(zone);
         var month = currentMonth.plusMonths(1);
@@ -130,6 +131,7 @@ class HrApplicationTests {
         insertPayrollEvidence(tenant, "E1", currentMonth.toString(), "CONFIRMED", "SALES", "FULLY_PAID", "FULL:A");
         insertPayrollEvidence(tenant, "LOCKED", month.toString(), "CONFIRMED", "SALES", "FULLY_PAID", "FULL:B");
         insertPayrollEvidence(tenant, "PAID", month.toString(), "PAID", "SALES", "FULLY_PAID", "FULL:C");
+        jdbcTemplate.update("UPDATE hr_payroll SET department_id=? WHERE tenant_id=?", department, tenant);
         var before = templateTestPayroll(tenant);
 
         var mvc = MockMvcBuilders.standaloneSetup(salaryTemplates, payrollComponentController)
@@ -146,10 +148,9 @@ class HrApplicationTests {
         authorizeSalaryTemplates(tenant, null);
         try {
             String componentsPath = "/api/v1/hr/payroll/components";
-            var personalAllowanceId = salaryRequest(mvc, post(componentsPath),
-                    templateTestAllowance(department, currentMonth, null, "500")).get("id").asText();
-            var templateAllowanceId = salaryRequest(mvc, post(componentsPath),
-                    templateTestAllowance(department, month, personalAllowanceId, "650")).get("id").asText();
+            var originalAllowance = salaryRequest(mvc, post(componentsPath),
+                    templateTestAllowance(department, currentMonth, null, "500"));
+            var personalAllowanceId = originalAllowance.get("id").asText();
             var policy = new PayrollPersonalPolicy(List.of(month.atDay(5)), personalAllowanceId, month.atDay(20),
                     new BigDecimal("80"), null, null, null, null, new BigDecimal("90"));
             var oldSalary = new PayrollSalaryStandard(templateTestBase("5200"), new BigDecimal("800"),
@@ -163,22 +164,55 @@ class HrApplicationTests {
             var template = salaryRequest(mvc, post(path), Map.of("departmentId", department,
                     "role", "SALES", "name", "城市销售", "baseSalary", templateTestBase("6100"),
                     "performanceBase", new BigDecimal("1000"), "proration", proration,
-                    "allowanceVersionId", templateAllowanceId));
+                    "allowanceVersionId", personalAllowanceId));
             var templateId = template.get("id").asText();
-            assertThat(template.get("allowanceVersionId").asText()).isEqualTo(templateAllowanceId);
+            var previewPath = path + "/" + templateId + "/preview";
+            var previewMonth = Map.of("month", month.toString());
+            assertLinkedAllowancePreview(salaryRequest(mvc, post(previewPath), previewMonth), "销售补贴 · v1");
+
+            var stopped = salaryRequest(mvc, post(componentsPath + "/" + personalAllowanceId + "/actions"),
+                    new PayrollComponentActionCommand(UUID.randomUUID().toString(), "DISABLE",
+                            originalAllowance.get("revision").asInt(), 0, "停用补贴后修改"));
+            var stoppedState = stopped.get("rule").get("stateChanges").get(0);
+            assertThat(stoppedState.get("enabled").asBoolean()).isFalse();
+            assertThat(stopped.path("payrollReviews").asInt()).isEqualTo(3);
+            assertLinkedAllowancePreview(salaryRequest(mvc, post(previewPath), previewMonth), null);
+
+            var edit = templateTestAllowance(department, currentMonth, personalAllowanceId, "650");
+            var nextAllowance = salaryRequest(mvc, post(componentsPath),
+                    new PayrollComponentSaveCommand(edit.requestId(), edit.previousId(), edit.definition(),
+                            edit.reason(), false, originalAllowance.get("revision").asInt()));
+            var nextAllowanceId = nextAllowance.get("id").asText();
+            assertThat(nextAllowanceId).isNotEqualTo(personalAllowanceId);
+            assertThat(nextAllowance.get("ruleId")).isEqualTo(originalAllowance.get("ruleId"));
+            assertThat(nextAllowance.get("version").asInt()).isEqualTo(2);
+            assertLinkedAllowancePreview(salaryRequest(mvc, post(previewPath), previewMonth), null);
+
+            var enabled = salaryRequest(mvc, post(componentsPath + "/" + nextAllowanceId + "/actions"),
+                    new PayrollComponentActionCommand(UUID.randomUUID().toString(), "ENABLE",
+                            nextAllowance.get("revision").asInt(), stoppedState.get("revision").asInt(),
+                            "重新启用新版补贴"));
+            assertThat(enabled.path("rule").path("id").asText()).isEqualTo(nextAllowanceId);
+            assertThat(enabled.path("payrollReviews").asInt()).isEqualTo(3);
+            assertThat(template.get("allowanceVersionId").asText()).isEqualTo(personalAllowanceId);
             mvc.perform(get(path).param("departmentId", String.valueOf(department)))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.requestId").isString())
                     .andExpect(jsonPath("$.data[0].id").value(templateId))
-                    .andExpect(jsonPath("$.data[0].allowanceVersionId").value(templateAllowanceId));
-            var preview = salaryRequest(mvc, post(path + "/" + templateId + "/preview"),
-                    Map.of("month", month.toString()));
+                    .andExpect(jsonPath("$.data[0].allowanceVersionId").value(personalAllowanceId));
+            var preview = salaryRequest(mvc, post(previewPath), previewMonth);
             var statusByEmployee = new java.util.HashMap<String, String>();
-            preview.get("rows").forEach(row -> statusByEmployee.put(
-                    row.get("employeeCode").asText(), row.get("status").asText()));
+            var messageByEmployee = new java.util.HashMap<String, String>();
+            preview.get("rows").forEach(row -> {
+                var code = row.get("employeeCode").asText();
+                statusByEmployee.put(code, row.get("status").asText());
+                messageByEmployee.put(code, row.path("message").asText());
+            });
             assertThat(statusByEmployee).containsEntry("NEW", "CREATE").containsEntry("E1", "UPDATE")
                     .containsEntry("FUTURE", "BLOCKED").containsEntry("TRANSFER", "BLOCKED")
                     .containsEntry("LOCKED", "BLOCKED").containsEntry("PAID", "BLOCKED")
                     .doesNotContainKey("OUTSIDE");
+            assertThat(messageByEmployee.get("E1")).contains("保留个人补贴：销售补贴 · v2");
+            assertThat(messageByEmployee.get("NEW")).contains("使用模板补贴：销售补贴 · v2");
             assertThat(templateTestPayroll(tenant)).isEqualTo(before);
 
             var selection = new java.util.LinkedHashMap<String, Object>();
@@ -204,7 +238,7 @@ class HrApplicationTests {
                     version.definition().employeeCodes().contains("NEW")))
                     .singleElement().satisfies(version -> assertThat(
                             version.definition().salary().personalPolicy().allowanceVersionId())
-                            .isEqualTo(templateAllowanceId));
+                            .isEqualTo(personalAllowanceId));
             assertThat(payrollComponents.versions(tenant).stream().filter(version ->
                     version.definition().employeeCodes().contains("E1"))).hasSize(1);
 
@@ -266,6 +300,20 @@ class HrApplicationTests {
         } finally {
             TestAuthorizationContext.clear();
         }
+    }
+
+    private static void assertLinkedAllowancePreview(tools.jackson.databind.JsonNode preview, String expected) {
+        assertThat(preview.get("rows"))
+                .filteredOn(row -> Set.of("E1", "NEW").contains(row.path("employeeCode").asText()))
+                .hasSize(2)
+                .allSatisfy(row -> {
+                    if (expected == null) {
+                        assertThat(row.path("status").asText()).isEqualTo("BLOCKED");
+                        assertThat(row.path("message").asText()).contains("没有有效版本");
+                    } else {
+                        assertThat(row.path("message").asText()).contains(expected);
+                    }
+                });
     }
 
     private tools.jackson.databind.JsonNode salaryRequest(MockMvc mvc, MockHttpServletRequestBuilder request,
@@ -379,7 +427,8 @@ class HrApplicationTests {
                 INSERT INTO hr_payroll (id, tenant_id, employee_code, employee_name, payroll_month,
                     status_code, calculation_json, created_by, updated_by)
                 VALUES (?, ?, ?, ?, ?, ?, JSON_OBJECT(
-                    'scheme', JSON_OBJECT('scheme', JSON_OBJECT('definition', JSON_OBJECT('role', ?))),
+                    'scheme', JSON_OBJECT('protectedDays', 0, 'assessedDays', 0, 'scheme',
+                        JSON_OBJECT('version', 1, 'revision', 1, 'definition', JSON_OBJECT('role', ?))),
                     'settledOrders', JSON_ARRAY(JSON_OBJECT('sourceId', ?, 'kind', ?))
                 ), 'HR', 'HR')
                 """, UUID.randomUUID().toString(), tenant, employee, employee, month, status, role, sourceId, kind);

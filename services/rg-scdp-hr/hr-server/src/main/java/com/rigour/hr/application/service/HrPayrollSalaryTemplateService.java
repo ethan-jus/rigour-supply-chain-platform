@@ -87,16 +87,20 @@ public class HrPayrollSalaryTemplateService {
     private void validateTemplateAllowance(String tenant, SaveCommand command) {
         if (command.allowanceVersionId() == null) return;
         if (!"SALES".equals(command.role())) throw bad("仅销售薪资模板可以关联补贴方案");
-        required(command.allowanceVersionId(), 36, "关联补贴版本");
-        var plan = catalog.versions(tenant).stream()
-                .filter(v -> !v.deleted() && v.id().equals(command.allowanceVersionId())
-                        && "ALLOWANCE".equals(v.definition().kind()))
-                .findFirst().orElseThrow(() -> bad("关联补贴版本不存在"));
+        required(command.allowanceVersionId(), 36, "关联补贴方案");
+        var rules = catalog.versions(tenant);
+        var anchor = PayrollRuleResolver.allowanceAnchor(rules, command.allowanceVersionId());
+        if (anchor == null) throw bad("关联补贴方案不存在");
+        // Templates have no effective month. The chosen month is checked during preview and apply.
+        var plan = rules.stream()
+                .filter(v -> !v.deleted() && "ALLOWANCE".equals(v.definition().kind())
+                        && v.ruleId().equals(anchor.ruleId())
+                        && command.role().equals(v.definition().role())
+                        && v.definition().departmentIds().contains(command.departmentId()))
+                .max(Comparator.comparing((PayrollComponentVersionView v) -> v.id().equals(anchor.id()))
+                        .thenComparingInt(PayrollComponentVersionView::version))
+                .orElseThrow(() -> bad("关联补贴方案不适用模板的部门或人员身份"));
         if (!components.canReadAllowance(tenant, plan)) throw new AuthorizationDeniedException(READ);
-        if (!command.role().equals(plan.definition().role())
-                || !plan.definition().departmentIds().contains(command.departmentId())) {
-            throw bad("关联补贴版本不适用模板的部门或人员身份");
-        }
     }
 
     @Transactional(readOnly = true)
@@ -254,28 +258,25 @@ public class HrPayrollSalaryTemplateService {
         }
 
         PayrollPersonalPolicy personal = current == null ? null : current.definition().salary().personalPolicy();
-        boolean pinned = personal != null && personal.allowanceVersionId() != null
+        boolean personalLinked = personal != null && personal.allowanceVersionId() != null
                 && !personal.allowanceVersionId().isBlank();
-        String allowanceId = pinned ? personal.allowanceVersionId() : template.allowanceVersionId();
+        String allowanceId = personalLinked ? personal.allowanceVersionId() : template.allowanceVersionId();
         List<String> messages = new ArrayList<>();
         if (allowanceId != null) {
-            var plan = rules.stream().filter(r -> r.id().equals(allowanceId)
-                    && PayrollRuleResolver.applicableAllowance(r, template.role(), template.departmentId(), month))
-                    .findFirst().orElse(null);
+            var plan = PayrollRuleResolver.linkedAllowance(rules, allowanceId, template.role(),
+                    template.departmentId(), month);
             if (plan == null) {
-                var reason = pinned ? "个人关联的补贴版本不适用新部门、身份或月份，请在员工档案核对"
-                        : "模板关联的补贴版本不适用所选部门、身份或月份，请核对模板";
+                var reason = personalLinked ? "个人关联的补贴方案在所选部门、身份和月份没有有效版本，请在员工档案核对"
+                        : "模板关联的补贴方案在所选部门、身份和月份没有有效版本，请核对模板";
                 return blocked(employee, reason, current);
             }
             if (!allowanceReadable.test(plan)) {
-                var reason = pinned ? "无权核对个人关联的补贴方案，请由有权限的人员维护"
+                var reason = personalLinked ? "无权核对个人关联的补贴方案，请由有权限的人员维护"
                         : "无权核对模板关联的补贴方案，请由有权限的人员维护";
                 return blocked(employee, reason, current);
             }
-            if (template.allowanceVersionId() != null) {
-                messages.add((pinned ? "保留个人补贴：" : "使用模板补贴：")
-                        + plan.definition().name() + " · v" + plan.version());
-            }
+            messages.add((personalLinked ? "保留个人补贴：" : "使用模板补贴：")
+                    + plan.definition().name() + " · v" + plan.version());
         }
 
         boolean sales = "SALES".equals(template.role());

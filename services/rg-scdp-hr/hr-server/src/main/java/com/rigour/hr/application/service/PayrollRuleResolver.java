@@ -128,14 +128,7 @@ public class PayrollRuleResolver {
         if (personal != null
                 && personal.allowanceVersionId() != null
                 && !personal.allowanceVersionId().isBlank()) {
-            allowance =
-                    all.stream()
-                            .filter(
-                                    v ->
-                                            v.id().equals(personal.allowanceVersionId())
-                                                    && applicableAllowance(v, role, department, month))
-                            .findFirst()
-                            .orElse(null);
+            allowance = linkedAllowance(all, personal.allowanceVersionId(), role, department, month);
             if (allowance == null) issues.add("个人关联的补贴版本不适用本月、身份或部门，请调整员工薪资标准");
         } else if ("SALES".equals(role)) {
             allowance = one(all, "ALLOWANCE", role, department, null, date, issues, "销售补贴规则");
@@ -310,17 +303,39 @@ public class PayrollRuleResolver {
                         "绩效规则"));
     }
 
-    static boolean applicableAllowance(
-            PayrollComponentVersionView version, String role, Long department, YearMonth month) {
-        var definition = version.definition();
+    static PayrollComponentVersionView allowanceAnchor(
+            List<PayrollComponentVersionView> all, String allowanceVersionId) {
+        return all.stream()
+                .filter(v -> v.id().equals(allowanceVersionId) && "ALLOWANCE".equals(v.definition().kind()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    static PayrollComponentVersionView allowanceVersionAt(
+            List<PayrollComponentVersionView> all, PayrollComponentVersionView anchor, LocalDate date) {
+        // The persisted version ID identifies the rule. Its successor applies from its own
+        // effective month, even when the employee standard or template still references the old ID.
+        return all.stream()
+                .filter(v -> !v.deleted() && "ALLOWANCE".equals(v.definition().kind())
+                        && v.ruleId().equals(anchor.ruleId()) && !v.definition().effectiveFrom().isAfter(date))
+                .max(Comparator.comparingInt(PayrollComponentVersionView::version))
+                .orElse(null);
+    }
+
+    static PayrollComponentVersionView linkedAllowance(
+            List<PayrollComponentVersionView> all, String allowanceVersionId,
+            String role, Long department, YearMonth month) {
+        var anchor = allowanceAnchor(all, allowanceVersionId);
+        if (anchor == null) return null;
         var date = month.atDay(1);
-        return !version.deleted()
-                && "ALLOWANCE".equals(definition.kind())
-                && version.enabledForDepartmentAt(department, date)
-                && ("ALL".equals(definition.role()) || Objects.equals(role, definition.role()))
-                && definition.departmentIds().contains(department)
-                && !definition.effectiveFrom().isAfter(date)
-                && !definition.effectiveTo().isBefore(month.atEndOfMonth());
+        var version = allowanceVersionAt(all, anchor, date);
+        if (version == null) return null;
+        var definition = version.definition();
+        if (!version.enabledForDepartmentAt(department, date)
+                || !"ALL".equals(definition.role()) && !Objects.equals(role, definition.role())
+                || !definition.departmentIds().contains(department)
+                || definition.effectiveTo().isBefore(month.atEndOfMonth())) return null;
+        return version;
     }
 
     static PayrollComponentVersionView salaryVersion(
