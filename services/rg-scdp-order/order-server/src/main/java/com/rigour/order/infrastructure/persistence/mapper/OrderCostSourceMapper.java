@@ -171,7 +171,8 @@ ORDER BY o.id,l.id LIMIT 20001
     @Select(
 """
 WITH scoped AS (
-    SELECT o.*,COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code
+    SELECT o.*,COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
+           COALESCE(a.region_code,o.region_code) AS order_city_code
     FROM order_sales_order o
     LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
     WHERE o.tenant_id=#{tenant} AND o.deleted=0 AND o.order_date<#{until}
@@ -236,7 +237,8 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
                  WHERE a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='REVIEW'
            ) THEN 'ATTRIBUTION_PENDING'
            ELSE o.data_quality_status_code
-       END AS qualityStatus
+       END AS qualityStatus,
+       o.order_city_code AS orderCityCode
 FROM scoped o
 JOIN crossings p ON p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.settlement_rank=1
 WHERE p.payment_time>=#{from}
@@ -287,7 +289,8 @@ ORDER BY l.order_id,l.id LIMIT 20001
             LocalDate actualCashDate,
             BigDecimal orderAmount,
             BigDecimal refundedAmount,
-            String qualityStatus) {}
+            String qualityStatus,
+            String orderCityCode) {}
 
     record PayrollProductLine(
             long orderId,

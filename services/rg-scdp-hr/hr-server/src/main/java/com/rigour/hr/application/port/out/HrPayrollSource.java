@@ -9,9 +9,14 @@ import com.rigour.sales.api.v1.model.SalesPayrollEvidenceView;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public interface HrPayrollSource {
+    default Map<String, String> orderCityNames(String tenant) {
+        return Map.of();
+    }
+
     default List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView> cityCollections(
             String tenant, String city, LocalDate from, LocalDate to) {
         throw new UnsupportedOperationException("城市到账来源尚未接入");

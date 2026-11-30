@@ -67,4 +67,54 @@ class PayrollPerformanceReportFactsTest {
         assertThat(result.summary().actualVisits()).isEqualTo(70);
         assertThat(result.issues()).contains("打卡/拜访采用人工核定实绩");
     }
+
+    @Test void exportsSeparateDeductionsFromTheSavedComponentDetailBeforeProration() {
+        var historical = rowWithPerformanceDetail("800", "120", "680", "1200", "720");
+        var summary = PayrollPerformanceReportFacts.processSummary(historical, null, new HashSet<>());
+        assertThat(summary.processDeduction()).isEqualByComparingTo("120");
+        assertThat(summary.collectionDeduction()).isEqualByComparingTo("480");
+
+        var differentSplit = rowWithPerformanceDetail("600", "10", "590", "1400", "1000");
+        var custom = PayrollPerformanceReportFacts.processSummary(differentSplit, null, new HashSet<>());
+        assertThat(custom.processDeduction()).isEqualByComparingTo("10");
+        assertThat(custom.collectionDeduction()).isEqualByComparingTo("400");
+    }
+
+    @Test void fullyPaidOrExemptComponentsAreZeroButUnresolvedComponentsRemainBlank() {
+        var exempt = rowWithPerformanceDetail("800", "0", "800", "1200", "1200");
+        var summary = PayrollPerformanceReportFacts.processSummary(exempt, null, new HashSet<>());
+        assertThat(summary.processDeduction()).isZero();
+        assertThat(summary.collectionDeduction()).isZero();
+
+        var beyondTarget = rowWithPerformanceDetail("800", "0", "800", "1200", "1320");
+        assertThat(PayrollPerformanceReportFacts.processSummary(beyondTarget, null, new HashSet<>())
+                .collectionDeduction()).isZero();
+
+        var processPending = rowWithPerformanceDetail("800", "0", null, "1200", "720");
+        var knownCollection = PayrollPerformanceReportFacts.processSummary(processPending, null, new HashSet<>());
+        assertThat(knownCollection.processDeduction()).isNull();
+        assertThat(knownCollection.collectionDeduction()).isEqualByComparingTo("480");
+
+        var collectionPending = rowWithPerformanceDetail("800", "120", "680", "1200", null);
+        var knownProcess = PayrollPerformanceReportFacts.processSummary(collectionPending, null, new HashSet<>());
+        assertThat(knownProcess.processDeduction()).isEqualByComparingTo("120");
+        assertThat(knownProcess.collectionDeduction()).isNull();
+
+        var legacy = PayrollPerformanceReportFacts.processSummary(row(), null, new HashSet<>());
+        assertThat(legacy.processDeduction()).isNull();
+        assertThat(legacy.collectionDeduction()).isNull();
+    }
+
+    private PayrollDetailView rowWithPerformanceDetail(String processBudget, String processDeduction,
+            String processPay, String collectionBudget, String collectionPay) {
+        var node = (ObjectNode) json.valueToTree(row());
+        var detail = new PayrollPerformanceResultView(
+                new BigDecimal(processBudget), new BigDecimal(processDeduction),
+                processPay == null ? null : new BigDecimal(processPay),
+                new BigDecimal(collectionBudget), null, null,
+                collectionPay == null ? null : new BigDecimal(collectionPay),
+                new BigDecimal("1.00"), List.of(), List.of(), List.of());
+        ((ObjectNode) node.get("calculation")).set("performanceDetail", json.valueToTree(detail));
+        return json.treeToValue(node, PayrollDetailView.class);
+    }
 }

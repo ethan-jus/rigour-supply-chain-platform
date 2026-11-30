@@ -6,6 +6,8 @@ import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.HrPayrollSource;
 import com.rigour.hr.application.port.out.TargetSettingsStore;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
+import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -15,9 +17,12 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static java.math.BigDecimal.ZERO;
+
 /** 业绩报表读取领域 API，不用提成明细替代销售或整单付清业绩，不保存、重算工资。 */
 @Service
 public final class HrPayrollPerformanceExportService {
+    private static final org.slf4j.Logger log = LoggerFactory.getLogger(HrPayrollPerformanceExportService.class);
     private final HrPayrollWorkflowService workflow;
     private final HrPayrollSource source;
     private final TargetSettingsStore targets;
@@ -41,6 +46,7 @@ public final class HrPayrollPerformanceExportService {
         var rows = workflow.export(query); // Includes tenant/data-scope and exact selected-ID checks.
         if (rows.isEmpty()) return List.of();
         var tenant = actor.tenantId().toString();
+        var cityNames = orderCityNames(tenant);
         var categories = source.productCategories(tenant).stream()
                 .collect(Collectors.toMap(ErpPayrollCategoryView::id, Function.identity()));
         var products = new HashMap<Long, ErpPayrollProductView>();
@@ -68,11 +74,20 @@ public final class HrPayrollPerformanceExportService {
                     row.calculation().performanceDetail() != null && row.calculation().performanceDetail().collectionTarget() != null
                             ? row.calculation().performanceDetail().collectionTarget()
                             : monthlyTargets.get(row.employeeCode() + ":FULLY_PAID_RECEIPT_BASIS"),
-                    monthlyTargets.get(row.employeeCode() + ":SALES_AMOUNT"));
+                    monthlyTargets.get(row.employeeCode() + ":SALES_AMOUNT"), cityNames);
             var confirmed = attendance.employee(tenant, month, row.employeeCode(), "hr:payroll:read").confirmation();
             result.add(PayrollPerformanceReportFacts.enrich(row, report, employee, confirmed, allTargets, subjects));
         }
         return List.copyOf(result);
+    }
+
+    private Map<String, String> orderCityNames(String tenant) {
+        try {
+            return source.orderCityNames(tenant);
+        } catch (RuntimeException unavailable) {
+            log.warn("Exporting order performance using city codes because CRM city labels are unavailable", unavailable);
+            return Map.of();
+        }
     }
 
     private ReceiptFacts receiptFacts(
@@ -80,11 +95,24 @@ public final class HrPayrollPerformanceExportService {
             List<OrderPayrollLineView> lines) {
         if (!"SALES".equals(SalesPayrollBoardService.payrollRole(row, employee.payrollCategory())))
             return null;
-        if (Set.of("CONFIRMED", "PAID").contains(row.statusCode()))
-            return archivedReceipts(month, row, lines);
+        if (Set.of("CONFIRMED", "PAID").contains(row.statusCode())) {
+            var archived = archivedReceipts(month, row, lines);
+            var lineOrderIds = lines.stream().map(OrderPayrollLineView::orderId).collect(Collectors.toSet());
+            if (archived.orders().stream().anyMatch(order -> !lineOrderIds.contains(orderId(order)))
+                    && settlementAttribution.applies(month)) {
+                try {
+                    var settlements = source.payrollSettlements(
+                            tenant, row.employeeCode(), month.atDay(1), month.atEndOfMonth());
+                    return new ReceiptFacts(archived.amount(), archived.orders(), archived.issues(), settlements);
+                } catch (RuntimeException unavailable) {
+                    log.warn("Order cities for archived payroll receipts are unavailable for month {}", month, unavailable);
+                }
+            }
+            return archived;
+        }
         if (!settlementAttribution.applies(month)) return null;
         var result = settlementAttribution.calculate(tenant, row.employeeCode(), month);
-        return new ReceiptFacts(result.amount(), result.evidence(), result.issues());
+        return new ReceiptFacts(result.amount(), result.evidence(), result.issues(), result.rows());
     }
 
     static ReceiptFacts archivedReceipts(
@@ -107,7 +135,7 @@ public final class HrPayrollPerformanceExportService {
         for (var order : evidence) {
             if (!"FULLY_PAID".equals(order.kind()) || order.date() == null
                     || !month.equals(YearMonth.from(order.date()))) continue;
-            var orderId = order.sourceId().startsWith("FULL:") ? order.sourceId().substring(5) : order.sourceId();
+            var orderId = orderId(order);
             if (order.productLines() != null) {
                 orders.putIfAbsent(orderId, order);
                 continue;
@@ -132,6 +160,11 @@ public final class HrPayrollPerformanceExportService {
         return new ReceiptFacts(total, List.copyOf(orders.values()), List.copyOf(issues));
     }
 
+    private static String orderId(PayrollCollectionEvidenceView order) {
+        var id = order.sourceId();
+        return id != null && id.startsWith("FULL:") ? id.substring(5) : id;
+    }
+
     static PayrollPerformanceExportView summarize(PayrollDetailView row, List<OrderPayrollLineView> lines,
             Map<Long, ErpPayrollProductView> products,
             Map<Long, ErpPayrollCategoryView> categories, BigDecimal collectionTarget, BigDecimal salesTarget) {
@@ -141,6 +174,13 @@ public final class HrPayrollPerformanceExportService {
     static PayrollPerformanceExportView summarize(PayrollDetailView row, List<OrderPayrollLineView> lines,
             ReceiptFacts receipts, Map<Long, ErpPayrollProductView> products,
             Map<Long, ErpPayrollCategoryView> categories, BigDecimal collectionTarget, BigDecimal salesTarget) {
+        return summarize(row, lines, receipts, products, categories, collectionTarget, salesTarget, Map.of());
+    }
+
+    static PayrollPerformanceExportView summarize(PayrollDetailView row, List<OrderPayrollLineView> lines,
+            ReceiptFacts receipts, Map<Long, ErpPayrollProductView> products,
+            Map<Long, ErpPayrollCategoryView> categories, BigDecimal collectionTarget, BigDecimal salesTarget,
+            Map<String, String> cityNames) {
         var month = YearMonth.parse(row.month());
         var issues = new LinkedHashSet<String>();
         var buckets = new LinkedHashMap<String, Amounts>();
@@ -150,6 +190,10 @@ public final class HrPayrollPerformanceExportService {
         for (String code : List.of("A300_A500", "A600_A800", "SNOOKER")) cloth.put(code, BigDecimal.ZERO);
         for (String code : cloth.keySet()) quantities.put(code, new TreeMap<>());
         var byOrder = lines.stream().collect(Collectors.groupingBy(OrderPayrollLineView::orderNo, LinkedHashMap::new, Collectors.toList()));
+        var cities = new PayrollPerformanceCityBreakdown();
+        lines.forEach(line -> cities.observe(line.orderId(), line.cityCode(), line.qualityStatus()));
+        if (receipts != null) receipts.settlements().stream().filter(order -> "COMPLETE".equals(order.qualityStatus()))
+                .forEach(order -> cities.observe(order.orderId(), order.orderCityCode(), order.qualityStatus()));
         BigDecimal totalReceipts = BigDecimal.ZERO, refunds = BigDecimal.ZERO;
         BigDecimal totalSales = BigDecimal.ZERO;
         var seenLines = new HashSet<String>();
@@ -170,6 +214,9 @@ public final class HrPayrollPerformanceExportService {
             var weights = orderLines.stream().map(OrderPayrollLineView::lineAmount).toList();
             var sales = soldThisMonth ? allocate(first.orderAmount(), weights) : Collections.nCopies(orderLines.size(), BigDecimal.ZERO);
             var paid = allocate(paidThisMonth ? first.orderAmount() : BigDecimal.ZERO, weights);
+            var city = cities.city(first.orderId(), null);
+            cities.addOrderTotals(city, soldThisMonth ? first.orderAmount() : ZERO,
+                    paidThisMonth ? first.orderAmount() : ZERO);
             for (int i = 0; i < orderLines.size(); i++) {
                 var line = orderLines.get(i);
                 var product = products.get(line.productVariantId());
@@ -177,6 +224,7 @@ public final class HrPayrollPerformanceExportService {
                 var bucket = buckets.get(category);
                 bucket.sales = bucket.sales.add(sales.get(i));
                 bucket.receipts = bucket.receipts.add(paid.get(i));
+                cities.add(city, category, sales.get(i), paid.get(i), ZERO);
                 if ("CLOTH".equals(category)) {
                     String group = clothGroup(product == null ? line.productName() : product.productName(), product == null ? null : product.specification());
                     if (group != null) {
@@ -204,7 +252,7 @@ public final class HrPayrollPerformanceExportService {
             for (var order : receipts.orders()) {
                 if (order.refundedAmount() != null) refunds = refunds.add(order.refundedAmount());
                 if (order.amount() == null) continue;
-                addReceipt(order, products, categories, buckets, quantities, issues);
+                addReceipt(order, products, categories, buckets, quantities, issues, cities);
                 totalReceipts = totalReceipts.add(order.amount());
             }
             if (receipts.amount() != null && receipts.amount().compareTo(totalReceipts) != 0) {
@@ -221,7 +269,12 @@ public final class HrPayrollPerformanceExportService {
             String code = product == null ? "OTHER" : category(product.categoryId(), categories);
             var amount = buckets.get(code);
             if (detail.released() == null) amount.commissionPending = true;
-            else amount.commission = amount.commission.add(detail.released());
+            else {
+                amount.commission = amount.commission.add(detail.released());
+                var trace = detail.trace();
+                var city = trace == null ? null : cities.city(trace.orderId(), trace.cityCode());
+                cities.add(city, code, ZERO, ZERO, detail.released());
+            }
         }
         if (row.calculation().commission() == null) issues.add("提成待核对，详见核对事项");
         else {
@@ -240,18 +293,23 @@ public final class HrPayrollPerformanceExportService {
                 cloth.entrySet().stream().map(e -> new PayrollPerformanceExportView.ClothSales(e.getKey(), clothName(e.getKey()), money(e.getValue()),
                         quantities.get(e.getKey()).entrySet().stream().map(q -> new PayrollPerformanceExportView.UnitQuantity(q.getKey(), q.getValue())).toList())).toList(),
                 money(totalSales), totalReceipts == null ? null : money(totalReceipts), money(refunds), collectionTarget, salesTarget, row.calculation().commission(), List.copyOf(issues),
-                null, null, null, null, null, List.of(), null);
+                null, null, null, null, null, List.of(), null,
+                cities.finish(totalReceipts, row.calculation().commission(), cityNames));
     }
 
     private static void addReceipt(PayrollCollectionEvidenceView order, Map<Long, ErpPayrollProductView> products,
             Map<Long, ErpPayrollCategoryView> categories, Map<String, Amounts> buckets,
-            Map<String, Map<String, BigDecimal>> quantities, Set<String> issues) {
+            Map<String, Map<String, BigDecimal>> quantities, Set<String> issues,
+            PayrollPerformanceCityBreakdown cities) {
         var lines = order.productLines();
+        var city = cities.city(orderId(order), null);
+        cities.addOrderTotals(city, ZERO, order.amount());
         boolean invalidLines = lines == null || lines.isEmpty()
                 || lines.stream().anyMatch(l -> l.lineAmount() == null || l.lineAmount().signum() < 0);
         if (invalidLines || lines.stream().allMatch(l -> l.lineAmount().signum() == 0)) {
             var other = buckets.get("OTHER");
             other.receipts = other.receipts.add(order.amount());
+            cities.add(city, "OTHER", ZERO, order.amount(), ZERO);
             issues.add(order.orderNo() + " 结清商品行缺失或金额异常，回款列入其他品类");
             return;
         }
@@ -261,6 +319,7 @@ public final class HrPayrollPerformanceExportService {
             var product = line.productVariantId() == null ? null : products.get(line.productVariantId());
             var code = category(product == null ? null : product.categoryId(), categories);
             buckets.get(code).receipts = buckets.get(code).receipts.add(paid.get(i));
+            cities.add(city, code, ZERO, paid.get(i), ZERO);
             if (product == null) issues.add("部分商品未关联ERP分类，计入其他品类");
             if (!"CLOTH".equals(code)) continue;
             var group = clothGroup(product.productName(), product.specification());
@@ -274,7 +333,12 @@ public final class HrPayrollPerformanceExportService {
         }
     }
 
-    record ReceiptFacts(BigDecimal amount, List<PayrollCollectionEvidenceView> orders, List<String> issues) {}
+    record ReceiptFacts(BigDecimal amount, List<PayrollCollectionEvidenceView> orders,
+                        List<String> issues, List<OrderPayrollSettlementView> settlements) {
+        ReceiptFacts(BigDecimal amount, List<PayrollCollectionEvidenceView> orders, List<String> issues) {
+            this(amount, orders, issues, List.of());
+        }
+    }
 
     /** Cumulative cent allocation preserves each order/receipt total, including small amounts. */
     static List<BigDecimal> allocate(BigDecimal amount, List<BigDecimal> weights) {

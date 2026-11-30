@@ -143,7 +143,8 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
                         settlement.paymentOwnerName(), settlement.paymentOwnerEvidence(),
                         settlement.fullyPaidDate(), settlement.actualCashDate(), settlement.orderAmount(),
                         settlement.refundedAmount(), settlement.qualityStatus(),
-                        List.copyOf(linesByOrder.getOrDefault(settlement.orderId(), List.of()))))
+                        List.copyOf(linesByOrder.getOrDefault(settlement.orderId(), List.of())),
+                        settlement.orderCityCode()))
                 .toList();
     }
 

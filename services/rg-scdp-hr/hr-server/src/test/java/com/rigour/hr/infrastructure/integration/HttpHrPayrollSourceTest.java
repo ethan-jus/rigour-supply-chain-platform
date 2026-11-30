@@ -38,7 +38,7 @@ class HttpHrPayrollSourceTest {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         var source = new HttpHrPayrollSource(builder, signer, "https://sales.test", ORDER,
-                "https://erp.test", "https://settings.test");
+                "https://erp.test", "https://settings.test", "https://crm.test");
         var url = ORDER + ROUTE + "?employeeCode=EMP-B&from=" + FROM + "&to=" + TO;
         server.expect(requestTo(url))
                 .andExpect(method(HttpMethod.GET))
@@ -79,13 +79,38 @@ class HttpHrPayrollSourceTest {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         var source = new HttpHrPayrollSource(builder, new TrustedContextSigner(trust),
-                "https://sales.test", ORDER, "https://erp.test", "https://settings.test");
+                "https://sales.test", ORDER, "https://erp.test", "https://settings.test", "https://crm.test");
         server.expect(requestTo(ORDER + ROUTE + "?employeeCode=EMP-B&from=" + FROM + "&to=" + TO))
                 .andRespond(withSuccess("{\"code\":\"OK\",\"data\":null}", MediaType.APPLICATION_JSON));
 
         assertThatThrownBy(() -> source.payrollSettlements(tenant, "EMP-B", FROM, TO))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("暂不可用");
+        server.verify();
+    }
+
+    @Test
+    void readsCanonicalOrderCityLabelsByTenantAcrossPages() {
+        var tenant = UUID.randomUUID().toString();
+        var trust = new ContextTrustProperties();
+        trust.setKeysBase64(Map.of("v1", Base64.getEncoder().encodeToString(new byte[32])));
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var source = new HttpHrPayrollSource(builder, new TrustedContextSigner(trust),
+                "https://sales.test", ORDER, "https://erp.test", "https://settings.test", "https://crm.test");
+        var root = "https://crm.test/api/v1/crm/customer-areas?begin=";
+        for (int index = 0; index < 2; index++) {
+            var code = index == 0 ? "NINGBO" : "JINHUA";
+            var name = index == 0 ? "宁波市" : "金华市";
+            server.expect(requestTo(root + index + "&step=200"))
+                    .andExpect(header(RequestHeaders.TENANT_ID, tenant))
+                    .andExpect(header(RequestHeaders.PERMISSIONS, "crm:customer:read"))
+                    .andRespond(withSuccess("""
+                            {"code":"OK","data":{"total":2,"begin":%d,"step":200,"items":[{"code":"%s","name":"%s"}]}}
+                            """.formatted(index, code, name), MediaType.APPLICATION_JSON));
+        }
+        assertThat(source.orderCityNames(tenant)).containsExactlyInAnyOrderEntriesOf(
+                Map.of("NINGBO", "宁波市", "JINHUA", "金华市"));
         server.verify();
     }
 }

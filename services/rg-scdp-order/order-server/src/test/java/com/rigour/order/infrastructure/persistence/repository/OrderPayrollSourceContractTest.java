@@ -138,6 +138,7 @@ public class OrderPayrollSourceContractTest {
                             assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
                             assertThat(line.employeeCode()).isEqualTo("ORIGINAL");
                             assertThat(line.departmentId()).isEqualTo(7);
+                            assertThat(line.cityCode()).isEqualTo("ORIGINAL-CITY");
                         });
         assertThat(mapper.payrollLines("t", "NEW", null, LocalDateTime.of(2026, 10, 31, 16, 0)))
                 .isEmpty();
@@ -293,6 +294,7 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.orderId()).isEqualTo("1");
                             assertThat(settlement.orderNo()).isEqualTo("ORDER-1");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("ORIGINAL");
+                            assertThat(settlement.orderCityCode()).isEqualTo("ORIGINAL-CITY");
                             assertThat(settlement.paymentId()).isEqualTo("2");
                             assertThat(settlement.paymentNo()).isEqualTo("PAY-2");
                             assertThat(settlement.paymentOwnerCode()).isEqualTo("B");
@@ -310,6 +312,27 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.lines().getLast().quantity()).isEqualByComparingTo("10");
                             assertThat(settlement.lines().getLast().lineAmount()).isEqualByComparingTo("5000");
                         });
+    }
+
+    @Test
+    void settlementKeepsClosingPayerWhileTheOrderCityFollowsEffectiveAttribution() {
+        paymentOwner(1, "A", "CONFIRMED");
+        paymentOwner(2, "B", "CONFIRMED");
+        jdbc.update("UPDATE order_attribution_snapshot SET region_code='NINGBO' WHERE tenant_id='t' AND order_id=1");
+        assertThat(settlements("t", "B", 10))
+                .singleElement()
+                .satisfies(settlement -> {
+                    assertThat(settlement.orderCityCode()).isEqualTo("NINGBO");
+                    assertThat(settlement.paymentOwnerCode()).isEqualTo("B");
+                    assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+                });
+        jdbc.update("UPDATE order_attribution_snapshot SET state='REVIEW' WHERE tenant_id='t' AND order_id=1");
+        assertThat(settlements("t", "B", 10))
+                .singleElement()
+                .satisfies(settlement -> {
+                    assertThat(settlement.orderCityCode()).isEqualTo("NEW-CITY");
+                    assertThat(settlement.qualityStatus()).isEqualTo("ATTRIBUTION_PENDING");
+                });
     }
 
     @Test
@@ -375,6 +398,7 @@ public class OrderPayrollSourceContractTest {
                 .satisfies(
                         settlement -> {
                             assertThat(settlement.originalEmployeeCode()).isNull();
+                            assertThat(settlement.orderCityCode()).isNull();
                             assertThat(settlement.orderAmount()).isEqualByComparingTo("6000");
                             assertThat(settlement.qualityStatus()).isEqualTo("COMPLETE");
                         });

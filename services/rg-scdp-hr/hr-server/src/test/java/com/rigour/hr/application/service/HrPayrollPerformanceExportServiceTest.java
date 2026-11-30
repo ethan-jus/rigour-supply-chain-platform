@@ -159,7 +159,11 @@ class HrPayrollPerformanceExportServiceTest {
                         new PayrollCollectionEvidenceView.ProductLine(
                                 "L2", 20L, 20L, "方便面", "BUCKET", n("100"), n("7000"))));
         var noReceipts = new HrPayrollPerformanceExportService.ReceiptFacts(BigDecimal.ZERO, List.of(), List.of());
-        var closingReceipts = new HrPayrollPerformanceExportService.ReceiptFacts(n("10000"), List.of(evidence), List.of());
+        var settlement = new OrderPayrollSettlementView("ORDER", "ORDER", "E1", "P2", "RC-2",
+                "E2", "回款人乙", "MANUAL", month.atDay(12), month.atDay(11), n("10000"),
+                BigDecimal.ZERO, "COMPLETE", List.of(), "NINGBO");
+        var closingReceipts = new HrPayrollPerformanceExportService.ReceiptFacts(
+                n("10000"), List.of(evidence), List.of(), List.of(settlement));
 
         var sales = HrPayrollPerformanceExportService.summarize(
                 seller, sellerLines, noReceipts, products(), categories(), null, null);
@@ -171,11 +175,87 @@ class HrPayrollPerformanceExportServiceTest {
                 recipient, List.of(), closingReceipts, products(), categories(), null, null);
         assertThat(receipts.salesAmount()).isZero();
         assertThat(receipts.collectionAmount()).isEqualByComparingTo("10000");
+        assertThat(receipts.cityBreakdown()).singleElement().satisfies(city -> {
+            assertThat(city.cityCode()).isEqualTo("NINGBO");
+            assertThat(city.salesAmount()).isZero();
+            assertThat(city.collectionAmount()).isEqualByComparingTo("10000");
+        });
         assertThat(receipts.categories()).filteredOn(c -> c.code().equals("CLOTH")).singleElement()
                 .satisfies(c -> assertThat(c.collectionAmount()).isEqualByComparingTo("3000"));
         assertThat(receipts.clothSales()).filteredOn(c -> c.code().equals("A300_A500")).singleElement()
                 .satisfies(c -> assertThat(c.quantities())
                         .containsExactly(new PayrollPerformanceExportView.UnitQuantity("SET", n("5"))));
+    }
+
+    @Test void cityExportUsesOrderCitiesAndLeavesTheSavedCommissionTotalIntact() {
+        var wage = mock(PayrollDetailView.class);
+        var calc = mock(PayrollCalculationView.class);
+        when(wage.month()).thenReturn("2026-10");
+        when(wage.employeeCode()).thenReturn("E1");
+        when(wage.cityName()).thenReturn("金华市");
+        when(wage.calculation()).thenReturn(calc);
+        when(calc.commission()).thenReturn(n("17"));
+        var jinhua = lineInCity("J1", "J", "JINHUA", "100");
+        var ningbo = lineInCity("N1", "N", "NINGBO", "200");
+        when(calc.details()).thenReturn(List.of(
+                commission(jinhua, "JINHUA", "5"),
+                commission(ningbo, "JINHUA", "10")));
+
+        var report = HrPayrollPerformanceExportService.summarize(wage, List.of(jinhua, ningbo), null,
+                products(), categories(), null, null, Map.of("JINHUA", "金华市", "NINGBO", "宁波市"));
+        assertThat(report.cityName()).isEqualTo("金华市");
+        assertThat(report.salesAmount()).isEqualByComparingTo("300");
+        assertThat(report.collectionAmount()).isEqualByComparingTo("300");
+        assertThat(report.commission()).isEqualByComparingTo("17");
+        assertThat(report.cityBreakdown()).satisfiesExactly(j -> {
+            assertThat(j.cityName()).isEqualTo("金华市");
+            assertThat(j.salesAmount()).isEqualByComparingTo("100");
+            assertThat(j.collectionAmount()).isEqualByComparingTo("100");
+            assertThat(j.commission()).isEqualByComparingTo("5");
+        }, n -> {
+            assertThat(n.cityName()).isEqualTo("宁波市");
+            assertThat(n.salesAmount()).isEqualByComparingTo("200");
+            assertThat(n.collectionAmount()).isEqualByComparingTo("200");
+            assertThat(n.commission()).isEqualByComparingTo("10");
+        }, unassigned -> {
+            assertThat(unassigned.cityCode()).isNull();
+            assertThat(unassigned.commission()).isEqualByComparingTo("2");
+        });
+    }
+
+    @Test void historicalAmountsWithoutOrderCityRemainUnassigned() {
+        var line = lineInCity("L1", "UNKNOWN", null, "100");
+        var result = HrPayrollPerformanceExportService.summarize(row(), List.of(line), products(), categories(),
+                null, null);
+        assertThat(result.cityBreakdown()).singleElement().satisfies(city -> {
+            assertThat(city.cityCode()).isNull();
+            assertThat(city.salesAmount()).isEqualByComparingTo("100");
+            assertThat(city.collectionAmount()).isEqualByComparingTo("100");
+            assertThat(city.commission()).isNull();
+        });
+    }
+
+    @Test void cityTotalsReconcileWhenOrdersStoreSubCentAmounts() {
+        var lines = List.of(lineInCity("J1", "J", "JINHUA", "0.005"), lineInCity("N1", "N", "NINGBO", "0.005"));
+        var report = HrPayrollPerformanceExportService.summarize(row(), lines, products(), categories(), null, null);
+        assertThat(report.cityBreakdown()).hasSize(2).noneMatch(city -> city.cityCode() == null);
+        assertThat(report.cityBreakdown().stream().map(PayrollPerformanceExportView.CityPerformance::salesAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(report.salesAmount());
+        assertThat(report.cityBreakdown().stream().map(PayrollPerformanceExportView.CityPerformance::collectionAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add)).isEqualByComparingTo(report.collectionAmount());
+    }
+
+    private OrderPayrollLineView lineInCity(String id, String order, String city, String amount) {
+        return new OrderPayrollLineView(id, order, order, "E1", city, 1L, 20L, 20L, "方便面", "BUCKET",
+                LocalDate.of(2026, 10, 1), BigDecimal.ONE, n(amount), n(amount), n(amount), n(amount),
+                LocalDate.of(2026, 10, 2), BigDecimal.ZERO, null, "COMPLETE");
+    }
+
+    private PayrollCommissionDetailView commission(OrderPayrollLineView line, String traceCity, String amount) {
+        var trace = new PayrollCommissionTraceView(line.orderId(), traceCity, line.productVariantId(),
+                line.orderAmount(), null, null, line.fullyPaidDate(), BigDecimal.ZERO, null, null, line.lineId());
+        return new PayrollCommissionDetailView(line.lineId(), "SALES", line.orderNo(), line.productName(),
+                line.unitCode(), line.quantity(), null, null, 0, n(amount), n(amount), null, "E1", trace);
     }
 
     @Test void confirmedExportKeepsFrozenReceiptBasisAfterLiveOrdersChange() {

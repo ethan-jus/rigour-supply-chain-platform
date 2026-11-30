@@ -219,7 +219,8 @@ class JdbcOrderRegisterStoreMySqlTest {
                 """
                 UPDATE order_payment_record
                 SET connector_id=?,source_document_no='SOURCE-B',payment_owner_code='B',
-                    payment_owner_name='李四',payment_owner_evidence='首次同步客户归属'
+                    payment_owner_name='李四',payment_owner_evidence='首次同步客户归属',
+                    payment_owner_region_code='NB'
                 WHERE tenant_id=? AND payment_no='PAYROLL-B'
                 """, connector, tenant);
         assertThat(store.findOrder(tenant, "PAYROLL-OWNER").orElseThrow().paymentOwnerNames())
@@ -243,6 +244,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 .satisfies(
                         settlement -> {
                             assertThat(settlement.orderAmount()).isEqualByComparingTo("10000");
+                            assertThat(settlement.orderCityCode()).isEqualTo("HZ");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("A");
                             assertThat(settlement.paymentOwnerCode()).isEqualTo("B");
                             assertThat(settlement.paymentOwnerName()).isEqualTo("李四");

@@ -3,6 +3,8 @@ package com.rigour.hr.infrastructure.integration;
 import com.rigour.erp.api.v1.model.ErpPayrollCategoryView;
 import com.rigour.erp.api.v1.model.ErpPayrollProductView;
 import com.rigour.hr.application.port.out.HrPayrollSource;
+import com.rigour.merchant.api.v1.model.DictionaryView;
+import com.rigour.merchant.api.v1.model.PageView;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
@@ -21,7 +23,9 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -31,7 +35,7 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
     private final RestClient client;
     private final TrustedContextSigner signer;
     private final EffectiveDictionaryClient dictionaries;
-    private final String order, erp, sales, settings;
+    private final String order, erp, sales, settings, crm;
 
     public HttpHrPayrollSource(
             RestClient.Builder builder,
@@ -40,16 +44,40 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
             @Value("${rigour.order.base-url:http://rigour-order-center-service}") String order,
             @Value("${rigour.erp.base-url:http://rigour-erp-core-service}") String erp,
             @Value("${rigour.settings.base-url:http://rigour-business-settings-service}")
-                    String settings) {
+                    String settings,
+            @Value("${rigour.crm.base-url:http://rigour-merchant-crm-service}") String crm) {
         this.client = builder.build();
         this.signer = signer;
         this.order = order;
         this.erp = erp;
         this.sales = sales;
         this.settings = settings;
+        this.crm = crm;
         this.dictionaries =
                 new EffectiveDictionaryClient(
                         builder, signer, settings, "rigour-hr-payroll-service");
+    }
+
+    @Override
+    public Map<String, String> orderCityNames(String tenant) {
+        var names = new HashMap<String, String>();
+        int step = 200;
+        int begin = 0;
+        while (true) {
+            var uri = UriComponentsBuilder.fromUriString(crm)
+                    .path("/api/v1/crm/customer-areas")
+                    .queryParam("begin", begin).queryParam("step", step).build().toUri();
+            var headers = OutboundContextHeaders.service(
+                    signer, "GET", uri, "rigour-hr-payroll-service", tenant, "crm:customer:read");
+            var response = client.get().uri(uri).headers(h -> headers.forEach(h::set)).retrieve()
+                    .body(new ParameterizedTypeReference<ApiResponse<PageView<DictionaryView>>>() {});
+            if (response == null || !"OK".equals(response.code()) || response.data() == null)
+                throw new IllegalStateException("订单地区名称暂不可用");
+            var rows = response.data().items();
+            rows.forEach(row -> names.put(row.code(), row.name()));
+            begin += rows.size();
+            if (rows.isEmpty() || begin >= response.data().total()) return names;
+        }
     }
 
     public com.rigour.settings.api.v1.model.StatutoryCalendarView statutoryCalendar(

@@ -70,7 +70,8 @@ final class PayrollPerformanceReportFacts {
         if (!confirmed) issues.add("考勤尚未确认，应/实出勤待核定");
         return new PayrollPerformanceExportView(report.payrollId(), report.payrollRevision(), report.month(), report.employeeCode(), report.employeeName(), report.cityName(),
                 report.categories(), report.clothSales(), report.salesAmount(), report.collectionAmount(), report.refundAmount(), target, report.salesTarget(), report.commission(),
-                List.copyOf(issues), cityCode, role, employee.entryDate(), employee.leaveDate(), summary, List.copyOf(metrics), basis);
+                List.copyOf(issues), cityCode, role, employee.entryDate(), employee.leaveDate(), summary,
+                List.copyOf(metrics), basis, report.cityBreakdown());
     }
 
     static boolean collectionExempt(
@@ -172,6 +173,15 @@ final class PayrollPerformanceReportFacts {
                 actualCheckins,
                 expectedVisits,
                 actualVisits,
-                performance == null ? null : performance.processDeduction());
+                performance == null || performance.processPay() == null
+                        ? null
+                        : performance.processDeduction(),
+                collectionDeduction(performance));
+    }
+
+    private static BigDecimal collectionDeduction(PayrollPerformanceResultView performance) {
+        if (performance == null || performance.collectionBudget() == null || performance.collectionPay() == null)
+            return null;
+        return performance.collectionBudget().subtract(performance.collectionPay()).max(BigDecimal.ZERO);
     }
 }
