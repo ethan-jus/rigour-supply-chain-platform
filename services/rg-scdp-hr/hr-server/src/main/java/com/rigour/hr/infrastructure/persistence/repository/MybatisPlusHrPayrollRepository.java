@@ -189,6 +189,25 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     }
 
     @Override
+    public List<SalaryTemplateAssignment> salaryTemplateAssignments(
+            String tenant, List<String> codes, LocalDate from, LocalDate until) {
+        if (codes.isEmpty()) return List.of();
+        return references.salaryTemplateAssignments(
+                tenant, codes, from.atStartOfDay().minusHours(8), until.atStartOfDay().minusHours(8));
+    }
+
+    @Override
+    public Set<String> lockedSalaryTemplateEmployees(String tenant, String month, List<String> codes) {
+        if (codes.isEmpty()) return Set.of();
+        return Set.copyOf(mapper.<String>selectObjs(new QueryWrapper<HrPayrollEntity>()
+                .select("employee_code")
+                .eq("tenant_id", tenant)
+                .eq("payroll_month", month)
+                .in("employee_code", codes)
+                .in("status_code", "CONFIRMED", "PAID")));
+    }
+
+    @Override
     public Set<Long> payrollDepartmentsDuring(
             String tenant, String employee, LocalDate from, LocalDate to) {
         return Set.copyOf(

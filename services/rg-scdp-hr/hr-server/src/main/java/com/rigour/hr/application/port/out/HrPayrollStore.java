@@ -3,6 +3,7 @@ package com.rigour.hr.application.port.out;
 import com.rigour.hr.api.v1.model.*;
 
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,6 +43,17 @@ public interface HrPayrollStore {
     PayrollEmployeeView employee(String tenant, String code, String action);
 
     String employeePositionName(String tenant, String code, String action);
+
+    record SalaryTemplateAssignment(
+            String employeeCode, Long departmentId, String positionName,
+            LocalDateTime payrollFromUtc, LocalDateTime untilUtc) {}
+
+    /** Employee codes must already have passed the caller's data scope. */
+    List<SalaryTemplateAssignment> salaryTemplateAssignments(
+            String tenant, List<String> codes, LocalDate from, LocalDate until);
+
+    /** Employee codes must already have passed the caller's data scope. */
+    Set<String> lockedSalaryTemplateEmployees(String tenant, String month, List<String> codes);
 
     Long departmentAt(String tenant, String employee, LocalDate date);
 

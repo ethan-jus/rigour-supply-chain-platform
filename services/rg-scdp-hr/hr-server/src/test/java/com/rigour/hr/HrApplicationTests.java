@@ -1,11 +1,18 @@
 package com.rigour.hr;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.rigour.hr.api.HrPayrollComponentController;
+import com.rigour.hr.api.HrPayrollSalaryTemplateController;
 import com.rigour.hr.api.v1.model.PayrollAllowanceStandard;
 import com.rigour.hr.api.v1.model.PayrollComponentDefinition;
 import com.rigour.hr.api.v1.model.PayrollComponentSaveCommand;
 import com.rigour.hr.api.v1.model.PayrollPerformanceStandard;
+import com.rigour.hr.api.v1.model.PayrollPersonalPolicy;
 import com.rigour.hr.api.v1.model.PayrollSalaryStandard;
 import com.rigour.hr.api.v1.model.PayrollSchemeBaseSalary;
 import com.rigour.hr.application.port.out.HrPayrollComponentStore;
@@ -13,15 +20,21 @@ import com.rigour.hr.application.port.out.HrPayrollStore;
 import com.rigour.hr.application.service.HrPayrollWorkflowService;
 import com.rigour.hr.application.service.PayrollSchemeTestFixture;
 import com.rigour.shared.context.CallerIdentity;
+import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.context.TestAuthorizationContext;
+import com.rigour.shared.core.web.GlobalExceptionHandler;
 import com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -34,6 +47,7 @@ import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -80,6 +94,229 @@ class HrApplicationTests {
     @Autowired private HrPayrollComponentStore payrollComponents;
 
     @Autowired private HrPayrollWorkflowService payrollWorkflow;
+
+    @Autowired private HrPayrollSalaryTemplateController salaryTemplates;
+
+    @Autowired private HrPayrollComponentController payrollComponentController;
+
+    @Autowired private tools.jackson.databind.ObjectMapper json;
+
+    @Test
+    void appliesCitySalaryTemplatesThroughHttpWithoutChangingPayrollOrPersonalPolicy() throws Exception {
+        var zone = ZoneId.of("Asia/Shanghai");
+        var currentMonth = YearMonth.now(zone);
+        var month = currentMonth.plusMonths(1);
+        var fixture = latePayrollAssignment(
+                payrollTestTime(currentMonth.atDay(1)), payrollTestTime(currentMonth.atDay(1)));
+        var tenant = fixture.tenant();
+        var department = fixture.first();
+        addTemplateEmployee(tenant, "NEW", department, month.atDay(10), "SALES");
+        addTemplateEmployee(tenant, "FUTURE", department, month.atDay(1), "SALES");
+        addTemplateEmployee(tenant, "LOCKED", department, month.atDay(1), "SALES");
+        addTemplateEmployee(tenant, "PAID", department, month.atDay(1), "SALES");
+        addTemplateEmployee(tenant, "OUTSIDE", fixture.next(), month.atDay(1), "SALES");
+        addTemplateEmployee(tenant, "TRANSFER", fixture.next(), currentMonth.atDay(1), "SALES");
+        var transfer = payrollTestTime(month.atDay(12));
+        jdbcTemplate.update("""
+                UPDATE hr_employee_assignment SET effective_to=?
+                WHERE tenant_id=? AND employee_code='TRANSFER'
+                """, transfer, tenant);
+        jdbcTemplate.update("""
+                UPDATE hr_employee SET department_id=?
+                WHERE tenant_id=? AND employee_code='TRANSFER'
+                """, department, tenant);
+        addTemplateAssignment(tenant, "TRANSFER", department, transfer);
+        insertPayrollEvidence(tenant, "E1", currentMonth.toString(), "CONFIRMED", "SALES", "FULLY_PAID", "FULL:A");
+        insertPayrollEvidence(tenant, "LOCKED", month.toString(), "CONFIRMED", "SALES", "FULLY_PAID", "FULL:B");
+        insertPayrollEvidence(tenant, "PAID", month.toString(), "PAID", "SALES", "FULLY_PAID", "FULL:C");
+        var before = templateTestPayroll(tenant);
+
+        var mvc = MockMvcBuilders.standaloneSetup(salaryTemplates, payrollComponentController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .addFilters((request, response, chain) -> {
+                    RequestContext.set(UUID.randomUUID().toString(), "zh-CN");
+                    try {
+                        chain.doFilter(request, response);
+                    } finally {
+                        RequestContext.clear();
+                    }
+                }).build();
+        var policy = new PayrollPersonalPolicy(List.of(month.atDay(5)), null, month.atDay(20),
+                new BigDecimal("80"), null, null, null, null);
+        var proration = PayrollSchemeTestFixture.definition().proration();
+        var oldSalary = new PayrollSalaryStandard(templateTestBase("5200"), new BigDecimal("800"),
+                proration, policy);
+        authorizeSalaryTemplates(tenant, null);
+        try {
+            var previous = salaryRequest(mvc, post("/api/v1/hr/payroll/components"),
+                    salaryTestCommand("E1", currentMonth, oldSalary)).get("id").asText();
+            salaryRequest(mvc, post("/api/v1/hr/payroll/components"),
+                    salaryTestCommand("FUTURE", month.plusMonths(1), oldSalary));
+
+            String path = "/api/v1/hr/payroll/salary-templates";
+            var template = salaryRequest(mvc, post(path), Map.of("departmentId", department,
+                    "role", "SALES", "name", "城市销售", "baseSalary", templateTestBase("6100"),
+                    "performanceBase", new BigDecimal("1000"), "proration", proration));
+            var templateId = template.get("id").asText();
+            mvc.perform(get(path).param("departmentId", String.valueOf(department)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.requestId").isString())
+                    .andExpect(jsonPath("$.data[0].id").value(templateId));
+            var preview = salaryRequest(mvc, post(path + "/" + templateId + "/preview"),
+                    Map.of("month", month.toString()));
+            var statusByEmployee = new java.util.HashMap<String, String>();
+            preview.get("rows").forEach(row -> statusByEmployee.put(
+                    row.get("employeeCode").asText(), row.get("status").asText()));
+            assertThat(statusByEmployee).containsEntry("NEW", "CREATE").containsEntry("E1", "UPDATE")
+                    .containsEntry("FUTURE", "BLOCKED").containsEntry("TRANSFER", "BLOCKED")
+                    .containsEntry("LOCKED", "BLOCKED").containsEntry("PAID", "BLOCKED")
+                    .doesNotContainKey("OUTSIDE");
+            assertThat(templateTestPayroll(tenant)).isEqualTo(before);
+
+            var selection = new java.util.LinkedHashMap<String, Object>();
+            selection.put("employeeCode", "NEW");
+            selection.put("expectedVersionId", null);
+            var createRequest = Map.of("month", month.toString(), "requestId", UUID.randomUUID().toString(),
+                    "selections", List.of(selection));
+            var apply = path + "/" + templateId + "/apply";
+            var lockedSelection = new java.util.LinkedHashMap<>(selection);
+            lockedSelection.put("employeeCode", "LOCKED");
+            mvc.perform(post(apply).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(Map.of("month", month.toString(),
+                            "requestId", UUID.randomUUID().toString(), "selections", List.of(selection, lockedSelection)))))
+                    .andExpect(status().isConflict());
+            assertThat(payrollComponents.versions(tenant).stream().filter(version ->
+                    version.definition().employeeCodes().contains("NEW"))).isEmpty();
+
+            var created = salaryRequest(mvc, post(apply), createRequest);
+            assertThat(created.get("created").asInt()).isEqualTo(1);
+            assertThat(created.get("updated").asInt()).isZero();
+            assertThat(salaryRequest(mvc, post(apply), createRequest)).isEqualTo(created);
+            assertThat(payrollComponents.versions(tenant).stream().filter(version ->
+                    version.definition().employeeCodes().contains("NEW"))).hasSize(1);
+            assertThat(payrollComponents.versions(tenant).stream().filter(version ->
+                    version.definition().employeeCodes().contains("E1"))).hasSize(1);
+
+            var updateRequest = Map.of("month", month.toString(), "requestId", UUID.randomUUID().toString(),
+                    "selections", List.of(Map.of("employeeCode", "E1", "expectedVersionId", previous)));
+            assertThat(salaryRequest(mvc, post(apply), updateRequest).get("updated").asInt()).isEqualTo(1);
+            mvc.perform(post(apply).contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(Map.of("month", month.toString(),
+                            "requestId", UUID.randomUUID().toString(), "selections", updateRequest.get("selections")))))
+                    .andExpect(status().is4xxClientError());
+            var employeeRules = payrollComponents.versions(tenant).stream()
+                    .filter(row -> row.definition().employeeCodes().contains("E1"))
+                    .sorted(java.util.Comparator.comparingInt(com.rigour.hr.api.v1.model.PayrollComponentVersionView::version))
+                    .toList();
+            assertThat(employeeRules).hasSize(2);
+            assertThat(employeeRules.getFirst().id()).isEqualTo(previous);
+            var revised = employeeRules.getLast();
+            assertThat(revised.ruleId()).isEqualTo(employeeRules.getFirst().ruleId());
+            assertThat(revised.definition().effectiveFrom()).isEqualTo(month.atDay(1));
+            assertThat(revised.definition().salary().personalPolicy())
+                    .isEqualTo(employeeRules.getFirst().definition().salary().personalPolicy());
+            assertThat(revised.definition().salary().baseSalary().fixedAmount())
+                    .isEqualByComparingTo("6100");
+
+            var nextTemplate = salaryRequest(mvc, post(path), Map.of("departmentId", department,
+                    "role", "SALES", "name", "城市销售", "baseSalary", templateTestBase("6500"),
+                    "performanceBase", new BigDecimal("1000"), "proration", proration, "previousId", templateId));
+            mvc.perform(get(path).param("departmentId", String.valueOf(department)))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
+                    .andExpect(jsonPath("$.data[0].id").value(nextTemplate.get("id").asText()));
+            mvc.perform(post(path + "/" + templateId + "/preview").contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(Map.of("month", month.toString()))))
+                    .andExpect(status().isConflict());
+            assertThat(salaryRequest(mvc, post(apply), createRequest)).isEqualTo(created);
+            mvc.perform(get("/api/v1/hr/payroll/components").param("kind", "SALARY").param("employeeCode", "E1"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(2));
+            assertThat(templateTestPayroll(tenant)).isEqualTo(before);
+
+            var outside = salaryRequest(mvc, post(path), Map.of("departmentId", fixture.next(),
+                    "role", "SALES", "name", "其他城市销售", "baseSalary", templateTestBase("6400"),
+                    "performanceBase", new BigDecimal("1000"), "proration", proration));
+            authorizeSalaryTemplates(tenant, department);
+            mvc.perform(get(path).param("departmentId", String.valueOf(fixture.next())))
+                    .andExpect(status().isForbidden());
+            mvc.perform(post(path + "/" + outside.get("id").asText() + "/preview")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(Map.of("month", month.toString()))))
+                    .andExpect(status().isForbidden());
+
+            authorizeSalaryTemplates(UUID.randomUUID().toString(), null);
+            mvc.perform(post(path + "/" + templateId + "/preview").contentType(MediaType.APPLICATION_JSON)
+                    .content(json.writeValueAsString(Map.of("month", month.toString()))))
+                    .andExpect(status().is4xxClientError());
+        } finally {
+            TestAuthorizationContext.clear();
+        }
+    }
+
+    private tools.jackson.databind.JsonNode salaryRequest(MockMvc mvc, MockHttpServletRequestBuilder request,
+            Object body) throws Exception {
+        var response = mvc.perform(request.contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(body)))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        return json.readTree(response.getContentAsByteArray()).get("data");
+    }
+
+    private static PayrollSchemeBaseSalary templateTestBase(String amount) {
+        return new PayrollSchemeBaseSalary("FIXED", new BigDecimal(amount), List.of(), null);
+    }
+
+    private static PayrollComponentSaveCommand salaryTestCommand(String employee, YearMonth month,
+            PayrollSalaryStandard salary) {
+        return new PayrollComponentSaveCommand(UUID.randomUUID().toString(), null,
+                new PayrollComponentDefinition("个人薪资", "SALARY", "SALES", List.of(), month.atDay(1),
+                        LocalDate.of(9999, 12, 31), salary, null, null, null, null, List.of(employee)),
+                "单人维护验收");
+    }
+
+    private LocalDateTime payrollTestTime(LocalDate localDate) {
+        return localDate.atStartOfDay(ZoneId.of("Asia/Shanghai"))
+                .withZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+    }
+
+    private void addTemplateEmployee(String tenant, String code, long department, LocalDate entry, String role) {
+        var timestamp = payrollTestTime(entry);
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee(tenant_id,employee_code,employee_name,department_id,
+                    primary_position_code,entry_date,payroll_category) VALUES(?,?,?,?, 'SALES',?,?)
+                """, tenant, code, code, department, timestamp, role);
+        addTemplateAssignment(tenant, code, department, timestamp);
+    }
+
+    private void addTemplateAssignment(String tenant, String code, long department, LocalDateTime timestamp) {
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee_assignment(tenant_id,employee_code,department_id,
+                    department_name_snapshot,position_code,position_name_snapshot,effective_from,actor_id)
+                VALUES(?,?,?,'部门快照','SALES','销售',?,'HR')
+                """, tenant, code, department, timestamp);
+    }
+
+    private List<Map<String, Object>> templateTestPayroll(String tenant) {
+        return jdbcTemplate.queryForList("""
+                SELECT * FROM hr_payroll WHERE tenant_id=? ORDER BY id
+                """, tenant);
+    }
+
+    private void authorizeSalaryTemplates(String tenant, Long department) {
+        var tenantId = UUID.fromString(tenant);
+        var user = UUID.randomUUID();
+        var permissions = Set.of("hr:payroll-rule:read", "hr:payroll-rule:write", "hr:payroll:read");
+        var caller = new CallerIdentity("TENANT", user, tenantId, user, null, UUID.randomUUID(),
+                1, 1, 1, Set.of(), permissions);
+        var none = new SupplyAuthorizationView.Limit("NONE", List.of());
+        var departments = department == null ? none
+                : new SupplyAuthorizationView.Limit("SPECIFIED", List.of(department.toString()));
+        var scope = new SupplyAuthorizationView.Clause(UUID.randomUUID(), "EMPLOYEE", "ALL",
+                departments, none, none, false);
+        for (var permission : permissions) {
+            org.mockito.Mockito.when(authorizations.authorization(caller, permission)).thenReturn(
+                    new SupplyAuthorizationView("ACTIVE", tenantId, user, "HR", 1, 1, 1, 1, permissions,
+                            permission, true, List.of(scope), none, none));
+        }
+        TestAuthorizationContext.set(caller);
+    }
 
     @Test
     void looksUpOnlyTenantLockedSalesSettlementEvidenceAcrossMonths() {

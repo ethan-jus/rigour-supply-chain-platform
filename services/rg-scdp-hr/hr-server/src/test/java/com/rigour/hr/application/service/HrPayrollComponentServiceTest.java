@@ -28,6 +28,25 @@ class HrPayrollComponentServiceTest {
                     "E1", "测试员工", 1L, "销售部", null, LocalDate.of(2026, 1, 1), null, "SALES");
     List<PayrollComponentVersionView> rules;
 
+    @Test
+    void personalAllowanceReadScopeRequiresVisibilityOfEveryDepartmentInThePlan() {
+        var existing = rules.get(4);
+        var definition = existing.definition();
+        var sharedPlan = new PayrollComponentVersionView(
+                existing.id(), existing.ruleId(), existing.version(),
+                new PayrollComponentDefinition(definition.name(), "ALLOWANCE", "SALES", List.of(1L, 2L),
+                        definition.effectiveFrom(), definition.effectiveTo(), null, null, null, null,
+                        definition.allowance(), List.of()),
+                "测试", "HR", Instant.EPOCH);
+        var one = new PayrollDepartmentView(1L, null, "一区", 0);
+        var two = new PayrollDepartmentView(2L, null, "二区", 0);
+        when(payroll.departments("t", "hr:payroll-rule:read"))
+                .thenReturn(List.of(one), List.of(one, two));
+
+        assertThat(service.canReadAllowance("t", sharedPlan)).isFalse();
+        assertThat(service.canReadAllowance("t", sharedPlan)).isTrue();
+    }
+
     @BeforeEach
     void setup() {
         var grades =

@@ -118,7 +118,7 @@ public class HrPayrollComponentService {
                                                                 .equals(v.definition().kind()))
                                 .findFirst()
                                 .orElseThrow(() -> bad("关联补贴版本不存在"));
-                scope(tenant, plan.definition(), permission("ALLOWANCE", false));
+                requireAllowanceReadScope(tenant, plan);
                 if (!plan.definition().role().equals(d.role()))
                     throw bad("关联补贴方案的人员身份与员工薪资身份不一致，请重新选择");
                 var employeeCode = d.employeeCodes().getFirst();
@@ -499,6 +499,19 @@ public class HrPayrollComponentService {
         actor(permission(row.definition().kind(), false));
         scope(tenant, row.definition(), permission(row.definition().kind(), false));
         return lifecycle.operations(tenant, row.ruleId());
+    }
+
+    boolean canReadAllowance(String tenant, PayrollComponentVersionView plan) {
+        try {
+            requireAllowanceReadScope(tenant, plan);
+            return true;
+        } catch (AuthorizationDeniedException denied) {
+            return false;
+        }
+    }
+
+    private void requireAllowanceReadScope(String tenant, PayrollComponentVersionView plan) {
+        scope(tenant, plan.definition(), permission("ALLOWANCE", false));
     }
 
     private void scope(String tenant, PayrollComponentDefinition d, String action) {

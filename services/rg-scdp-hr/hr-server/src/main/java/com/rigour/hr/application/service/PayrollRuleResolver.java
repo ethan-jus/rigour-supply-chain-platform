@@ -132,20 +132,8 @@ public class PayrollRuleResolver {
                     all.stream()
                             .filter(
                                     v ->
-                                            !v.deleted()
-                                                    && v.enabledForDepartmentAt(department, date)
-                                                    && v.id().equals(personal.allowanceVersionId())
-                                                    && "ALLOWANCE".equals(v.definition().kind())
-                                                    && ("ALL".equals(v.definition().role())
-                                                            || Objects.equals(
-                                                                    role, v.definition().role()))
-                                                    && v.definition()
-                                                            .departmentIds()
-                                                            .contains(department)
-                                                    && !v.definition().effectiveFrom().isAfter(date)
-                                                    && !v.definition()
-                                                            .effectiveTo()
-                                                            .isBefore(month.atEndOfMonth()))
+                                            v.id().equals(personal.allowanceVersionId())
+                                                    && applicableAllowance(v, role, department, month))
                             .findFirst()
                             .orElse(null);
             if (allowance == null) issues.add("个人关联的补贴版本不适用本月、身份或部门，请调整员工薪资标准");
@@ -320,6 +308,45 @@ public class PayrollRuleResolver {
                         date,
                         issues,
                         "绩效规则"));
+    }
+
+    static boolean applicableAllowance(
+            PayrollComponentVersionView version, String role, Long department, YearMonth month) {
+        var definition = version.definition();
+        var date = month.atDay(1);
+        return !version.deleted()
+                && "ALLOWANCE".equals(definition.kind())
+                && version.enabledForDepartmentAt(department, date)
+                && ("ALL".equals(definition.role()) || Objects.equals(role, definition.role()))
+                && definition.departmentIds().contains(department)
+                && !definition.effectiveFrom().isAfter(date)
+                && !definition.effectiveTo().isBefore(month.atEndOfMonth());
+    }
+
+    static PayrollComponentVersionView salaryVersion(
+            List<PayrollComponentVersionView> all, String employee, LocalDate date, List<String> issues) {
+        return one(all, "SALARY", null, null, employee, date, issues, "员工薪资标准");
+    }
+
+    static List<String> departmentRuleIssues(
+            List<PayrollComponentVersionView> all, String role, Long department,
+            YearMonth month, boolean useDepartmentAllowance) {
+        List<String> issues = new ArrayList<>();
+        var date = month.atDay(1);
+        checkWholeMonth(one(all, "PERFORMANCE", role, department, null, date, issues, "绩效规则"), month, issues);
+        checkWholeMonth(one(all, "COMMISSION", role, department, null, date, issues, "提成规则"), month, issues);
+        checkWholeMonth(one(all, "ATTENDANCE", role, department, null, date, issues, "考勤规则"), month, issues);
+        if (useDepartmentAllowance && "SALES".equals(role)) {
+            checkWholeMonth(one(all, "ALLOWANCE", role, department, null, date, issues, "销售补贴规则"), month, issues);
+        }
+        return List.copyOf(issues);
+    }
+
+    private static void checkWholeMonth(
+            PayrollComponentVersionView rule, YearMonth month, List<String> issues) {
+        if (rule != null && rule.definition().effectiveTo().isBefore(month.atEndOfMonth())) {
+            issues.add(rule.definition().name() + "未覆盖整月");
+        }
     }
 
     private static PayrollComponentVersionView one(

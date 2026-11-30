@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.Constants;
 import com.rigour.hr.api.v1.model.PayrollCommissionPolicyView;
 import com.rigour.hr.api.v1.model.PayrollDepartmentView;
 import com.rigour.hr.api.v1.model.PayrollEmployeeView;
+import com.rigour.hr.application.port.out.HrPayrollStore.SalaryTemplateAssignment;
 import com.rigour.hr.infrastructure.persistence.entity.HrEmployeeEntity;
 
 import org.apache.ibatis.annotations.Mapper;
@@ -140,6 +141,27 @@ GROUP BY e.employee_code,i.department_override_id
             @Param("tenant") String tenant,
             @Param("employees") List<String> employees,
             @Param("month") String month,
+            @Param("from") LocalDateTime from,
+            @Param("until") LocalDateTime until);
+
+    @Select("""
+<script>
+SELECT a.employee_code employeeCode, a.department_id departmentId,
+       a.position_name_snapshot positionName,
+""" + PAYROLL_ASSIGNMENT_START + """
+       payrollFromUtc, a.effective_to untilUtc
+FROM hr_employee e
+JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+ AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
+WHERE e.tenant_id=#{tenant} AND e.deleted=0 AND e.employee_code IN
+<foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
+""" + PAYROLL_ASSIGNMENT_OVERLAP + """
+ORDER BY a.employee_code, payrollFromUtc, a.id
+</script>
+""")
+    List<SalaryTemplateAssignment> salaryTemplateAssignments(
+            @Param("tenant") String tenant,
+            @Param("employees") List<String> employees,
             @Param("from") LocalDateTime from,
             @Param("until") LocalDateTime until);
 
