@@ -14,6 +14,7 @@ import com.rigour.hr.api.v1.model.PayrollComponentSaveCommand;
 import com.rigour.hr.api.v1.model.PayrollPerformanceStandard;
 import com.rigour.hr.api.v1.model.PayrollPersonalPolicy;
 import com.rigour.hr.api.v1.model.PayrollSalaryStandard;
+import com.rigour.hr.api.v1.model.PayrollSchemeAllowance;
 import com.rigour.hr.api.v1.model.PayrollSchemeBaseSalary;
 import com.rigour.hr.application.port.out.HrPayrollComponentStore;
 import com.rigour.hr.application.port.out.HrPayrollStore;
@@ -102,7 +103,7 @@ class HrApplicationTests {
     @Autowired private tools.jackson.databind.ObjectMapper json;
 
     @Test
-    void appliesCitySalaryTemplatesThroughHttpWithoutChangingPayrollOrPersonalPolicy() throws Exception {
+    void appliesCitySalaryTemplatesWithAllowanceAndFullSalesBaseWithoutChangingSavedPayroll() throws Exception {
         var zone = ZoneId.of("Asia/Shanghai");
         var currentMonth = YearMonth.now(zone);
         var month = currentMonth.plusMonths(1);
@@ -141,13 +142,18 @@ class HrApplicationTests {
                         RequestContext.clear();
                     }
                 }).build();
-        var policy = new PayrollPersonalPolicy(List.of(month.atDay(5)), null, month.atDay(20),
-                new BigDecimal("80"), null, null, null, null);
         var proration = PayrollSchemeTestFixture.definition().proration();
-        var oldSalary = new PayrollSalaryStandard(templateTestBase("5200"), new BigDecimal("800"),
-                proration, policy);
         authorizeSalaryTemplates(tenant, null);
         try {
+            String componentsPath = "/api/v1/hr/payroll/components";
+            var personalAllowanceId = salaryRequest(mvc, post(componentsPath),
+                    templateTestAllowance(department, currentMonth, null, "500")).get("id").asText();
+            var templateAllowanceId = salaryRequest(mvc, post(componentsPath),
+                    templateTestAllowance(department, month, personalAllowanceId, "650")).get("id").asText();
+            var policy = new PayrollPersonalPolicy(List.of(month.atDay(5)), personalAllowanceId, month.atDay(20),
+                    new BigDecimal("80"), null, null, null, null, new BigDecimal("90"));
+            var oldSalary = new PayrollSalaryStandard(templateTestBase("5200"), new BigDecimal("800"),
+                    proration, policy);
             var previous = salaryRequest(mvc, post("/api/v1/hr/payroll/components"),
                     salaryTestCommand("E1", currentMonth, oldSalary)).get("id").asText();
             salaryRequest(mvc, post("/api/v1/hr/payroll/components"),
@@ -156,11 +162,14 @@ class HrApplicationTests {
             String path = "/api/v1/hr/payroll/salary-templates";
             var template = salaryRequest(mvc, post(path), Map.of("departmentId", department,
                     "role", "SALES", "name", "城市销售", "baseSalary", templateTestBase("6100"),
-                    "performanceBase", new BigDecimal("1000"), "proration", proration));
+                    "performanceBase", new BigDecimal("1000"), "proration", proration,
+                    "allowanceVersionId", templateAllowanceId));
             var templateId = template.get("id").asText();
+            assertThat(template.get("allowanceVersionId").asText()).isEqualTo(templateAllowanceId);
             mvc.perform(get(path).param("departmentId", String.valueOf(department)))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.requestId").isString())
-                    .andExpect(jsonPath("$.data[0].id").value(templateId));
+                    .andExpect(jsonPath("$.data[0].id").value(templateId))
+                    .andExpect(jsonPath("$.data[0].allowanceVersionId").value(templateAllowanceId));
             var preview = salaryRequest(mvc, post(path + "/" + templateId + "/preview"),
                     Map.of("month", month.toString()));
             var statusByEmployee = new java.util.HashMap<String, String>();
@@ -192,7 +201,10 @@ class HrApplicationTests {
             assertThat(created.get("updated").asInt()).isZero();
             assertThat(salaryRequest(mvc, post(apply), createRequest)).isEqualTo(created);
             assertThat(payrollComponents.versions(tenant).stream().filter(version ->
-                    version.definition().employeeCodes().contains("NEW"))).hasSize(1);
+                    version.definition().employeeCodes().contains("NEW")))
+                    .singleElement().satisfies(version -> assertThat(
+                            version.definition().salary().personalPolicy().allowanceVersionId())
+                            .isEqualTo(templateAllowanceId));
             assertThat(payrollComponents.versions(tenant).stream().filter(version ->
                     version.definition().employeeCodes().contains("E1"))).hasSize(1);
 
@@ -212,14 +224,19 @@ class HrApplicationTests {
             var revised = employeeRules.getLast();
             assertThat(revised.ruleId()).isEqualTo(employeeRules.getFirst().ruleId());
             assertThat(revised.definition().effectiveFrom()).isEqualTo(month.atDay(1));
-            assertThat(revised.definition().salary().personalPolicy())
-                    .isEqualTo(employeeRules.getFirst().definition().salary().personalPolicy());
+            assertThat(employeeRules.getFirst().definition().salary().personalPolicy()).isEqualTo(policy);
+            var revisedPolicy = revised.definition().salary().personalPolicy();
+            assertThat(revisedPolicy).usingRecursiveComparison()
+                    .ignoringFields("probationBasePercent", "postProbationBasePercent").isEqualTo(policy);
+            assertThat(revisedPolicy.probationBasePercent()).isEqualByComparingTo("100");
+            assertThat(revisedPolicy.postProbationBasePercent()).isEqualByComparingTo("100");
             assertThat(revised.definition().salary().baseSalary().fixedAmount())
                     .isEqualByComparingTo("6100");
 
             var nextTemplate = salaryRequest(mvc, post(path), Map.of("departmentId", department,
                     "role", "SALES", "name", "城市销售", "baseSalary", templateTestBase("6500"),
                     "performanceBase", new BigDecimal("1000"), "proration", proration, "previousId", templateId));
+            assertThat(nextTemplate.path("allowanceVersionId").asText(null)).isNull();
             mvc.perform(get(path).param("departmentId", String.valueOf(department)))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.length()").value(1))
                     .andExpect(jsonPath("$.data[0].id").value(nextTemplate.get("id").asText()));
@@ -261,6 +278,17 @@ class HrApplicationTests {
 
     private static PayrollSchemeBaseSalary templateTestBase(String amount) {
         return new PayrollSchemeBaseSalary("FIXED", new BigDecimal(amount), List.of(), null);
+    }
+
+    private static PayrollComponentSaveCommand templateTestAllowance(long department, YearMonth month,
+            String previousId, String amount) {
+        var allowance = new PayrollAllowanceStandard(
+                List.of(new PayrollSchemeAllowance("TRAVEL", "交通补贴", new BigDecimal(amount))),
+                "CONFIRMED_ATTENDANCE");
+        return new PayrollComponentSaveCommand(UUID.randomUUID().toString(), previousId,
+                new PayrollComponentDefinition("销售补贴", "ALLOWANCE", "SALES", List.of(department),
+                        month.atDay(1), LocalDate.of(9999, 12, 31), null, null, null, null, allowance, List.of()),
+                "模板补贴验收");
     }
 
     private static PayrollComponentSaveCommand salaryTestCommand(String employee, YearMonth month,

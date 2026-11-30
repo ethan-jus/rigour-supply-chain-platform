@@ -90,7 +90,8 @@ public class JdbcHrPayrollSalaryTemplateStore implements HrPayrollSalaryTemplate
             throw conflict("该部门和人员身份已存在同名薪资模板");
         }
 
-        var salary = new SharedSalary(command.baseSalary(), command.performanceBase(), command.proration());
+        var salary = new SharedSalary(command.baseSalary(), command.performanceBase(), command.proration(),
+                command.allowanceVersionId());
         try {
             jdbc.update("""
                     INSERT INTO hr_payroll_salary_template_version
@@ -103,7 +104,7 @@ public class JdbcHrPayrollSalaryTemplateStore implements HrPayrollSalaryTemplate
             throw conflict("薪资模板已更新，请刷新后重试");
         }
         return new Template(id, command.departmentId(), command.name(), command.role(), version,
-                command.baseSalary(), command.performanceBase(), command.proration());
+                command.baseSalary(), command.performanceBase(), command.proration(), command.allowanceVersionId());
     }
 
     @Override
@@ -133,7 +134,7 @@ public class JdbcHrPayrollSalaryTemplateStore implements HrPayrollSalaryTemplate
         SharedSalary salary = json.readValue(row.getString("salary_json"), SharedSalary.class);
         var template = new Template(row.getString("id"), row.getLong("department_id"),
                 row.getString("name"), row.getString("role_code"), row.getInt("version_no"),
-                salary.baseSalary(), salary.performanceBase(), salary.proration());
+                salary.baseSalary(), salary.performanceBase(), salary.proration(), salary.allowanceVersionId());
         return new Version(row.getString("family_id"), template);
     }
 
@@ -143,7 +144,7 @@ public class JdbcHrPayrollSalaryTemplateStore implements HrPayrollSalaryTemplate
 
     private record SharedSalary(
             PayrollSchemeBaseSalary baseSalary, BigDecimal performanceBase,
-            PayrollProrationPolicy proration) {}
+            PayrollProrationPolicy proration, String allowanceVersionId) {}
 
     private record Version(String family, Template template) {}
 }

@@ -147,6 +147,25 @@ class HrPayrollSalaryTemplateMySqlTest {
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 
+    @Test
+    void storesAllowanceInTemplateVersionsAndReadsOldJsonWithoutAnAllowance() {
+        String tenant = UUID.randomUUID().toString();
+        var old = store.save(tenant, template(DEPARTMENT, "销售模板", "SALES", "6500", null), ACTOR);
+        jdbc.update("""
+                UPDATE hr_payroll_salary_template_version
+                   SET salary_json=JSON_REMOVE(salary_json,'$.allowanceVersionId')
+                 WHERE tenant_id=? AND id=?
+                """, tenant, old.id());
+        assertThat(store.find(tenant, old.id()).orElseThrow().allowanceVersionId()).isNull();
+
+        String allowanceId = UUID.randomUUID().toString();
+        var linked = store.save(tenant, new SaveCommand(DEPARTMENT, old.name(), old.role(), old.baseSalary(),
+                old.performanceBase(), old.proration(), old.id(), allowanceId), ACTOR);
+        assertThat(store.list(tenant, DEPARTMENT)).containsExactly(linked);
+        assertThat(store.find(tenant, linked.id()).orElseThrow().allowanceVersionId()).isEqualTo(allowanceId);
+        assertThat(store.find(tenant, old.id()).orElseThrow().allowanceVersionId()).isNull();
+    }
+
     private static SaveCommand template(
             long department, String name, String role, String amount, String previousId) {
         var base = new PayrollSchemeBaseSalary("FIXED", new BigDecimal(amount), List.of(), null);

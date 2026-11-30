@@ -141,6 +141,132 @@ class HrPayrollSalaryTemplateServiceTest {
     }
 
     @Test
+    void appliesTemplateAllowanceOnlyToEmployeesWithoutAPersonalSelection() {
+        for (var code : List.of("create", "no-selection", "personal-selection")) addEstablished(code);
+        selectTemplateAllowance("standard");
+        var standard = allowanceVersion("standard", List.of(7L), LONG_TERM, List.of());
+        var individual = allowanceVersion(List.of(7L));
+        versions.addAll(List.of(standard, individual));
+        when(components.canReadAllowance(tenant.toString(), standard)).thenReturn(true);
+        when(components.canReadAllowance(tenant.toString(), individual)).thenReturn(true);
+
+        var previous = new PayrollPersonalPolicy(List.of(NEXT_MONTH.atDay(5)), null, NEXT_MONTH.atDay(8),
+                new BigDecimal("80"), NEXT_MONTH.atDay(10), NEXT_MONTH.atDay(15),
+                new BigDecimal("4800"), new BigDecimal("1600"), new BigDecimal("100"));
+        var individualPolicy = new PayrollPersonalPolicy(List.of(NEXT_MONTH.atDay(3)), individual.id(),
+                null, null, null, null, null, null);
+        versions.add(version("previous", "no-selection", "SALES", LAST_MONTH, previous));
+        versions.add(version("individual", "personal-selection", "SALES", LAST_MONTH, individualPolicy));
+
+        var rows = preview(NEXT_MONTH);
+        assertThat(rows.get("create").message()).contains("使用模板补贴：销售补贴 · v1").doesNotContain("销售补贴规则未配置");
+        assertThat(rows.get("no-selection").message()).contains("使用模板补贴");
+        assertThat(rows.get("personal-selection").message()).contains("保留个人补贴");
+        assertThat(service.apply(TEMPLATE.id(), new ApplyCommand(NEXT_MONTH.toString(), "template-allowance",
+                List.of(new Selection("create", null), new Selection("no-selection", "previous"),
+                        new Selection("personal-selection", "individual"))))).isEqualTo(new ApplyResult(1, 2));
+
+        var saved = ArgumentCaptor.forClass(PayrollComponentSaveCommand.class);
+        verify(components, times(3)).save(saved.capture());
+        var policies = saved.getAllValues().stream().collect(Collectors.toMap(
+                c -> c.definition().employeeCodes().getFirst(), c -> c.definition().salary().personalPolicy()));
+        assertThat(policies.get("create").allowanceVersionId()).isEqualTo(standard.id());
+        assertThat(policies.get("no-selection")).usingRecursiveComparison()
+                .ignoringFields("allowanceVersionId", "probationBasePercent", "postProbationBasePercent")
+                .isEqualTo(previous);
+        assertThat(policies.get("no-selection").allowanceVersionId()).isEqualTo(standard.id());
+        assertThat(policies.get("no-selection").probationBasePercent()).isEqualByComparingTo("100");
+        assertThat(policies.get("no-selection").postProbationBasePercent()).isEqualByComparingTo("100");
+        assertThat(policies.get("personal-selection")).isEqualTo(individualPolicy);
+    }
+
+    @Test
+    void salesWithoutATrialScheduleAndManagersKeepTheirExistingPersonalSettings() {
+        addEstablished("no-date");
+        var dormantPolicy = new PayrollPersonalPolicy(List.of(), null, null, new BigDecimal("70"),
+                null, null, null, null, new BigDecimal("85"));
+        versions.add(version("old-sales", "no-date", "SALES", LAST_MONTH, dormantPolicy));
+        assertThat(preview(NEXT_MONTH).get("no-date").message()).contains("试用期及结束后均按100%");
+        service.apply(TEMPLATE.id(), new ApplyCommand(NEXT_MONTH.toString(), "no-date-policy",
+                List.of(new Selection("no-date", "old-sales"))));
+
+        var manager = new Template(TEMPLATE.id(), 7L, "城总模板", "CITY_MANAGER", 1,
+                TEMPLATE.baseSalary(), TEMPLATE.performanceBase(), PRORATION);
+        when(templates.find(tenant.toString(), TEMPLATE.id())).thenReturn(Optional.of(manager));
+        when(templates.list(tenant.toString(), 7L)).thenReturn(List.of(manager));
+        var managerPolicy = new PayrollPersonalPolicy(List.of(), null, NEXT_MONTH.atDay(12), new BigDecimal("70"),
+                null, null, null, null, new BigDecimal("85"));
+        addEmployee("manager", 7L, LAST_MONTH.atDay(1), null, "CITY_MANAGER");
+        assignments.add(assignment("manager", 7L, "城市总", LAST_MONTH.atDay(1), null));
+        versions.add(version("old-manager", "manager", "CITY_MANAGER", LAST_MONTH, managerPolicy));
+        assertThat(preview(NEXT_MONTH).get("manager").message()).doesNotContain("试用期及结束后均按100%");
+        service.apply(TEMPLATE.id(), new ApplyCommand(NEXT_MONTH.toString(), "manager-policy",
+                List.of(new Selection("manager", "old-manager"))));
+
+        var commands = ArgumentCaptor.forClass(PayrollComponentSaveCommand.class);
+        verify(components, times(2)).save(commands.capture());
+        assertThat(commands.getAllValues().stream().map(c -> c.definition().salary().personalPolicy()))
+                .containsExactly(dormantPolicy, managerPolicy);
+    }
+
+    @Test
+    void blocksExpiredOrStoppedTemplateAllowanceWithoutDisablingAValidPersonalPlan() {
+        addEstablished("needs-template");
+        addEstablished("personal");
+        var personal = new PayrollPersonalPolicy(List.of(), "allowance", null, null, null, null, null, null);
+        versions.add(version("old", "personal", "SALES", LAST_MONTH, personal));
+        var individual = allowanceVersion(List.of(7L));
+        versions.add(individual);
+        when(components.canReadAllowance(tenant.toString(), individual)).thenReturn(true);
+        var expired = allowanceVersion("template-plan", List.of(7L), THIS_MONTH.atEndOfMonth(), List.of());
+        selectTemplateAllowance(expired.id());
+        versions.add(expired);
+
+        var rows = preview(NEXT_MONTH);
+        assertThat(rows.get("needs-template").status()).isEqualTo(Status.BLOCKED);
+        assertThat(rows.get("needs-template").message()).contains("模板关联的补贴版本不适用");
+        assertThat(rows.get("personal").status()).isEqualTo(Status.UPDATE);
+        assertThat(rows.get("personal").message()).contains("保留个人补贴");
+
+        versions.remove(expired);
+        var plan = allowanceVersion(expired.id(), List.of(7L), LONG_TERM, List.of());
+        versions.add(plan);
+        when(components.canReadAllowance(tenant.toString(), plan)).thenReturn(true);
+        assertThat(preview(NEXT_MONTH).get("needs-template").status()).isEqualTo(Status.CREATE);
+        versions.remove(plan);
+        versions.add(allowanceVersion(plan.id(), List.of(7L), LONG_TERM,
+                List.of(new PayrollComponentStateChange(1, NEXT_MONTH.toString(), false, "测试", "actor", Instant.EPOCH))));
+        var command = new ApplyCommand(NEXT_MONTH.toString(), "stopped-plan",
+                List.of(new Selection("personal", "old"), new Selection("needs-template", null)));
+        assertThatThrownBy(() -> service.apply(TEMPLATE.id(), command))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("模板关联的补贴版本不适用");
+        verify(components, never()).save(any());
+    }
+
+    @Test
+    void savesOnlyReadableSalesAllowanceScopedToTheTemplateDepartment() {
+        var command = new SaveCommand(7L, TEMPLATE.name(), "SALES", TEMPLATE_BASE,
+                TEMPLATE.performanceBase(), PRORATION, null, "allowance");
+        var wrongRole = new SaveCommand(7L, TEMPLATE.name(), "CITY_MANAGER", TEMPLATE_BASE,
+                TEMPLATE.performanceBase(), PRORATION, null, "allowance");
+        assertThatThrownBy(() -> service.save(wrongRole)).isInstanceOf(BusinessException.class).hasMessageContaining("仅销售");
+        assertThatThrownBy(() -> service.save(command)).isInstanceOf(BusinessException.class).hasMessageContaining("不存在");
+        var other = allowanceVersion(List.of(8L));
+        versions.add(other);
+        when(components.canReadAllowance(tenant.toString(), other)).thenReturn(true);
+        assertThatThrownBy(() -> service.save(command)).isInstanceOf(BusinessException.class).hasMessageContaining("不适用");
+        versions.clear();
+        var plan = allowanceVersion(List.of(7L));
+        versions.add(plan);
+        assertThatThrownBy(() -> service.save(command)).isInstanceOf(AuthorizationDeniedException.class);
+        verify(templates, never()).save(anyString(), any(), anyString());
+
+        when(components.canReadAllowance(tenant.toString(), plan)).thenReturn(true);
+        service.save(command);
+        verify(templates).save(tenant.toString(), command, actorId.toString());
+    }
+
+    @Test
     void blocksLockedMonthsPendingAndStoppedStandardsAsWellAsInapplicablePersonalAllowance() {
         for (var code : List.of("locked", "stopped", "pending", "bad-allowance", "existing")) {
             addEstablished(code);
@@ -261,6 +387,13 @@ class HrPayrollSalaryTemplateServiceTest {
                 .collect(Collectors.toMap(Row::employeeCode, r -> r));
     }
 
+    private void selectTemplateAllowance(String allowanceVersionId) {
+        var template = new Template(TEMPLATE.id(), TEMPLATE.departmentId(), TEMPLATE.name(), TEMPLATE.role(),
+                TEMPLATE.version(), TEMPLATE.baseSalary(), TEMPLATE.performanceBase(), PRORATION, allowanceVersionId);
+        when(templates.find(tenant.toString(), TEMPLATE.id())).thenReturn(Optional.of(template));
+        when(templates.list(tenant.toString(), TEMPLATE.departmentId())).thenReturn(List.of(template));
+    }
+
     private void authorize(UUID principal) {
         TestAuthorizationContext.set(new CallerIdentity("TENANT", principal, tenant, principal, null,
                 UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of("*:*:*")));
@@ -282,10 +415,15 @@ class HrPayrollSalaryTemplateServiceTest {
     }
 
     private static PayrollComponentVersionView allowanceVersion(List<Long> departments) {
-        return new PayrollComponentVersionView("allowance", "allowance", 1,
+        return allowanceVersion("allowance", departments, LONG_TERM, List.of());
+    }
+
+    private static PayrollComponentVersionView allowanceVersion(String id, List<Long> departments,
+            LocalDate effectiveTo, List<PayrollComponentStateChange> state) {
+        return new PayrollComponentVersionView(id, id, 1,
                 new PayrollComponentDefinition("销售补贴", "ALLOWANCE", "SALES", departments,
-                        LAST_MONTH.atDay(1), LONG_TERM, null, null, null, null),
-                "测试", "actor", Instant.EPOCH);
+                        LAST_MONTH.atDay(1), effectiveTo, null, null, null, null),
+                "测试", "actor", Instant.EPOCH, id, 1, false, state);
     }
 
     private static PayrollComponentVersionView version(String id, String employee, String role,

@@ -25,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,6 +40,7 @@ public class HrPayrollSalaryTemplateService {
     private static final String WRITE = "hr:payroll-rule:write";
     private static final ZoneId PAYROLL_ZONE = ZoneId.of("Asia/Shanghai");
     private static final LocalDate LONG_TERM = LocalDate.of(9999, 12, 31);
+    private static final BigDecimal FULL_BASE_PERCENT = BigDecimal.valueOf(100);
     private static final Set<String> ROLES = Set.of("SALES", "CITY_MANAGER", "TRAINEE_MANAGER", "HEADQUARTERS");
     private final HrPayrollSalaryTemplateStore templates;
     private final HrPayrollComponentStore catalog;
@@ -78,7 +80,23 @@ public class HrPayrollSalaryTemplateService {
         String tenant = caller.tenantId().toString();
         payroll.lock(tenant);
         requireDepartment(tenant, command.departmentId(), WRITE);
+        validateTemplateAllowance(tenant, command);
         return templates.save(tenant, command, caller.principalId().toString());
+    }
+
+    private void validateTemplateAllowance(String tenant, SaveCommand command) {
+        if (command.allowanceVersionId() == null) return;
+        if (!"SALES".equals(command.role())) throw bad("仅销售薪资模板可以关联补贴方案");
+        required(command.allowanceVersionId(), 36, "关联补贴版本");
+        var plan = catalog.versions(tenant).stream()
+                .filter(v -> !v.deleted() && v.id().equals(command.allowanceVersionId())
+                        && "ALLOWANCE".equals(v.definition().kind()))
+                .findFirst().orElseThrow(() -> bad("关联补贴版本不存在"));
+        if (!components.canReadAllowance(tenant, plan)) throw new AuthorizationDeniedException(READ);
+        if (!command.role().equals(plan.definition().role())
+                || !plan.definition().departmentIds().contains(command.departmentId())) {
+            throw bad("关联补贴版本不适用模板的部门或人员身份");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -236,20 +254,35 @@ public class HrPayrollSalaryTemplateService {
         }
 
         PayrollPersonalPolicy personal = current == null ? null : current.definition().salary().personalPolicy();
-        boolean pinned = personal != null && personal.allowanceVersionId() != null && !personal.allowanceVersionId().isBlank();
-        if (pinned) {
-            var plan = rules.stream().filter(r -> r.id().equals(personal.allowanceVersionId())
+        boolean pinned = personal != null && personal.allowanceVersionId() != null
+                && !personal.allowanceVersionId().isBlank();
+        String allowanceId = pinned ? personal.allowanceVersionId() : template.allowanceVersionId();
+        List<String> messages = new ArrayList<>();
+        if (allowanceId != null) {
+            var plan = rules.stream().filter(r -> r.id().equals(allowanceId)
                     && PayrollRuleResolver.applicableAllowance(r, template.role(), template.departmentId(), month))
                     .findFirst().orElse(null);
             if (plan == null) {
-                return blocked(employee, "个人关联的补贴版本不适用新部门、身份或月份，请在员工档案核对", current);
+                var reason = pinned ? "个人关联的补贴版本不适用新部门、身份或月份，请在员工档案核对"
+                        : "模板关联的补贴版本不适用所选部门、身份或月份，请核对模板";
+                return blocked(employee, reason, current);
             }
             if (!allowanceReadable.test(plan)) {
-                return blocked(employee, "无权核对个人关联的补贴方案，请由有权限的人员维护", current);
+                var reason = pinned ? "无权核对个人关联的补贴方案，请由有权限的人员维护"
+                        : "无权核对模板关联的补贴方案，请由有权限的人员维护";
+                return blocked(employee, reason, current);
+            }
+            if (template.allowanceVersionId() != null) {
+                messages.add((pinned ? "保留个人补贴：" : "使用模板补贴：")
+                        + plan.definition().name() + " · v" + plan.version());
             }
         }
 
-        var salary = new PayrollSalaryStandard(template.baseSalary(), template.performanceBase(), template.proration(), personal);
+        boolean sales = "SALES".equals(template.role());
+        var appliedPolicy = templatePersonalPolicy(personal, allowanceId, sales);
+        if (sales) messages.add("销售底薪在试用期及结束后均按100%设置，仍按出勤折算");
+        var salary = new PayrollSalaryStandard(template.baseSalary(), template.performanceBase(),
+                template.proration(), appliedPolicy);
         var definition = new PayrollComponentDefinition(
                 current == null ? template.name() : current.definition().name(),
                 "SALARY", template.role(), List.of(), date,
@@ -257,9 +290,31 @@ public class HrPayrollSalaryTemplateService {
                 salary, null, null, null, null, List.of(employee.employeeCode()));
         var validation = PayrollSchemeValidator.component(definition);
         if (!validation.errors().isEmpty()) return blocked(employee, String.join("；", validation.errors()), current);
-        var ruleIssues = pinned ? personalAllowanceIssues : departmentIssues;
-        var message = ruleIssues.isEmpty() ? null : "部门规则待完善：" + String.join("；", ruleIssues);
+        var ruleIssues = allowanceId == null ? departmentIssues : personalAllowanceIssues;
+        if (!ruleIssues.isEmpty()) messages.add("部门规则待完善：" + String.join("；", ruleIssues));
+        var message = messages.isEmpty() ? null : String.join("。", messages);
         return new Candidate(row(employee, current == null ? Status.CREATE : Status.UPDATE, message, current), definition);
+    }
+
+    private static PayrollPersonalPolicy templatePersonalPolicy(
+            PayrollPersonalPolicy policy, String allowanceId, boolean sales) {
+        if (policy == null) {
+            return allowanceId == null ? null
+                    : new PayrollPersonalPolicy(List.of(), allowanceId, null, null, null, null, null, null);
+        }
+        // The salary calculator uses these ratios only when a probation end date is configured.
+        boolean standardizeBase = sales && policy.probationUntil() != null
+                && (policy.probationBasePercent() == null
+                        || policy.probationBasePercent().compareTo(FULL_BASE_PERCENT) != 0
+                        || policy.postProbationBasePercent() != null
+                                && policy.postProbationBasePercent().compareTo(FULL_BASE_PERCENT) != 0);
+        String appliedAllowance = allowanceId == null ? policy.allowanceVersionId() : allowanceId;
+        if (!standardizeBase && Objects.equals(appliedAllowance, policy.allowanceVersionId())) return policy;
+        return new PayrollPersonalPolicy(policy.exemptDays(), appliedAllowance, policy.probationUntil(),
+                standardizeBase ? FULL_BASE_PERCENT : policy.probationBasePercent(),
+                policy.protectionUntil(), policy.salaryChangeDate(), policy.baseAfterChange(),
+                policy.performanceAfterChange(),
+                standardizeBase ? FULL_BASE_PERCENT : policy.postProbationBasePercent());
     }
 
     private static Appointment appointment(
