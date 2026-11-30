@@ -167,7 +167,8 @@ ORDER BY o.id,l.id LIMIT 20001
             @Param("city") String city,
             @Param("until") LocalDateTime until);
 
-    // 候选订单必须保留其他回款人的核销记录，才能找到首次达到整单应收金额的那笔。
+    // 候选范围允许纳入未经核销的回款记录，核销状态和到账时间统一由 payments 核对。
+    // 保留候选订单的全部已核销回款，才能确定首次结清整单的回款。
     @Select(
 """
 WITH scoped AS (
@@ -177,9 +178,9 @@ WITH scoped AS (
     WHERE o.tenant_id=#{tenant} AND o.deleted=0 AND o.order_date<#{until}
       AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount>0
       AND (COALESCE(a.employee_code,o.owner_employee_code)=#{employee} OR EXISTS (
-          SELECT 1 FROM order_verified_payment_v p
+          SELECT 1 FROM order_payment_record p
           WHERE p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.payment_owner_code=#{employee}
-            AND p.allocation_effective_at<#{until} AND p.actual_cash_at<#{until}
+            AND p.deleted=0 AND p.paid_amount>0 AND p.payment_status_code IN ('RECEIVED','CHECKED')
       ))
 ), payments AS (
     SELECT p.tenant_id,p.order_id,p.id,p.payment_no,p.paid_amount,p.actual_cash_at,
