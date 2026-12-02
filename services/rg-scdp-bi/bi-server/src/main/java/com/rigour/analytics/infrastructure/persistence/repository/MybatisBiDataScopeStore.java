@@ -51,6 +51,11 @@ public class MybatisBiDataScopeStore implements BiDataScopeStore {
         var regions = BiScopedQueries.query(named, """
                 WITH visible_paths AS (
                     SELECT DISTINCT a.region_code,CAST(a.region_path AS CHAR) region_path
+                      FROM bi_customer_dim c JOIN bi_customer_authority a
+                        ON a.tenant_id=c.tenant_id AND a.customer_id=c.customer_id
+                     WHERE c.tenant_id=:tenant
+                    UNION
+                    SELECT a.region_code,CAST(a.region_path AS CHAR) region_path
                       FROM bi_sales_order_fact o JOIN bi_order_authority a
                         ON a.tenant_id=o.tenant_id AND a.order_id=o.order_id
                      WHERE o.tenant_id=:tenant AND o.deleted=0

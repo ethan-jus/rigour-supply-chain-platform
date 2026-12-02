@@ -1090,6 +1090,38 @@ class BiSupplyScopeIntegrationTest {
         }
     }
 
+    @Test
+    void customerRegionsRemainSelectableWithoutOrderRegionSnapshots() throws Exception {
+        fact(1,"A","OLD",10,11,100);
+        fact(2,"B","OLD",20,11,200);
+        jdbc.update("UPDATE bi_order_authority SET region_code=NULL,region_path=JSON_ARRAY() WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE bi_sales_order_fact SET customer_id=order_id WHERE tenant_id=?",tenant);
+        for (int id : List.of(1,2,3)) {
+            String region = id == 2 ? "NB" : "HZ";
+            jdbc.update("INSERT INTO bi_customer_authority(tenant_id,customer_id,employee_code,region_code,region_path,source_revision) VALUES(?,?,?,?,JSON_ARRAY('ZJ',?),1)",tenant,id,id==2?"B":"A",region,region);
+            jdbc.update("INSERT INTO bi_customer_dim(tenant_id,customer_id,owner_staff_code,region_code,synced_time) VALUES(?,?,?,?,UTC_TIMESTAMP(6))",tenant,id,id==2?"B":"A",region);
+        }
+        for (String region : List.of("ZJ","HZ","NB"))
+            jdbc.update("INSERT INTO bi_source_crm_crm_customer_area(id,tenant_id,area_code,area_name,status,deleted) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),?,?,'ACTIVE',0)",UUID.randomUUID().toString(),tenant,region,region);
+        var p=policy(List.of(clause("SELF",all(),all(),all())),all(),all());
+        when(iam.authorization(any(),any())).thenReturn(p);
+        try(var ctx=SupplyAuthorizationContext.open(iam,actor,p)) {
+            var mvc=MockMvcBuilders.standaloneSetup(supplyDashboard).build();
+            mvc.perform(get("/api/v1/analytics/supply/dashboard/department-filters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customerRegions.length()").value(2));
+            var request=new org.springframework.mock.web.MockHttpServletRequest("GET","/api/v1/analytics/supply/dashboard/overview");
+            request.setParameter("customerRegionCode","ZJ");
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(new org.springframework.web.context.request.ServletRequestAttributes(request));
+            try {
+                var ctes=com.rigour.analytics.infrastructure.persistence.scope.BiScopePredicates.ctes(p);
+                assertThat(jdbc.queryForList("WITH "+ctes.text()+" SELECT order_id FROM bi_sales_order_fact",Long.class,ctes.args().toArray())).containsExactly(1L);
+            } finally {
+                org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+            }
+        }
+    }
+
     void department(long id,Long parent,String code,String name) {
         String path = parent==null ? "["+id+"]" : jdbc.queryForObject("SELECT department_path FROM bi_source_hr_hr_department WHERE tenant_id=? AND id=?",String.class,tenant,parent).replace("]",","+id+"]");
         jdbc.update("INSERT INTO bi_source_hr_hr_department(id,tenant_id,department_code,department_name,parent_id,status_code,deleted,department_path) VALUES(?,?,?,?,?,'ACTIVE',0,?)",id,tenant,code,name,parent,path);
