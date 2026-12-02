@@ -101,7 +101,7 @@ class DhbOpenIssueQueryTest {
     }
 
     @Test
-    void taskManagementKeepsDisabledConnectionsButReportsAvailabilityWithoutCredentials() {
+    void taskManagementExcludesOtherProvidersButKeepsDisabledDhbConnectionsWithoutCredentials() {
         UUID active = UUID.randomUUID(), disabled = UUID.randomUUID();
         when(store.connectors(tenant))
                 .thenReturn(
@@ -132,7 +132,13 @@ class DhbOpenIssueQueryTest {
                                         1),
                                 new SyncTaskView(
                                         actor, tenant, disabled, "ORDER2", "ORDER", "IDLE", null,
-                                        null, 1)));
+                                        null, 1),
+                                new SyncTaskView(
+                                        actor, tenant, UUID.randomUUID(), "HLL_ORDER_SYNC", "HLL_ORDER",
+                                        "IDLE", null, null, 1),
+                                new SyncTaskView(
+                                        actor, tenant, UUID.randomUUID(), "REMOVED_DHB", "ORDER",
+                                        "IDLE", null, null, 1)));
         assertThat(service.syncTasks())
                 .hasSize(2)
                 .anySatisfy(

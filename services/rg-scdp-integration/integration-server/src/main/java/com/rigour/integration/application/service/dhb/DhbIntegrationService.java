@@ -1399,6 +1399,7 @@ public final class DhbIntegrationService {
         for (ConnectorView connector : store.connectors(caller.tenantId()))
             sources.put(connector.id(), connector);
         return store.syncTasks(caller.tenantId()).stream()
+                .filter(task -> sources.containsKey(task.connectorId()))
                 .map(
                         task ->
                                 new SyncTaskView(
