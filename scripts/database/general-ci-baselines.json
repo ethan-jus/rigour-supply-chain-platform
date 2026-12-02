@@ -1,0 +1,161 @@
+[
+  {
+    "migration_directory": "services/rg-scdp-bi/bi-server/src/main/resources/db/migration",
+    "through_version": "21",
+    "migration_count": 21,
+    "source_sha256": "3e8e2f64f223081b1d3b9cac4082239a74ce07d242aee6901684e28787119db1",
+    "baseline": "services/rg-scdp-bi/bi-server/src/main/resources/db/bootstrap/B21__general_ci_bootstrap.sql",
+    "baseline_sha256": "a108adc6d37b6ebfb20ea02c1e78914487c4ffd9842ded43fda0b816df0744ef",
+    "legacy_migrations": {
+      "V22__bi_dashboard_product_allocations.sql": "50ef6f6c1cf0443a57dea54c74b7bee439672ddf2ac66f523a1278f370325465",
+      "V23__bi_dashboard_customer_history.sql": "7de072d7d62c32d0205d80f84ef679d6c83dc106bdbbf3ae198745f50aacff14",
+      "V24__bi_operating_city_departments.sql": "b5dcf0788ed863eb9721cd5b5cc40c62ef4079ccde8860b538117f8594c75cdd"
+    }
+  },
+  {
+    "migration_directory": "services/rg-scdp-crm/crm-server/src/main/resources/db/migration",
+    "through_version": "24",
+    "migration_count": 24,
+    "source_sha256": "93fa67b78b474d05e5b8f3f9069ee3cb93b11ef87b807c17d481156eff4694d8",
+    "baseline": "services/rg-scdp-crm/crm-server/src/main/resources/db/bootstrap/B24__general_ci_bootstrap.sql",
+    "baseline_sha256": "74180d2d72c7cac00c3920d212fc915653418ba5869aa7d4e4d3410e02bb2904"
+  },
+  {
+    "migration_directory": "services/rg-scdp-erp/erp-server/src/main/resources/db/migration",
+    "through_version": "36",
+    "migration_count": 36,
+    "source_sha256": "53837ee60444c4cf44f84f501e2072ffeec08741be9a4fb3ab7f2d3314792b68",
+    "baseline": "services/rg-scdp-erp/erp-server/src/main/resources/db/bootstrap/B36__general_ci_bootstrap.sql",
+    "baseline_sha256": "bf3737eec7b6c2fbc350a86053d40e4068a8f355d68da370b6ff78b5c936f03f"
+  },
+  {
+    "migration_directory": "services/rg-scdp-foundation/foundation-server/src/main/resources/db/migration",
+    "through_version": "34",
+    "migration_count": 34,
+    "source_sha256": "073198fe6357cccce9aad0adbf04b76e7e57cc0fc16602ac40d19c3ab8fc42bd",
+    "baseline": "services/rg-scdp-foundation/foundation-server/src/main/resources/db/bootstrap/B34__general_ci_bootstrap.sql",
+    "baseline_sha256": "0e1d86df8618467ee662522481c1d8a254f5a4b5220b6480a92ea38d1d131edf"
+  },
+  {
+    "migration_directory": "services/rg-scdp-hr/hr-server/src/main/resources/db/migration",
+    "through_version": "7",
+    "migration_count": 7,
+    "source_sha256": "cb923a2a40354e2781beae96810625e124bbc7dbad5145da017153cc92214985",
+    "baseline": "services/rg-scdp-hr/hr-server/src/main/resources/db/bootstrap/B7__general_ci_bootstrap.sql",
+    "baseline_sha256": "16bea03094b49606df1046c30197e43f015e8d7ca24b421bade53dff376b8ab2"
+  },
+  {
+    "migration_directory": "services/rg-scdp-iam/iam-server/src/main/resources/db/migration",
+    "through_version": "118",
+    "migration_count": 122,
+    "source_sha256": "d2a9f387027e285ce71f30512777d3392a3c3072c36de7112a9eaa5fa86ed995",
+    "baseline": "services/rg-scdp-iam/iam-server/src/main/resources/db/bootstrap/B118__general_ci_bootstrap.sql",
+    "baseline_sha256": "d90349ec3d25739d3a8a3ed4a3a4b259f60edffeee0536719409885d6de9c29a",
+    "legacy_migrations": {
+      "V120__iam_complete_supply_permission_nodes.sql": "890b239a3a1cf3a8ff760424f09c837553ca8503120f9380da2f1e7ecb04db1b",
+      "V158__scm_action_catalog_and_retired_navigation.sql": "a6cc9568471cfe734cc222d1a67fb42c208f1715f52f3e2f7353d0774d71398d",
+      "V159__scm_navigation_labels_and_action_grants.sql": "6fff2fc2f03641dd9ae0db0742dffdfe6bca0f73ad2480d6809a3262e6a7c2f8",
+      "V160__retire_unused_order_actions_and_attach_attribution.sql": "818a5dbedeb4ac811993709856bb4a5aeafdabb72f71d1c59d752f7f19e14ff1",
+      "V161__scm_grouped_navigation.sql": "144b0990a767c3be4be5886dc7db1eb6a351355432689a8f1f252ced259addc5",
+      "V163__sales_own_followup_actions.sql": "5d8dfcf486b02c33f80098a8174fc76fe05f731f317df545fed33e88a9e44278"
+    }
+  },
+  {
+    "migration_directory": "services/rg-scdp-iam/iam-server/src/main/resources/db/migration",
+    "through_version": "120",
+    "migration_count": 124,
+    "source_sha256": "a5c303775fef69bc760489ad75e7325a49d6ff121e4077a647d417e000362c7c",
+    "baseline": "services/rg-scdp-iam/iam-server/src/main/resources/db/bootstrap/B120__general_ci_bootstrap.sql",
+    "baseline_sha256": "4e80f305ee1fa29ce7af6ae809a0a61425921d2950e1b781d2f02deda9f7104e",
+    "explicit_charset_collation": true,
+    "legacy_migrations": {
+      "V158__scm_action_catalog_and_retired_navigation.sql": "a6cc9568471cfe734cc222d1a67fb42c208f1715f52f3e2f7353d0774d71398d",
+      "V159__scm_navigation_labels_and_action_grants.sql": "6fff2fc2f03641dd9ae0db0742dffdfe6bca0f73ad2480d6809a3262e6a7c2f8",
+      "V160__retire_unused_order_actions_and_attach_attribution.sql": "818a5dbedeb4ac811993709856bb4a5aeafdabb72f71d1c59d752f7f19e14ff1",
+      "V161__scm_grouped_navigation.sql": "144b0990a767c3be4be5886dc7db1eb6a351355432689a8f1f252ced259addc5",
+      "V163__sales_own_followup_actions.sql": "5d8dfcf486b02c33f80098a8174fc76fe05f731f317df545fed33e88a9e44278"
+    }
+  },
+  {
+    "migration_directory": "services/rg-scdp-integration/integration-server/src/main/resources/db/migration",
+    "through_version": "24",
+    "migration_count": 24,
+    "source_sha256": "ae6d1bbe0c54a9b1e6c37a130e5912662a67a3f4676f038378dccfae49b6e0d6",
+    "baseline": "services/rg-scdp-integration/integration-server/src/main/resources/db/bootstrap/B24__general_ci_bootstrap.sql",
+    "baseline_sha256": "7d48c51aaa342bc7cad05e66894f2c5c882e29968ff119d7e545949078d7df76"
+  },
+  {
+    "migration_directory": "services/rg-scdp-order/order-server/src/main/resources/db/migration",
+    "through_version": "45",
+    "migration_count": 45,
+    "source_sha256": "6f9de0b709ca28184db2b153a9d12ee2d2775839c866041b1ab39665cfe7e439",
+    "baseline": "services/rg-scdp-order/order-server/src/main/resources/db/bootstrap/B45__general_ci_bootstrap.sql",
+    "baseline_sha256": "1e5bb8f16ec864b908aefd4e87b60b3bbaf8a27fb261c8e579a67889635b7940",
+    "legacy_migrations": {
+      "V48__history_order_reconciliation_audit.sql": "f7f1627c897e269a1f5845f512a151d49025a36b0dd55f3e6adbd8184c57b188"
+    }
+  },
+  {
+    "migration_directory": "services/rg-scdp-sales/sales-server/src/main/resources/db/migration",
+    "through_version": "27",
+    "migration_count": 27,
+    "source_sha256": "3cb3adf619a19e3a07079adc583e400525a2b05271ecb5f78a39c9bbb8179583",
+    "baseline": "services/rg-scdp-sales/sales-server/src/main/resources/db/bootstrap/B27__general_ci_bootstrap.sql",
+    "baseline_sha256": "920d35054e81ad663166a77f2895a1c72f1147c08d557bcf0b2efe5b9cdb9d83"
+  },
+  {
+    "migration_directory": "services/rg-scdp-erp/erp-server/src/main/resources/db/migration",
+    "through_version": "40",
+    "migration_count": 40,
+    "source_sha256": "e4961f6a7b37d1cd30603aa2f642abfabdd6ffd00d0bf577f5182dc945a5185c",
+    "baseline": "services/rg-scdp-erp/erp-server/src/main/resources/db/bootstrap/B40__general_ci_bootstrap.sql",
+    "baseline_sha256": "cc3a55495592db6112d5f26898394cb0f9725e88a7aa3550cf13b62a50e29aac",
+    "explicit_charset_collation": true
+  },
+  {
+    "migration_directory": "services/rg-scdp-foundation/foundation-server/src/main/resources/db/migration",
+    "through_version": "44",
+    "migration_count": 44,
+    "source_sha256": "7ac1f47e68d5cdd36d7809d0ea6f506720afd141f85755d1e4efa7f25c4508a7",
+    "baseline": "services/rg-scdp-foundation/foundation-server/src/main/resources/db/bootstrap/B44__general_ci_bootstrap.sql",
+    "baseline_sha256": "4fd23ab2e6dd97d1591ff8b6c0531be07f13c3b0601f57b5896656775cdf1065",
+    "explicit_charset_collation": true
+  },
+  {
+    "migration_directory": "services/rg-scdp-hr/hr-server/src/main/resources/db/migration",
+    "through_version": "25",
+    "migration_count": 25,
+    "source_sha256": "53db8c48bfb67af7e00cc64bc718a685bfe84d607c04d0a87e1ee7e81a26072d",
+    "baseline": "services/rg-scdp-hr/hr-server/src/main/resources/db/bootstrap/B25__general_ci_bootstrap.sql",
+    "baseline_sha256": "562cbacfee0ce024d181c6194791e21ec28d4f77697d1fbe68e3a2577d4c3056",
+    "explicit_charset_collation": true
+  },
+  {
+    "migration_directory": "services/rg-scdp-integration/integration-server/src/main/resources/db/migration",
+    "through_version": "27",
+    "migration_count": 27,
+    "source_sha256": "ea85e8e98bbbaf6e7c32d734959d8491dfd3d2855e58a806885dec48654330b2",
+    "baseline": "services/rg-scdp-integration/integration-server/src/main/resources/db/bootstrap/B27__general_ci_bootstrap.sql",
+    "baseline_sha256": "247df13b4a09d594f6070d3464f81e01d7c6d47d09dfbb8e37cdcf0d545b4d8c",
+    "explicit_charset_collation": true,
+    "normalize_ascii_character_columns": true
+  },
+  {
+    "migration_directory": "services/rg-scdp-order/order-server/src/main/resources/db/migration",
+    "through_version": "57",
+    "migration_count": 57,
+    "source_sha256": "e9194ec30b6b60d54b18a3fdad052d06cd34fad7738644f9fdbb14d5d31d6db9",
+    "baseline": "services/rg-scdp-order/order-server/src/main/resources/db/bootstrap/B57__general_ci_bootstrap.sql",
+    "baseline_sha256": "bfdd96d4576b06178874c16f0dc77897a000e8ab5f3e7eeb9aae57469e5c8550",
+    "explicit_charset_collation": true
+  },
+  {
+    "migration_directory": "services/rg-scdp-sales/sales-server/src/main/resources/db/migration",
+    "through_version": "27",
+    "migration_count": 27,
+    "source_sha256": "3cb3adf619a19e3a07079adc583e400525a2b05271ecb5f78a39c9bbb8179583",
+    "baseline": "services/rg-scdp-sales/sales-server/src/main/resources/db/bootstrap/B27.1__general_ci_bootstrap.sql",
+    "baseline_sha256": "381e837227219047461f1a7ac35c467ba999407f3a7d5e8a53392db73143e7d4",
+    "explicit_charset_collation": true
+  }
+]

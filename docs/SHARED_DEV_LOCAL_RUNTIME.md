@@ -1,157 +1,108 @@
-# 共享DEV配置与数据库、本机服务开发指南
+# 本地开发环境配置
 
-## 开发模式
+配置规则核对日期：2026-10-21。日常开发默认使用台式机 **192.168.12.7** 的基础设施，本机只启动需要调试的服务。实际连接目标以环境变量、Nacos 与 YAML 合并后的配置为准；下文历史运行记录不代表当前部署状态。
 
-当前统一采用以下模式：
+## 三种配置，直接选择
+
+每个启动模块的 `src/main/resources` 保留公共 `application.yml`，按用途选择一个环境：
+
+| Profile | 配置文件 | 用途 |
+|---|---|---|
+| `dev` | `application-dev.yml` | 日常开发；已填写台式机的数据库、Redis、Nacos等DEV连接信息 |
+| `local` | `application-local.yml` | 个人覆盖；自动读取同目录DEV配置，在 `---` 后覆盖自己的端口、数据库或服务地址 |
+| `prod` | `application-prod.yml` | 独立生产配置；生产地址、账号由部署环境提供，不回退到DEV |
+
+**不再需要同步脚本、外部properties文件，也不需要同时选择 `dev,local`。**
+公共 `application.yml` 不强制默认环境，避免自动化测试误连共享数据库。
+生产环境尚未提供实际参数；`prod` 是配置入口，不表示生产已部署。
+
+## IDEA怎么启动
+
+1. Reload Maven项目。
+2. 选择对应服务的运行配置，Active profiles填 `dev`；普通Application启动项使用参数 `--spring.profiles.active=dev`。
+3. 启动前核对运行参数、Nacos 命名空间、服务注册和数据库目标。当前工程为 11 个启动应用，IDEA 历史运行项数量不能用于判断现有服务数量。
+4. 个人要改地址或端口时，编辑该服务 `application-local.yml` 的第二段，并改选 `local`。不要把个人覆盖提交到团队分支。
+
+DEV数据库、Redis、Nacos的地址与开发账号直接在DEV YAML，不用每次填写。
+COS云密钥、IAM加密密钥和服务间签名密钥仍使用已有IDEA环境变量，已与台式机对齐，不另建配置文件。
+新同事只需由负责人一次性提供相应密钥：所有服务使用同一 `RIGOUR_CONTEXT_TRUST_KEY_V1`；IAM另需 `IAM_OIDC_AUTH_ATTRIBUTES_KEY_V1`；所有业务服务共用同一套COS凭据（`RIGOUR_COS_SECRET_ID/KEY`，见 `docs/COS_RECORDING_SETUP.md`）。
+IAM沿用既有 `~/.config/rigour/secrets/iam-dev-signing-v1.pem`（权限600）；它是签名私钥，不是新增环境配置，不要自行重新生成。
+原有飞书、订货宝的IDEA凭据仍保留。DEV的飞书登录开关与台式机一致默认关闭，需要调试时使用 `RIGOUR_FEISHU_ENABLED=true`。
+
+### 启动时执行数据库迁移
+
+按 2026-09-16 最新确认的简化方式，各服务 DEV 数据源统一使用台式机 MySQL `root`，真实 DEV 专用密码直接写在 `application-dev.yml`。Flyway 复用同一数据源，不需要单独迁移账号、密码环境变量或额外配置文件。
+
+当前源码有 Flyway 迁移的 9 个领域服务在 `dev` 启动时自动执行本服务尚未应用的 SQL，`local` 继承同一行为。Gateway 和 AI 当前无迁移目录；已退出构建的协同服务历史 SQL 不计入启动服务。
+
+迁移失败或历史校验失败时停止启动，不自动 repair。已执行 SQL 不改写；保留 `validate-on-migrate=true`、`baseline-on-migrate=false`、`clean-disabled=true` 和 `out-of-order=false`。
+
+个人 `local` 覆盖数据源时，迁移自动使用覆盖后的数据库。仅迁移到新版本不代表已初始化供应链租户或切换授权模式。修改配置后需要重新启动对应 IDEA 服务，已运行进程不会自动迁移。
+
+## DEV基础设施
+
+| 组件 | 地址 |
+|---|---|
+| MySQL | `192.168.12.7:13306`，各服务使用自己的 `rigour_*` 库，DEV 统一使用 `root` |
+| Redis | `192.168.12.7:16379` |
+| Nacos API | `192.168.12.7:18848`；gRPC端口 `19848` |
+| Nacos控制台 | [打开控制台](http://192.168.12.7:18080) |
+| RocketMQ NameServer | `192.168.12.7:19876` |
+| 已部署门户 | [打开DEV门户](http://192.168.12.7:5100) |
+
+默认 Nacos Namespace 名称是 `dev`，实际 ID 为 `3aa03547-8948-4254-bd94-47c630db128b`，可由 `NACOS_NAMESPACE` 覆盖。
+当前 DEV 配置开启 Nacos 配置读取和注册，导入 `optional:nacos:rigour-common.yml` 与 `optional:nacos:${spring.application.name}.yml`。本机 DEV/local 并不天然隔离于共享服务池；个人隔离使用独立命名空间，并确认相应服务可被解析。缺少可选 dataId 不阻断启动。
+团队动态参数放 Nacos，敏感凭据按现有环境变量规则管理；具体约定见 [AGENTS.md](../AGENTS.md)。本次仅核对源码和修正文档，没有重启或调整共享实例。
+
+## 本机网络变化后的联调检查
+
+电脑切换网络、重新连接 Wi-Fi 或 DHCP 地址变化后，已经启动的服务可能继续向 Nacos 登记启动时的 IP。进程仍在监听、localhost 健康为 UP，甚至注册实例标记 healthy，也不能证明该实例地址可被调用方访问。
+
+2026-11-16 实例：本机从 `192.168.9.100` 变为 `192.168.9.102`；已重启的 Sales / CRM 使用新地址，IAM 等 7 个旧进程仍被发现为旧地址。旧地址端口不可达，App 原生密码验证和令牌交换之后的 Gateway 公司身份校验失败。该 IP 仅是现场记录，不应硬编码为新的配置值。
+
+联调恢复依次核对：
+
+1. 手机开发入口：ADB reverse 中的 IAM / Gateway 端口正确，手机能够访问对应健康接口。
+2. 本机服务：对应进程、端口及健康状态正常。
+3. 服务发现：核对实际 namespace、服务实例 IP/端口和调用方可达性。客户端实例快照可辅助诊断；恢复后应确认发现结果已更新，不能只看进程存活。
+4. 真实链路：验证登录后受保护的 `/api/v1/me` 及目标业务接口；健康检查不是登录、授权或业务成功的证据。
+
+若确认运行中的本机实例登记旧地址，列出实际受影响的服务，由用户重启已有 IDEA 运行项，按 [AGENTS.md](../AGENTS.md) 执行。不要另起重复服务、手工伪造注册、把对端地址写死，或关闭身份验证。重启后继续检查消费者是否已收到新地址。
+
+稳定开发网络可通过运维配置固定租约减少本机地址变化；正式部署仍使用现有 HTTPS 入口和受管服务网络，App 不依赖 ADB，也不内置开发电脑 LAN IP。此说明没有修改网络或部署配置。
+
+## 门户和业务断点调试
+
+本机门户仍访问本机Gateway和IAM，这与“使用DEV数据库”不冲突：
+
+1. 启动IAM（26881）、Gateway（26880）和Order（26885），都选择 `dev`。
+2. 门户项目运行 `pnpm dev`，浏览器访问 [本机门户](http://localhost:5100)。
+3. Gateway 默认使用 `lb://<服务名>` 路由，领域服务通过注入的 `RestClient.Builder` 按注册服务名调用。实际请求可能到达同命名空间的其他实例，不能把“页面在本机”当作“全部请求都在本机”。需要断点直连时使用相应环境变量临时覆盖，并核对生效配置。
+
+例如要调试ERP，在IDEA启动本机ERP，再在Gateway运行项设置：
 
 ```text
-开发者A电脑                         开发者B电脑
-Portal :5100                       Portal :5100
-Gateway:26880                      Gateway:26880
-IAM    :26881                      IAM    :26881
-按需业务服务:26882-26891             按需业务服务:26882-26891
-       \                              /
-        +---- 共享DEV Nacos配置中心 ----+
-        +---- 共享DEV业务数据库 --------+
+ERP_SERVICE_URL=http://localhost:26884
 ```
 
-`Portal`指`rigour-supply-chain-portal` Vue前端项目，不是Spring微服务。它由`pnpm dev`在每位开发者电脑的5100端口启动。
-
-## Profile规则
-
-所有本机Spring服务使用：
-
-```text
-dev,local
-```
-
-- `dev`加载远端DEV Nacos Namespace和其中的数据源配置。
-- `local`覆盖IAM、Gateway、Portal回调为本机localhost，并默认禁止把开发者电脑注册到共享Nacos服务发现。
-- 两者同时生效，不是二选一；`local`在这里是“本机运行覆盖层”，不是本地数据库环境。
-- 只使用`dev`会读取Nacos，但不会启用本机loopback HTTP边界；只使用`local`则没有DEV Nacos数据源。
-
-不要在提交到Git的基础`application.yml`中固定`spring.profiles.active=dev,local`。基础配置同时用于单元测试、CI、迁移检查和未来部署；固定后这些场景会意外连接共享DEV。每位开发者在IDEA Spring Boot Run Configuration的`Active profiles`字段保存一次`dev,local`即可，不需要每次输入Program arguments。
-
-`application-local.yml`默认配置：
+或者把该项写在Gateway的 `application-local.yml` 第二段，Gateway选择 `local`。
+ERP需要调用本机Integration时，ERP的 `local` 第二段添加：
 
 ```yaml
-spring:
-  cloud:
-    nacos:
-      discovery:
-        register-enabled: false
+rigour:
+  integration:
+    base-url: http://localhost:26882
 ```
 
-因此本机服务读取共享Nacos配置，但不会把开发者A/B的局域网地址混入共享注册中心。当前Gateway使用固定localhost端口路由本机服务。如果以后确实需要本地实例参加服务发现，必须先设计按开发者隔离的group/cluster，再显式设置`NACOS_DISCOVERY_REGISTER_ENABLED=true`。
+其余未覆盖的服务继续按所在 Nacos 命名空间发现。门户/工作台按各自 Vite 配置访问代理；本机 5200 的工作台按需启动。
 
-## 所有人一致的本机地址
+## 仅保留必要的共享环境边界
 
-```text
-Portal:  http://localhost:5100
-Gateway: http://localhost:26880
-IAM:     http://localhost:26881
-```
+- 本机 DEV/local 启动会使用 root 数据源更新所属共享数据库。启动前检查新增 SQL 与目标数据库。多人共用库时，不能通过修改已执行 SQL 或跳过校验消除版本冲突。
+- Integration图片后台任务、订货宝定时同步和BI定时刷新默认关闭，避免个人启动后重复处理共享数据；手动业务调试仍会真实写入DEV数据库/COS。
+- 自动化测试继续用测试夹具/Testcontainers，不使用共享DEV数据。
+- DEV YAML中的开发账号不得转用生产；COS、签名私钥和生产凭据不提交Git。
 
-`localhost`由每位开发者自己的浏览器解析，所以数据库中的Portal回调地址可以统一登记为：
+## 本次验证范围
 
-```text
-http://localhost:5100/oidc/callback
-http://localhost:5100/
-```
-
-开发者A登录时访问A电脑的localhost，开发者B登录时访问B电脑的localhost，二者不会互相跳转。
-
-## 共享Secret
-
-所有连接同一DEV IAM数据库的本机IAM必须使用相同Secret；普通DEV开关、地址和超时已统一放在Nacos YAML：
-
-| 环境变量 | 用途 | 要求 |
-|---|---|---|
-| `IAM_OIDC_AUTH_ATTRIBUTES_KEY_V1` | AES-256-GCM加密OAuth授权上下文 | 32随机字节的Base64，所有IAM相同且重启不变 |
-| `~/.config/rigour/secrets/iam-dev-signing-v1.pem` | RS256签发Access/ID Token | PKCS#8 RSA-3072 PEM，权限600；所有开发者保存同一私钥 |
-| `RIGOUR_CONTEXT_TRUST_KEY_V1` | Gateway到IAM/领域服务的HMAC上下文签名 | 至少32随机字节的Base64，Gateway和所有下游服务相同 |
-
-这些值只通过各开发者IDEA Secret、受限本地Secret文件或公司Secret工具分发；Nacos只保存非敏感配置，禁止保存这些密钥明文。AES密钥可由负责人在安全终端生成一次：
-
-```bash
-openssl rand -base64 32
-```
-
-不得为每位开发者分别生成AES/RSA/HMAC密钥，否则同一共享数据库中的授权密文、JWT和下游上下文无法互认。
-
-## IDEA运行配置
-
-先Reload All Maven Projects。下面是共享DEV一次性初始化全部完成后的最终配置；模板中的普通开关已统一写入Nacos。新环境在密钥、V7-V11、签名公钥和Portal客户端尚未准备好时，三个OIDC开关必须保持`false`。
-
-IDEA Community以普通`Application`配置启动时，Spring Boot可能把输出控制台判定为非终端而不输出ANSI级别颜色。这不是业务日志配置缺失。可仅在IDEA运行配置的VM options加入`-Dspring.output.ansi.enabled=ALWAYS`；不要把该选项写进项目YAML，以免生产日志采集收到ANSI转义码。
-
-为IAM设置：
-
-```text
-Active profiles:
-dev,local
-
-Secret values only:
-IAM_OIDC_AUTH_ATTRIBUTES_KEY_V1=<负责人分发的共享AES密钥>
-RIGOUR_CONTEXT_TRUST_KEY_V1=<负责人分发的共享HMAC密钥>
-```
-
-Gateway使用相同Profile，并至少配置：
-
-```text
-Active profiles:
-dev,local
-
-Secret values only:
-RIGOUR_CONTEXT_TRUST_KEY_V1=<同一共享HMAC密钥>
-```
-
-Portal使用仓库已有`.env.development`：
-
-```text
-VITE_API_TARGET=http://localhost:26880
-VITE_OIDC_ISSUER=http://localhost:26881
-VITE_OIDC_CLIENT_ID=rigour-portal-browser
-VITE_OIDC_REDIRECT_URI=http://localhost:5100/oidc/callback
-VITE_OIDC_POST_LOGOUT_REDIRECT_URI=http://localhost:5100/
-```
-
-## 共享DEV一次性初始化
-
-以下操作只由负责人执行一次，不由每位开发者重复执行：
-
-1. 备份`rigour_iam`并确认Flyway历史正常。
-2. 应用V7-V11。
-3. 在`iam_signing_key`登记唯一有效RSA-3072公钥，`private_key_ref`统一使用`home-file:.config/rigour/secrets/iam-dev-signing-v1.pem`。代码会在每位开发者自己的`user.home`下解析，并拒绝越界路径、符号链接和组/其他用户可读文件。
-4. 临时把Nacos或本机local YAML的`rigour.iam.bootstrap.portal-client.enabled`设为`true`，启动一次IAM，创建`rigour-portal-browser`。
-5. 成功后立即把该开关恢复为`false`。
-6. 初始化平台管理员、租户、套餐订阅和租户管理员；租户管理员密码只通过前台终端输入。
-
-`rigour.iam.bootstrap.local-signing-key.enabled`不能用于此模式。它把某位开发者本机绝对文件路径写入共享数据库，其他开发者无法读取。
-
-## 启动顺序与验收
-
-1. 启动本机IAM。
-2. 确认`http://localhost:26881/.well-known/openid-configuration`和`/oauth2/jwks`返回200。
-3. 启动本机Gateway。
-4. 启动Portal：`pnpm dev`。
-5. 访问`http://localhost:5100`完成登录。
-6. 按需启动本机业务服务。
-
-每位开发者都使用相同端口，不会冲突，因为端口只在各自电脑上占用。共享的是配置和数据，不是本机进程。
-
-## 登录跳转与下游故障排查
-
-代码已在关键边界输出中文诊断日志，并遵守“不记录密码、Bearer Token、Cookie、请求体和密钥”的约束：
-
-- Gateway：`HTTP请求完成`记录请求 ID、路径、HTTP状态和耗时；`IAM拒绝当前会话`表示明确的401/403；`IAM会话校验服务不可用`表示Gateway无法访问IAM；`下游服务暂不可用`表示业务服务连接失败。
-- IAM：`IAM密码登录成功/失败`记录登录范围、租户编码、用户名和失败原因，不记录密码。
-- Portal（仅Vite开发模式）：浏览器Console按`[门户]`前缀记录OIDC回调、请求ID、应用卡片、菜单加载和路由守卫决策，不记录Token。
-
-排查时把同一个`requestId`从Portal Console对应到Gateway/IAM日志。只有明确的401才应该清理会话并回到登录页；500、超时或连接拒绝应显示服务不可用，不应伪装成重新登录。若要临时查看Gateway成功的在线会话校验，可在本机运行配置追加日志级别`com.rigour.gateway.security=DEBUG`，复现后恢复为`INFO`。
-
-订货宝商城卡片现在是外部直达入口，指向`https://pc.dhb168.com`；浏览器会离开Portal进入第三方管理端，当前仍可能需要在第三方登录。真正免密必须由订货宝提供OIDC/SAML/一次性登录票据等协议，不能把第三方账号密码放进Portal。
-
-订货宝数据同步页面依赖本机`26882`的Integration服务；该服务未启动时，`/api/v1/integration/**`连接拒绝只影响同步数据，不应影响系统管理和供应链的门户授权链路。Integration使用服务账号/API密钥同步数据，不能复用员工浏览器登录密码。
-
-Integration 的共享DEV数据库、`rigour_integration_app`运行时账号、`rigour_integration_migrator`迁移账号、Flyway V1/V2和启动验收步骤见 [`docs/INTEGRATION_DATABASE_RUNTIME.md`](./INTEGRATION_DATABASE_RUNTIME.md)。数据库密码只通过本机Secret/IDEA环境变量注入，不能写入Nacos或提交到Git。
+2026-09-15：14个服务的dev/local/prod配置加载与个人覆盖测试通过；`./mvnw verify`构建成功（1220项测试中195项跳过，本机Docker不可用，数据库容器测试未完整执行）。本机IAM、Gateway、ERP、Integration以dev启动，健康检查均返回UP；IAM Discovery/JWKS返回200。验证进程随后关闭，端口留给IDEA。未执行共享数据库迁移、未部署台式机、未做完整浏览器业务验收。

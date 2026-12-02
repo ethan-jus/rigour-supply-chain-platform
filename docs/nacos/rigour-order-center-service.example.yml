@@ -1,0 +1,66 @@
+# Nacos Data ID: rigour-order-center-service.yaml
+# Namespace: dev / 3aa03547-8948-4254-bd94-47c630db128b
+# 本文件只保存共享DEV的非敏感参数，手工发布到上述Data ID。
+# 数据库密码只从本机Secret、IDEA环境变量或部署平台注入，不要替换为明文。
+# RIGOUR_CONTEXT_TRUST_KEY_V1的映射保留在服务application.yml，本Nacos Data ID不得再定义rigour.context.trust。
+spring:
+  datasource:
+    # 应用运行数据源：只使用rigour_order_app的业务读写权限，不得使用root或迁移账号。
+    url: jdbc:mysql://82.157.4.176:13306/rigour_order?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=PREFERRED&allowPublicKeyRetrieval=true
+    username: rigour_order_app
+    # Nacos保留变量引用；Spring应用启动时从进程环境解析真实密码。
+    password: ${ORDER_DB_APP_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # 共享DEV使用保守连接池，避免多名开发者同时启动耗尽数据库连接。
+      minimum-idle: 2
+      maximum-pool-size: 10
+      connection-timeout: 30000
+      validation-timeout: 5000
+  flyway:
+    # Order已包含V1～V4迁移；共享DEV启动时必须校验并执行后续新迁移。
+    enabled: true
+    # 迁移使用独立rigour_order_migrator账号，与应用运行账号分离。
+    url: jdbc:mysql://82.157.4.176:13306/rigour_order?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=PREFERRED&allowPublicKeyRetrieval=true
+    user: rigour_order_migrator
+    password: ${ORDER_DB_MIGRATOR_PASSWORD}
+    # 共享DEV禁止baseline和clean；历史迁移不得重写，只能新增更高版本。
+    baseline-on-migrate: false
+    validate-on-migrate: true
+    clean-disabled: true
+    locations: classpath:db/migration,classpath:db/bootstrap
+
+rigour:
+  business-settings:
+    base-url: http://rigour-business-settings-service:26892
+  erp:
+    base-url: http://rigour-erp-core-service:26884
+  hr:
+    base-url: http://rigour-hr-payroll-service:26889
+  integration:
+    base-url: http://rigour-integration-migration-service:26882
+  order:
+    fund-attachment:
+      url-ttl: 10m
+      additional-object-prefixes:
+        - ${RIGOUR_ORDER_FEISHU_ATTACHMENT_COS_OBJECT_PREFIX:feishu-attachments}
+      cos:
+        enabled: true
+        object-prefix: fund-attachments
+        region: ap-beijing
+        bucket: rigour-sales-recordings-1361731487
+        # 全供应链共用一套 COS 凭据（RIGOUR_COS_*）；服务专用旧变量名兼容回退。
+        secret-id: ${RIGOUR_COS_SECRET_ID:${RIGOUR_ORDER_FUND_ATTACHMENT_COS_SECRET_ID:}}
+        secret-key: ${RIGOUR_COS_SECRET_KEY:${RIGOUR_ORDER_FUND_ATTACHMENT_COS_SECRET_KEY:}}
+#        session-token: ${RIGOUR_COS_SESSION_TOKEN:${RIGOUR_ORDER_FUND_ATTACHMENT_COS_SESSION_TOKEN:}}
+        connection-timeout-ms: 5000
+        socket-timeout-ms: 30000
+    dhb:
+      http:
+        connect-timeout: 5s
+        read-timeout: 60s
+        # 同页最多100个详情请求，包含Integration限流/Raw Landing的总等待上限。
+        detail-batch-timeout: 180s
+      sync:
+        overlap-minutes: 5
+        full-reconcile-hours: 24

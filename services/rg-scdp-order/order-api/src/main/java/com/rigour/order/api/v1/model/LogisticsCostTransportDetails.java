@@ -1,0 +1,146 @@
+package com.rigour.order.api.v1.model;
+
+import java.util.List;
+
+public record LogisticsCostTransportDetails(
+        String legCode,
+        List<Long> sourceIds,
+        List<Long> voucherIds,
+        String carrierName,
+        String trackingNo,
+        String transportMethodCode,
+        String payerCode,
+        String entryMode,
+        String senderName,
+        String receiverName,
+        String originAddress,
+        String destinationAddress,
+        Long sourceWarehouseId,
+        Long targetWarehouseId,
+        String externalDocumentNo,
+        List<LogisticsCostExternalDocument> externalDocuments,
+        Long supplierId,
+        Long customerId,
+        String noSourceReason,
+        String manualPartyReason,
+        java.util.List<LogisticsCostDeliveryStop> deliveryStops) {
+    public LogisticsCostTransportDetails(
+            String legCode,
+            List<Long> sourceIds,
+            List<Long> voucherIds,
+            String carrierName,
+            String trackingNo,
+            String transportMethodCode,
+            String payerCode,
+            String entryMode,
+            String senderName,
+            String receiverName,
+            String originAddress,
+            String destinationAddress,
+            Long sourceWarehouseId,
+            Long targetWarehouseId,
+            String externalDocumentNo,
+            List<LogisticsCostExternalDocument> externalDocuments,
+            Long supplierId,
+            Long customerId,
+            String noSourceReason,
+            String manualPartyReason) {
+        this(
+                legCode,
+                sourceIds,
+                voucherIds,
+                carrierName,
+                trackingNo,
+                transportMethodCode,
+                payerCode,
+                entryMode,
+                senderName,
+                receiverName,
+                originAddress,
+                destinationAddress,
+                sourceWarehouseId,
+                targetWarehouseId,
+                externalDocumentNo,
+                externalDocuments,
+                supplierId,
+                customerId,
+                noSourceReason,
+                manualPartyReason,
+                null);
+    }
+
+    public LogisticsCostTransportDetails(
+            String legCode,
+            List<Long> sourceIds,
+            List<Long> voucherIds,
+            String carrierName,
+            String trackingNo,
+            String transportMethodCode,
+            String payerCode,
+            String entryMode,
+            String senderName,
+            String receiverName,
+            String originAddress,
+            String destinationAddress,
+            Long sourceWarehouseId,
+            Long targetWarehouseId,
+            String externalDocumentNo,
+            List<LogisticsCostExternalDocument> externalDocuments,
+            Long supplierId,
+            Long customerId) {
+        this(
+                legCode,
+                sourceIds,
+                voucherIds,
+                carrierName,
+                trackingNo,
+                transportMethodCode,
+                payerCode,
+                entryMode,
+                senderName,
+                receiverName,
+                originAddress,
+                destinationAddress,
+                sourceWarehouseId,
+                targetWarehouseId,
+                externalDocumentNo,
+                externalDocuments,
+                supplierId,
+                customerId,
+                null,
+                null);
+    }
+
+    public LogisticsCostTransportDetails(
+            String legCode,
+            List<Long> sourceIds,
+            List<Long> voucherIds,
+            String carrierName,
+            String trackingNo,
+            String transportMethodCode,
+            String payerCode) {
+        this(
+                legCode,
+                sourceIds,
+                voucherIds,
+                carrierName,
+                trackingNo,
+                transportMethodCode,
+                payerCode,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null);
+    }
+
+    public boolean manual() {
+        return "MANUAL".equals(entryMode);
+    }
+}

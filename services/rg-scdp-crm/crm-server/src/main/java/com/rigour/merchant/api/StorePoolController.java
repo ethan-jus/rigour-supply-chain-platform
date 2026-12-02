@@ -1,0 +1,92 @@
+package com.rigour.merchant.api;
+
+import com.rigour.merchant.api.v1.model.NearbyModels;
+
+import com.rigour.merchant.api.v1.model.StoreModels.*;
+import com.rigour.merchant.application.service.StorePoolService;
+import com.rigour.shared.core.api.ApiResponse;
+import java.util.List;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/crm/stores")
+public class StorePoolController {
+    private final StorePoolService service;
+    public StorePoolController(StorePoolService service){this.service=service;}
+    @GetMapping("/intake/context")
+    public ApiResponse<Context> intakeContext(){return ApiResponse.success(service.intakeContext());}
+    @GetMapping("/intake/lookup")
+    public ApiResponse<List<StoreMatch>> lookup(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.lookup(keyword,areaCode));}
+    @GetMapping("/leads/lookup")
+    public ApiResponse<List<StoreMatch>> reviewLookup(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.reviewLookup(keyword,areaCode));}
+    @GetMapping("/intake/poi-candidates")
+    public ApiResponse<List<Poi>> intakeCandidates(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.intakeCandidates(keyword,areaCode));}
+    @GetMapping("/intake/location")
+    public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem));}
+    @GetMapping("/intake/discover")
+    public ApiResponse<IntakeResult> discover(@ModelAttribute IntakeQuery query){return ApiResponse.success(service.discover(query));}
+    @GetMapping("/intake/types")
+    public ApiResponse<List<com.rigour.settings.api.v1.model.DictItemView>> intakeTypes(){return ApiResponse.success(service.intakeTypes());}
+    @GetMapping("/leads/{id}")
+    public ApiResponse<Lead> lead(@PathVariable String id){return ApiResponse.success(service.lead(id));}
+    @PostMapping("/intake/amap")
+    public ApiResponse<Admission> admit(@RequestBody AmapAdmission command){return ApiResponse.success(service.admit(command));}
+    @PutMapping("/leads/{id}")
+    public ApiResponse<Lead> resubmit(@PathVariable String id,@RequestBody Resubmit command){return ApiResponse.success(service.resubmit(id,command));}
+    @PutMapping("/{id}/business-status")
+    public ApiResponse<Void> businessStatus(@PathVariable String id,@RequestBody BusinessStatusChange command){service.businessStatus(id,command);return ApiResponse.success(null);}
+    @GetMapping("/context")
+    public ApiResponse<Context> context(@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.context(view));}
+    @GetMapping
+    public ApiResponse<Page> list(@ModelAttribute Query query){return ApiResponse.success(service.list(query));}
+    @GetMapping("/followup-evidence")
+    public ApiResponse<FollowupEvidencePage> followupEvidence(
+            @RequestParam String view, @RequestParam java.time.LocalDate from,
+            @RequestParam java.time.LocalDate through,
+            @RequestParam(required=false) String ownerCode, @RequestParam(required=false) String cursor,
+            @RequestParam(defaultValue="100") int size) {
+        return ApiResponse.success(service.followupEvidence(view, from, through, ownerCode, cursor, size));
+    }
+    @GetMapping("/nearby/origin")
+    public ApiResponse<NearbyModels.Origin> nearbyOrigin(@RequestParam String view,@ModelAttribute("near") NearbyModels.Query near){return ApiResponse.success(service.nearbyOrigin(view,near));}
+    @GetMapping("/nearby")
+    public ApiResponse<NearbyModels.Page<Row>> nearby(@ModelAttribute Query query,@ModelAttribute("near") NearbyModels.Query near){return ApiResponse.success(service.nearby(query,near));}
+    @GetMapping("/map")
+    public ApiResponse<MapResult> map(@ModelAttribute Query query,@ModelAttribute MapWindow window){return ApiResponse.success(service.map(query,window));}
+    @GetMapping("/map/stores")
+    public ApiResponse<Page> mapStores(@ModelAttribute Query query,@ModelAttribute MapWindow window,@RequestParam String coordinateSystem){return ApiResponse.success(service.mapStores(query,window,coordinateSystem));}
+    @GetMapping("/{id}")
+    public ApiResponse<Row> detail(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.detail(id,view));}
+    @GetMapping("/{id}/ownerships")
+    public ApiResponse<List<Ownership>> ownerships(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.ownerships(id,view));}
+    @PostMapping("/{id}/claim")
+    public ApiResponse<Void> claim(@PathVariable String id,@RequestBody Claim command){service.claim(id,command);return ApiResponse.success(null);}
+    @PostMapping("/{id}/release")
+    public ApiResponse<Void> release(@PathVariable String id,@RequestBody Release command){service.release(id,command);return ApiResponse.success(null);}
+    @GetMapping("/leads")
+    public ApiResponse<LeadPage> leads(@RequestParam(defaultValue="false")boolean review,
+            @RequestParam(defaultValue="1")int page,@RequestParam(defaultValue="20")int size,
+            @RequestParam(required=false)String keyword,@RequestParam(required=false)String status){
+        return ApiResponse.success(service.leads(review,page,size,keyword,status));
+    }
+    @PostMapping("/leads")
+    public ApiResponse<Lead> submit(@RequestBody LeadCommand command){return ApiResponse.success(service.submit(command));}
+    @PostMapping("/leads/{id}/review")
+    public ApiResponse<Lead> review(@PathVariable String id,@RequestBody Review command){return ApiResponse.success(service.review(id,command));}
+    @GetMapping("/coverage")
+    public ApiResponse<Coverage> coverage(@ModelAttribute Query query){return ApiResponse.success(service.coverage(query));}
+    @GetMapping("/{id}/events")
+    public ApiResponse<List<Event>> events(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.events(id,view));}
+    @PutMapping("/{id}")
+    public ApiResponse<Void> update(@PathVariable String id,@RequestBody Update command){service.update(id,command);return ApiResponse.success(null);}
+    @GetMapping("/{id}/poi-candidates")
+    public ApiResponse<List<Poi>> poiCandidates(@PathVariable String id,@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.poiCandidates(id,keyword,areaCode));}
+    @GetMapping("/{id}/maintenance-context")
+    public ApiResponse<Context> maintenanceContext(@PathVariable String id){return ApiResponse.success(service.maintenanceContext(id));}
+    @GetMapping("/policy")
+    public ApiResponse<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> policy(){return ApiResponse.success(service.poolPolicy());}
+    @GetMapping("/policy/history")
+    public ApiResponse<List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy>> policyHistory(){return ApiResponse.success(service.poolPolicyHistory());}
+    @PutMapping("/policy")
+    public ApiResponse<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> publishPolicy(@RequestBody com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command){return ApiResponse.success(service.publishPoolPolicy(command));}
+}

@@ -1,0 +1,788 @@
+package com.rigour.merchant.infrastructure.persistence.repository;
+
+import com.rigour.merchant.api.v1.model.NearbyModels;
+
+import com.baomidou.mybatisplus.core.toolkit.IdWorker;
+import com.rigour.merchant.api.v1.model.StoreModels.*;
+import com.rigour.merchant.api.v1.model.StorePoolPolicyModels;
+import com.rigour.merchant.application.port.out.StorePoolStore;
+import com.rigour.merchant.application.service.StoreScope;
+import com.rigour.shared.context.AuthorizationDeniedException;
+import com.rigour.shared.core.exception.StateConflictException;
+import java.sql.*;
+import java.time.Instant;
+import java.util.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+@Repository
+public class JdbcStorePoolStore implements StorePoolStore {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.rigour.shared.cache.QueryCache queryCache = com.rigour.shared.cache.QueryCache.disabled();
+
+    private static final String FROM=" FROM crm_store_summary q JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id LEFT JOIN crm_store_ownership current_o ON current_o.tenant_id=q.tenant_id AND current_o.id=q.current_ownership_id ";
+    private String activity(StoreScope scope) {
+        var policy=currentPolicy(scope.access().tenantId());
+        if(policy==null)return "'UNKNOWN'";
+        int days=policy.activityDays();
+        return "CASE WHEN q.last_order_at IS NOT NULL AND DATE_ADD(q.last_order_at,INTERVAL "+days+" DAY)>UTC_TIMESTAMP(6) THEN 'ACTIVE' WHEN q.last_order_at IS NOT NULL AND q.cooperation_status='COOPERATED' AND q.order_history_complete_to>=UTC_TIMESTAMP(6) THEN 'DORMANT' ELSE 'UNKNOWN' END";
+    }
+    private final JdbcTemplate jdbc;
+    public JdbcStorePoolStore(JdbcTemplate jdbc) {this.jdbc=jdbc;}
+    private record Filter(String sql,List<Object> args) {}
+
+    private Filter filter(StoreScope scope,Query query,boolean cursor) {
+        return filter(scope,query,cursor,Set.of());
+    }
+    private Filter filter(StoreScope scope,Query query,boolean cursor,Set<String> typeCodes) {
+        var p=StoreScopeSql.compile(scope); var args=new ArrayList<Object>();
+        args.add(scope.access().tenantId());args.add(scope.catalog().version());args.addAll(p.args());
+        StringBuilder sql=new StringBuilder("q.tenant_id=? AND q.admin_area_version=? AND (").append(p.sql()).append(')');
+        // Only the management view includes inactive archives; customer operations remain active-only.
+        if("ALL".equals(query.view())&&Set.of("crm:store:library-read","crm:store:manage","crm:lead:create","crm:lead:review").contains(scope.access().action()))
+            condition(sql,args,"q.record_status",query.recordStatus());
+        else sql.append(" AND q.record_status='ACTIVE'");
+        switch(query.view()) {
+            case "PUBLIC" -> sql.append(" AND q.pool_type='PUBLIC' AND q.business_status IN ('UNKNOWN','OPEN')");
+            case "MINE" -> {sql.append(" AND q.pool_type='PRIVATE' AND q.owner_employee_id=?");args.add(scope.access().employeeId());}
+            case "TEAM" -> sql.append(" AND q.pool_type='PRIVATE'");
+            case "COOPERATED" -> sql.append(" AND q.cooperation_status='COOPERATED'");
+            default -> {}
+        }
+        condition(sql,args,"q.geo_region_code",query.region());condition(sql,args,"q.province_code",query.province());
+        condition(sql,args,"q.city_code",query.city());condition(sql,args,"q.county_code",query.county());
+        condition(sql,args,"q.cooperation_status",query.cooperation());condition(sql,args,"q.customer_tier",query.tier());
+        if(query.activity()!=null&&!query.activity().isBlank())condition(sql,args,activity(scope),query.activity());condition(sql,args,"q.potential_level",query.potential());
+        condition(sql,args,"q.business_status",query.businessStatus());
+        if("COVERAGE".equals(query.view()))sql.append(" AND q.business_status<>'CLOSED'");
+        condition(sql,args,"q.pool_type",query.pool());condition(sql,args,"q.phase",query.phase());
+        if("VISITED_NO_ORDER".equals(query.followup())) {
+            sql.append(" AND q.pool_type='PRIVATE' AND q.last_visit_at IS NOT NULL AND q.cooperation_status='NEVER' AND q.first_cooperated_at IS NULL AND q.last_order_at IS NULL AND q.order_history_complete_to>=q.last_visit_at AND q.order_synced_at IS NOT NULL");
+        }
+        if(query.protection()!=null&&!query.protection().isBlank()) {
+            sql.append(" AND q.pool_type='PRIVATE'");
+            switch(query.protection()) {
+                case "DUE_SOON" -> {sql.append(" AND current_o.hold_reason IS NULL AND q.deadline_at>UTC_TIMESTAMP(6) AND q.deadline_at<=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? HOUR)");args.add(requiredPolicy(scope.access().tenantId()).dueSoonHours());}
+                case "OVERDUE" -> sql.append(" AND current_o.hold_reason IS NULL AND q.deadline_at<=UTC_TIMESTAMP(6)");
+                case "HELD" -> sql.append(" AND current_o.hold_reason IS NOT NULL");
+                default -> throw new IllegalArgumentException("Unknown protection filter");
+            }
+        }
+        if("__UNCLASSIFIED__".equals(query.storeType()))sql.append(" AND (s.store_type_code IS NULL OR s.store_type_code='')");
+        else if(!typeCodes.isEmpty()) {
+            sql.append(" AND s.store_type_code IN (").append(String.join(",",Collections.nCopies(typeCodes.size(),"?"))).append(')');
+            args.addAll(typeCodes);
+        }
+        if(query.keyword()!=null&&!query.keyword().isBlank()) {
+            sql.append(" AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)");args.add(query.keyword().strip());args.add(query.keyword().strip());
+        }
+        if(cursor&&query.cursor()!=null&&!query.cursor().isBlank()){sql.append(" AND q.store_id<?");args.add(query.cursor());}
+        return new Filter(sql.toString(),args);
+    }
+    private static void condition(StringBuilder sql,List<Object> args,String field,String value) {
+        if(value!=null&&!value.isBlank()){sql.append(" AND ").append(field).append("=?");args.add(value);}
+    }
+    private static Query all() {return new Query("ALL",null,null,null,null,null,null,null,null,null,null,20);}
+    private String select(StoreScope scope) {
+        // Employee IDs originate exclusively in IAM, but remain bound in queries below.
+        return "SELECT s.*,q.current_ownership_id,current_o.hold_reason,current_o.hold_until,q.valid_visit_count,q.pool_type,q.owner_employee_id,q.owner_employee_code,q.cooperation_status,q.customer_tier,q.tier_unrated_reason,"
+                + activity(scope)+" AS effective_activity,q.phase,q.deadline_at,q.last_visit_at,q.last_order_at,q.first_cooperated_at,q.geo_region_code,q.province_code,q.city_code,q.county_code,q.revision AS summary_revision,"
+                // Only the current ownership's submitted visits affect the sales-facing receipt.
+                + "(SELECT v.visited_at FROM crm_visit v WHERE v.tenant_id=q.tenant_id AND v.ownership_id=q.current_ownership_id AND v.submitted_at IS NOT NULL ORDER BY v.visited_at DESC,v.id DESC LIMIT 1) AS last_submitted_visit_at,"
+                + "(SELECT "+StoreVisitDisplaySql.STATE+" FROM crm_visit v WHERE v.tenant_id=q.tenant_id AND v.ownership_id=q.current_ownership_id AND v.submitted_at IS NOT NULL ORDER BY v.visited_at DESC,v.id DESC LIMIT 1) AS last_submitted_visit_status,"
+                + "(SELECT MAX(o.cooldown_until) FROM crm_store_ownership o WHERE o.tenant_id=q.tenant_id AND o.store_id=q.store_id AND o.owner_employee_id=?) AS cooldown_until,"
+                + "(SELECT CONVERT(i.external_id USING utf8mb4) FROM crm_store_identity i WHERE i.tenant_id=q.tenant_id AND i.store_id=q.store_id AND i.provider_code='AMAP' AND i.status_code='ACTIVE' ORDER BY i.verified_at DESC,i.id DESC LIMIT 1) AS primary_poi"+FROM;
+    }
+    @Override
+    @Transactional(readOnly=true)
+    public Page list(StoreScope scope,Query query,Set<String> typeCodes) {
+        return queryCache.read(scope.access().tenantId(), "list", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 10,
+                new tools.jackson.core.type.TypeReference<>() {}, () -> loadList(scope, query, typeCodes));
+    }
+
+    @Override
+    public long count(StoreScope scope,Query query,Set<String> typeCodes) {
+        var totalFilter=filter(scope,query,false,typeCodes);
+        return queryCache.read(scope.access().tenantId(), "store-count", mapKey(scope,totalFilter,"count"), 10,
+                new tools.jackson.core.type.TypeReference<Long>() {}, () -> Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+totalFilter.sql(),Long.class,totalFilter.args().toArray())));
+    }
+
+    private Page loadList(StoreScope scope,Query query,Set<String> typeCodes) {
+        long total=count(scope,query,typeCodes);
+        var f=filter(scope,query,true,typeCodes);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(query.size()+1);
+        var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" ORDER BY q.store_id DESC LIMIT ?",(rs,n)->row(scope,rs),args.toArray());
+        boolean more=rows.size()>query.size();var items=more?rows.subList(0,query.size()):rows;
+        return new Page(total,List.copyOf(items),more?items.getLast().id():null);
+    }
+    @Override
+    @Transactional(readOnly = true)
+    public FollowupEvidencePage followupEvidence(StoreScope scope, Query query, String ownerCode,
+            java.time.LocalDate from, java.time.LocalDate through) {
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        var bounds = new ArrayList<Object>();
+        bounds.add(Timestamp.from(from.atStartOfDay(zone).toInstant()));
+        bounds.add(Timestamp.from(through.plusDays(1).atStartOfDay(zone).toInstant()));
+        var visible = filter(scope, query, true);
+        bounds.addAll(visible.args());
+        String ownerFilter = "";
+        if (ownerCode != null) {
+            ownerFilter = " AND q.owner_employee_code=?";
+            bounds.add(ownerCode);
+        }
+        bounds.add(query.size() + 1);
+        var rows = jdbc.query("""
+                WITH period AS (
+                    SELECT CAST(? AS DATETIME(6)) start_at, CAST(? AS DATETIME(6)) end_at
+                ), visible AS (
+                    SELECT q.tenant_id,q.store_id,s.name,s.created_at,q.city_code,q.province_code,
+                        q.owner_employee_code,q.owner_employee_id,s.historical_cooperation_confirmed,
+                        q.first_cooperated_at,q.last_order_at,q.order_history_complete_from,q.order_history_complete_to
+                """ + FROM + " WHERE " + visible.sql() + ownerFilter + """
+                    AND q.pool_type='PRIVATE' AND q.business_status<>'CLOSED'
+                ), evidence AS (
+                    SELECT b.*,p.end_at,
+                        (SELECT MAX(v.visited_at) FROM crm_visit v WHERE v.tenant_id=b.tenant_id
+                            AND v.store_id=b.store_id AND v.status_code='EFFECTIVE'
+                            AND v.visited_at>=p.start_at AND v.visited_at<p.end_at) visit_at,
+                        (SELECT f.order_id FROM crm_store_order_fact f WHERE f.tenant_id=b.tenant_id
+                            AND f.store_id=b.store_id AND f.valid_order=1 AND f.effective_at<p.end_at
+                            ORDER BY f.effective_at DESC,f.order_id DESC LIMIT 1) order_id,
+                        (SELECT policy.activity_days FROM crm_pool_policy policy WHERE policy.tenant_id=b.tenant_id
+                            AND policy.status_code='PUBLISHED' AND policy.effective_from<p.end_at
+                            ORDER BY policy.effective_from DESC,policy.id DESC LIMIT 1) activity_days
+                    FROM visible b CROSS JOIN period p WHERE b.created_at<p.end_at
+                ), dated AS (
+                    SELECT e.*,COALESCE(f.effective_at,IF(e.last_order_at<e.end_at,e.last_order_at,NULL)) order_at
+                    FROM evidence e LEFT JOIN crm_store_order_fact f
+                      ON f.tenant_id=e.tenant_id AND f.order_id=e.order_id
+                ), classified AS (
+                    SELECT d.*,CASE
+                        WHEN d.order_at IS NOT NULL
+                             AND d.order_at<=DATE_SUB(d.end_at, INTERVAL d.activity_days DAY)
+                             AND (d.last_order_at IS NULL OR d.last_order_at<d.end_at
+                                  OR d.order_history_complete_to>=d.end_at)
+                            THEN 'REORDER'
+                        WHEN d.visit_at IS NOT NULL AND d.order_at IS NULL
+                             AND NOT d.historical_cooperation_confirmed
+                             AND (d.first_cooperated_at IS NULL OR d.first_cooperated_at>=d.end_at)
+                             AND d.order_history_complete_from<=d.created_at AND d.order_history_complete_to>=d.end_at
+                            THEN 'VISITED_NO_ORDER'
+                        WHEN d.visit_at IS NOT NULL AND d.order_at IS NULL
+                            THEN 'VERIFICATION'
+                    END reason FROM dated d
+                )
+                SELECT * FROM classified WHERE reason IS NOT NULL ORDER BY store_id DESC LIMIT ?
+                """, (r,n) -> {
+            var nodes = scope.nodes();
+            var city = nodes.get(r.getString("city_code"));
+            if (city == null) city = nodes.get(r.getString("province_code"));
+            String code = r.getString("owner_employee_code");
+            String owner = Objects.equals(scope.access().employeeId(), r.getString("owner_employee_id"))
+                    ? scope.access().employeeName() : null;
+            return new FollowupEvidence(r.getString("store_id"), r.getString("name"),
+                    city == null ? null : city.name(), code, owner, r.getString("reason"),
+                    instant(r,"visit_at"), instant(r,"order_at"), r.getString("order_id"));
+        }, bounds.toArray());
+        boolean more = rows.size() > query.size();
+        var items = more ? rows.subList(0, query.size()) : rows;
+        return new FollowupEvidencePage(List.copyOf(items), more ? items.getLast().storeId() : null);
+    }
+    @Override
+    @Transactional(readOnly=true)
+    public NearbyModels.Page<Row> nearby(StoreScope scope,Query query,Set<String> typeCodes,NearbyModels.Origin origin,String cursor) {
+        return queryCache.read(scope.access().tenantId(),"nearby-list",Arrays.asList(scope.access(),scope.catalog().version(),scope.departmentMembers(),query,new TreeSet<>(typeCodes),origin,cursor),10,
+                new tools.jackson.core.type.TypeReference<>(){},()->loadNearby(scope,query,typeCodes,origin,cursor));
+    }
+    private NearbyModels.Page<Row> loadNearby(StoreScope scope,Query query,Set<String> typeCodes,NearbyModels.Origin origin,String cursor) {
+        long total=count(scope,query,typeCodes);
+        if(total==0)return new NearbyModels.Page<>(0,List.of(),null,origin);
+        var f=filter(scope,query,false,typeCodes);
+        var nearby=NearbyStoreQuery.search(jdbc,FROM,f.sql(),f.args(),origin,cursor,query.size(),total);
+        if(nearby.hits().isEmpty())return new NearbyModels.Page<>(total,List.of(),null,origin);
+        var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());nearby.hits().forEach(h->args.add(h.id()));
+        var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" AND s.id IN ("+String.join(",",Collections.nCopies(nearby.hits().size(),"?"))+")",(rs,n)->row(scope,rs),args.toArray());
+        var byId=new HashMap<String,Row>();rows.forEach(r->byId.put(r.id(),r));
+        var items=nearby.hits().stream().filter(h->byId.containsKey(h.id())).map(h->new NearbyModels.Item<>(byId.get(h.id()),h.meters(),h.longitude(),h.latitude(),h.coordinateSystem())).toList();
+        return new NearbyModels.Page<>(total,items,nearby.nextCursor(),origin);
+    }
+    private static final String LOCATED="s.longitude BETWEEN -180 AND 180 AND s.latitude BETWEEN -90 AND 90 AND s.coordinate_system IN ('GCJ02','WGS84')";
+    private record MapStats(long total,long located,MapBounds bounds) {}
+
+    @Override
+    @Transactional(readOnly=true)
+    public MapResult map(StoreScope scope,Query query,Set<String> typeCodes,MapWindow window) {
+        var f=filter(scope,query,false,typeCodes);
+        var stats=mapStats(scope,f);
+        double zoom=window.zoom()==null?4:window.zoom();
+        String level=zoom<7?"PROVINCE":zoom<10?"PREFECTURE":zoom<13?"COUNTY":"STORE";
+        if(stats.located()==0)return new MapResult(stats.total(),0,0,null,List.of(),level);
+        if(!"STORE".equals(level))return administrativeMap(scope,f,stats,window,level);
+        return streetMap(scope, f, stats, window);
+    }
+    private MapResult administrativeMap(StoreScope scope,Filter filter,MapStats stats,MapWindow window,String level) {
+        var data=queryCache.read(scope.access().tenantId(), "map-area-"+level, mapKey(scope,filter,level), 30,
+                new tools.jackson.core.type.TypeReference<MapResult>() {},
+                () -> loadAdministrativeMap(scope,filter,stats,window,level));
+        var points=data.points().stream().filter(p -> intersects(p.bounds(),window)).toList();
+        return new MapResult(data.total(),data.located(),points.stream().mapToLong(MapPoint::count).sum(),data.bounds(),points,level);
+    }
+    private MapResult loadAdministrativeMap(StoreScope scope,Filter filter,MapStats stats,MapWindow window,String level) {
+        // 先按完整授权/筛选范围汇总，再裁剪区域；不能用视野先裁剪门店而改变同一区域的数字。
+        String area=switch(level) {
+            case "PROVINCE" -> "q.province_code";
+            case "PREFECTURE" -> "COALESCE(q.city_code,q.county_code,q.admin_area_code)";
+            default -> "COALESCE(q.county_code,q.city_code,q.admin_area_code)";
+        };
+        String sql="SELECT "+area+" AS area_code,COUNT(*) AS amount,"
+                +"SUM(q.pool_type='PRIVATE') AS private_count,SUM(q.cooperation_status='COOPERATED') AS cooperated_count,"
+                +"AVG(CASE WHEN "+LOCATED+" AND s.coordinate_system='GCJ02' THEN s.longitude END) AS gcj_lng,"
+                +"AVG(CASE WHEN "+LOCATED+" AND s.coordinate_system='GCJ02' THEN s.latitude END) AS gcj_lat,"
+                +"AVG(CASE WHEN "+LOCATED+" AND s.coordinate_system='WGS84' THEN s.longitude END) AS gps_lng,"
+                +"AVG(CASE WHEN "+LOCATED+" AND s.coordinate_system='WGS84' THEN s.latitude END) AS gps_lat,"
+                +"MIN(CASE WHEN "+LOCATED+" THEN s.longitude END) AS west,MAX(CASE WHEN "+LOCATED+" THEN s.longitude END) AS east,"
+                +"MIN(CASE WHEN "+LOCATED+" THEN s.latitude END) AS south,MAX(CASE WHEN "+LOCATED+" THEN s.latitude END) AS north"
+                +FROM+" WHERE "+filter.sql()+" GROUP BY area_code HAVING west IS NOT NULL ORDER BY area_code";
+        var points=jdbc.query(sql,(rs,n)->{
+            String code=rs.getString("area_code");var node=scope.nodes().get(code);
+            boolean gcj=rs.getObject("gcj_lng")!=null;
+            // 标记采用本区门店分布中心；不同坐标系不混算，也不冒充行政驻地。
+            return new MapPoint("AREA:"+code,null,node==null?code:node.name(),
+                    rs.getDouble(gcj?"gcj_lng":"gps_lng"),rs.getDouble(gcj?"gcj_lat":"gps_lat"),gcj?"GCJ02":"WGS84",
+                    rs.getLong("amount"),rs.getLong("private_count"),rs.getLong("cooperated_count"),
+                    new MapBounds(rs.getDouble("west"),rs.getDouble("south"),rs.getDouble("east"),rs.getDouble("north")),
+                    code,node==null?level:node.level());
+        },filter.args().toArray());
+        return new MapResult(stats.total(),stats.located(),points.stream().mapToLong(MapPoint::count).sum(),stats.bounds(),points,level);
+    }
+    private static Filter mapFilter(Filter base,MapWindow window,String coordinateSystem) {
+        var args=new ArrayList<>(base.args());var sql=new StringBuilder(base.sql()).append(" AND ").append(LOCATED);
+        if(coordinateSystem!=null)condition(sql,args,"s.coordinate_system",coordinateSystem);
+        if(window.west()!=null) {
+            // 浏览器视野为 GCJ02；GPS 数据在边界额外取 0.02 度，转换后由地图裁剪，避免遗漏边缘门店。
+            // 点击聚合查看成员时传入原始坐标系及精确边界，不扩展范围。
+            String margin=coordinateSystem==null?"CASE WHEN s.coordinate_system='WGS84' THEN 0.02 ELSE 0 END":"0";
+            sql.append(" AND s.longitude BETWEEN ?-"+margin+" AND ?+"+margin+" AND s.latitude BETWEEN ?-"+margin+" AND ?+"+margin);
+            args.add(window.west());args.add(window.east());args.add(window.south());args.add(window.north());
+        }
+        return new Filter(sql.toString(),args);
+    }
+    @Override
+    @Transactional(readOnly=true)
+    public Page mapStores(StoreScope scope,Query query,Set<String> typeCodes,MapWindow window,String coordinateSystem) {
+        return queryCache.read(scope.access().tenantId(), "map-stores", Arrays.asList(
+                scope.access(), scope.catalog().version(), scope.departmentMembers(), query,
+                new TreeSet<>(typeCodes), window, coordinateSystem), 10,
+                new tools.jackson.core.type.TypeReference<>() {},
+                () -> loadMapStores(scope,query,typeCodes,window,coordinateSystem));
+    }
+    private Page loadMapStores(StoreScope scope,Query query,Set<String> typeCodes,MapWindow window,String coordinateSystem) {
+        var totalFilter=mapFilter(filter(scope,query,false,typeCodes),window,coordinateSystem);
+        long total=queryCache.read(scope.access().tenantId(), "store-count", mapKey(scope,totalFilter,"count"), 10,
+                new tools.jackson.core.type.TypeReference<Long>() {}, () -> Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+totalFilter.sql(),Long.class,totalFilter.args().toArray())));
+        var f=mapFilter(filter(scope,query,true,typeCodes),window,coordinateSystem);
+        var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(query.size()+1);
+        var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" ORDER BY q.store_id DESC LIMIT ?",(rs,n)->row(scope,rs),args.toArray());
+        boolean more=rows.size()>query.size();var items=more?rows.subList(0,query.size()):rows;
+        return new Page(total,List.copyOf(items),more?items.getLast().id():null);
+    }
+    @Override
+    public Row detail(StoreScope scope,String id) {
+        String view=switch(scope.access().action()){case "crm:pool:public-read"->"PUBLIC";case "crm:pool:private-read"->"MINE";case "crm:pool:team-read"->"TEAM";case "crm:store:cooperation-read"->"COOPERATED";default->"ALL";};
+        var q=new Query(view,null,null,null,null,null,null,null,null,null,null,20);
+        var f=filter(scope,q,false);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(id);
+        var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.store_id=?",(rs,n)->row(scope,rs),args.toArray());
+        if(rows.isEmpty())throw new AuthorizationDeniedException("store-not-visible");return rows.getFirst();
+    }
+    private Row row(StoreScope scope,ResultSet rs)throws SQLException {
+        var nodes=scope.nodes();String province=rs.getString("province_code"),city=rs.getString("city_code"),county=rs.getString("county_code");
+        var cooldown=instant(rs,"cooldown_until");String blocked=null;
+        if(!"ACTIVE".equals(rs.getString("record_status")))blocked="门店档案非正常状态，不能认领";
+        else if(Set.of("TEMP_CLOSED","CLOSED").contains(rs.getString("business_status")))blocked="门店已停业或暂停营业，不能认领";
+        else if(!"PUBLIC".equals(rs.getString("pool_type")))blocked="门店已被认领";
+        else if(scope.access().employeeId()==null)blocked="账号尚未关联有效员工";
+        else if(cooldown!=null&&cooldown.isAfter(Instant.now()))blocked="本人冷却中";
+        else if(rs.getBigDecimal("longitude")==null||rs.getBigDecimal("latitude")==null||"PENDING_COUNTY".equals(rs.getString("area_resolution")))blocked="门店资料待完善";
+        String ownerId=rs.getString("owner_employee_id");
+        String ownerName=Objects.equals(ownerId,scope.access().employeeId())?scope.access().employeeName():rs.getString("owner_employee_code");
+        return new Row(rs.getString("id"),rs.getString("name"),rs.getString("address"),rs.getString("public_phone"),rs.getString("store_type_code"),rs.getString("primary_poi"),instant(rs,"created_at"),rs.getString("created_by"),instant(rs,"updated_at"),rs.getString("updated_by"),rs.getString("admin_area_code"),
+                nodes.containsKey(province)?nodes.get(province).name():null,nodes.containsKey(city)?nodes.get(city).name():null,nodes.containsKey(county)?nodes.get(county).name():null,
+                rs.getString("geo_region_code"),rs.getBigDecimal("longitude"),rs.getBigDecimal("latitude"),rs.getString("coordinate_system"),rs.getString("record_status"),rs.getString("pool_type"),ownerId,ownerName,
+                rs.getString("cooperation_status"),rs.getString("customer_tier"),rs.getString("tier_unrated_reason"),rs.getString("effective_activity"),rs.getString("potential_level"),
+                instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),cooldown,blocked,rs.getLong("summary_revision"),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),rs.getString("business_status"),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"));
+    }
+    private static Instant instant(ResultSet rs,String name)throws SQLException {Timestamp t=rs.getTimestamp(name);return t==null?null:t.toInstant();}
+    private void lock(StoreScope scope,String id) {
+        var rows=jdbc.queryForList("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? FOR UPDATE",Long.class,scope.access().tenantId(),id);
+        if(rows.isEmpty())throw new AuthorizationDeniedException("store-not-visible");
+    }
+    private StorePoolPolicyModels.Policy requiredPolicy(String tenant) {
+        var policy=currentPolicy(tenant);
+        if(policy==null)throw new StateConflictException("客户保护规则尚未配置，请联系管理员发布规则");
+        return policy;
+    }
+    @Override public StorePoolPolicyModels.Policy currentPolicy(String tenant) {
+        // The applicable version is checked live; only immutable version content is cached.
+        var ids=jdbc.queryForList("SELECT id FROM crm_pool_policy WHERE tenant_id=? AND status_code='PUBLISHED' AND effective_from<=UTC_TIMESTAMP(6) ORDER BY effective_from DESC,id DESC LIMIT 1",String.class,tenant);
+        if(ids.isEmpty())return null;
+        return queryCache.read(tenant,"pool-policy",ids.getFirst(),3600,new tools.jackson.core.type.TypeReference<>(){},
+                ()->jdbc.queryForObject("SELECT * FROM crm_pool_policy WHERE tenant_id=? AND id=?",this::policyRow,tenant,ids.getFirst()));
+    }
+    private StorePoolPolicyModels.Policy policyRow(ResultSet r,int n)throws SQLException {
+        return new StorePoolPolicyModels.Policy(r.getString("id"),r.getInt("policy_version"),r.getInt("first_visit_hours"),r.getInt("followup_days"),r.getInt("cooperating_days"),r.getInt("return_cooldown_hours"),r.getInt("activity_days"),r.getInt("due_soon_hours"),r.getString("description"),instant(r,"published_at"),r.getString("published_by"));
+    }
+    @Override public List<StorePoolPolicyModels.Policy> policyHistory(String tenant) {
+        return jdbc.query("SELECT * FROM crm_pool_policy WHERE tenant_id=? AND status_code='PUBLISHED' ORDER BY policy_version DESC LIMIT 100",this::policyRow,tenant);
+    }
+    @Override
+    @Transactional
+    public void claim(StoreScope scope,String id,Claim command) {
+        queryCache.changed(scope.access().tenantId());
+        lock(scope,id);var current=detail(scope,id);
+        var previous=jdbc.queryForList("SELECT store_id,owner_employee_id FROM crm_store_ownership WHERE tenant_id=? AND request_id=?",scope.access().tenantId(),command.requestId());
+        if(!previous.isEmpty()) {
+            var p=previous.getFirst();if(id.equals(p.get("store_id").toString())&&scope.access().employeeId().equals(p.get("owner_employee_id").toString()))return;
+            throw new StateConflictException("请求标识已被其他认领使用");
+        }
+        if(current.revision()!=command.revision())throw new StateConflictException("门店状态已变化，请刷新后重试");
+        if(current.claimBlockedReason()!=null)throw new StateConflictException(current.claimBlockedReason());
+        var policy=requiredPolicy(scope.access().tenantId());long ownership=IdWorker.getId();Instant now=Instant.now();
+        Instant deadline=now.plusSeconds(policy.firstVisitHours()*3600L);
+        jdbc.update("INSERT INTO crm_store_ownership(id,tenant_id,store_id,owner_employee_id,department_id_at_start,acquire_type,started_at,policy_id,phase,deadline_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,'CLAIM',?,?,'FIRST_VISIT',?,?,?,?,?,?)",
+                ownership,scope.access().tenantId(),id,scope.access().employeeId(),scope.access().departmentId(),Timestamp.from(now),policy.id(),Timestamp.from(deadline),command.requestId(),Timestamp.from(now),Timestamp.from(now),scope.access().userId(),scope.access().userId());
+        jdbc.update("UPDATE crm_store_summary SET current_ownership_id=?,owner_employee_id=?,owner_employee_code=?,ownership_revision=1,phase='FIRST_VISIT',deadline_at=?,revision=revision+1,updated_at=? WHERE tenant_id=? AND store_id=?",
+                ownership,scope.access().employeeId(),scope.access().employeeCode(),Timestamp.from(deadline),Timestamp.from(now),scope.access().tenantId(),id);
+        event(scope,id,ownership,"OWNERSHIP",ownership,"CLAIMED",command.requestId(),null);
+    }
+    @Override
+    @Transactional
+    public void release(StoreScope scope,String id,Release command) {
+        queryCache.changed(scope.access().tenantId());
+        lock(scope,id);var current=detail(scope,id);
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND request_id=? AND event_type='RELEASED' AND store_id=? AND actor_user_id=?",Integer.class,scope.access().tenantId(),command.requestId(),id,scope.access().userId())>0)return;
+        if(current.revision()!=command.revision())throw new StateConflictException("门店状态已变化，请刷新后重试");
+        if(!Objects.equals(current.ownerEmployeeId(),scope.access().employeeId()))throw new AuthorizationDeniedException("store-current-owner");
+        var rows=jdbc.queryForList("SELECT o.id,p.return_cooldown_hours FROM crm_store_ownership o JOIN crm_pool_policy p ON p.tenant_id=o.tenant_id AND p.id=o.policy_id WHERE o.tenant_id=? AND o.store_id=? AND o.ended_at IS NULL FOR UPDATE",scope.access().tenantId(),id);
+        if(rows.size()!=1)throw new StateConflictException("当前归属已变化");
+        var o=rows.getFirst();long ownership=((Number)o.get("id")).longValue();Instant now=Instant.now();
+        jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason='VOLUNTARY_RETURN',cooldown_until=?,updated_at=?,updated_by=?,revision=revision+1 WHERE tenant_id=? AND id=?",
+                Timestamp.from(now),Timestamp.from(now.plusSeconds(((Number)o.get("return_cooldown_hours")).longValue()*3600)),Timestamp.from(now),scope.access().userId(),scope.access().tenantId(),ownership);
+        jdbc.update("UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,ownership_revision=NULL,phase=NULL,deadline_at=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND store_id=?",Timestamp.from(now),scope.access().tenantId(),id);
+        event(scope,id,ownership,"OWNERSHIP",ownership,"RELEASED",command.requestId(),command.reason());
+    }
+    @Override
+    public List<Ownership> ownerships(StoreScope scope,String id) {
+        detail(scope,id);
+        return jdbc.query("SELECT id,owner_employee_id,acquire_type,phase,started_at,ended_at,end_reason,deadline_at FROM crm_store_ownership WHERE tenant_id=? AND store_id=? ORDER BY started_at DESC,id DESC LIMIT 100",
+                (rs,n)->new Ownership(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),instant(rs,"started_at"),instant(rs,"ended_at"),rs.getString(7),instant(rs,"deadline_at")),scope.access().tenantId(),id);
+    }
+    @Override
+    @Transactional(readOnly=true)
+    public LeadPage leads(StoreScope scope,boolean review,int page,int size,String keyword,String status) {
+        var codes=scope.catalog().nodes().stream().filter(n->scope.permitsArea(n.code())).map(n->n.code()).toList();
+        if(codes.isEmpty())return new LeadPage(0,List.of(),page,size);
+        var args=new ArrayList<Object>();args.add(scope.access().tenantId());args.add(scope.catalog().version());args.addAll(codes);
+        var where=new StringBuilder("tenant_id=? AND proposed_admin_area_version=? AND proposed_admin_area_code IN (")
+                .append(String.join(",",Collections.nCopies(codes.size(),"?"))).append(')');
+        if(!review){where.append(" AND created_by=?");args.add(scope.access().userId());}
+        condition(where,args,"status_code",review?"PENDING_REVIEW":status);
+        if(keyword!=null&&!keyword.isBlank()) {
+            String pattern="%"+keyword.strip().replace("!","!!").replace("%","!%").replace("_","!_")+"%";
+            where.append(" AND (proposed_name LIKE ? ESCAPE '!' OR proposed_address LIKE ? ESCAPE '!')");
+            args.add(pattern);args.add(pattern);
+        }
+        long total=Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE "+where,Long.class,args.toArray()));
+        args.add(size);args.add(((long)page-1)*size);
+        var items=jdbc.query("SELECT * FROM crm_store_lead WHERE "+where+" ORDER BY submitted_at DESC,id DESC LIMIT ? OFFSET ?",(rs,n)->lead(rs),args.toArray());
+        return new LeadPage(total,List.copyOf(items),page,size);
+    }
+    private Lead lead(ResultSet rs)throws SQLException {
+        return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"));
+    }
+    @Override
+    @Transactional
+    public Lead submit(StoreScope scope,LeadCommand c) {
+        admissionLock(scope);
+        var prior=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND request_id=?",(rs,n)->lead(rs),scope.access().tenantId(),c.requestId());
+        if(!prior.isEmpty()) {
+            int owned=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=? AND request_id=? AND created_by=? AND proposed_name=? AND proposed_address=? AND proposed_admin_area_code=? AND proposed_longitude=? AND proposed_latitude=? AND proposed_public_phone<=>? AND proposed_store_type_code<=>? AND proposed_coordinate_system=?",Integer.class,scope.access().tenantId(),c.requestId(),scope.access().userId(),c.name().strip(),c.address().strip(),c.areaCode(),c.longitude(),c.latitude(),c.publicPhone(),c.storeTypeCode(),c.coordinateSystem());
+            if(owned!=1)throw new StateConflictException("请求标识已用于其他提报");return prior.getFirst();
+        }
+        duplicate(scope,c.name().strip(),c.address().strip(),c.areaCode(),null);
+        pendingDuplicate(scope,c,null);
+        long id=IdWorker.getId();Instant now=Instant.now();
+        jdbc.update("INSERT INTO crm_store_lead(id,tenant_id,request_type,proposed_name,proposed_address,proposed_admin_area_code,proposed_admin_area_version,proposed_longitude,proposed_latitude,proposed_coordinate_system,proposed_public_phone,proposed_store_type_code,submitter_employee_id,status_code,submitted_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,'CREATE_STORE',?,?,?,?,?,?,?,?,?,?,'PENDING_REVIEW',?,?,?,?,?,?)",
+                id,scope.access().tenantId(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().employeeId(),Timestamp.from(now),c.requestId(),Timestamp.from(now),Timestamp.from(now),scope.access().userId(),scope.access().userId());
+        event(scope,null,null,"LEAD",id,"SUBMITTED",c.requestId(),null);
+        return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+    }
+    // All admissions and identity edits acquire the same tenant lock before reading duplicates.
+    // Existing duplicates are retained for later verification, never silently merged by migration.
+    private void admissionLock(StoreScope scope) {
+        // A write first avoids a stale REPEATABLE_READ snapshot after waiting for this lock.
+        // Keep this guard separate from ownership policy/FK locks to avoid reverse lock order
+        // with concurrent claim, return and closure operations holding a store row lock.
+        jdbc.update("INSERT INTO crm_store_admission_guard(tenant_id) VALUES(?) ON DUPLICATE KEY UPDATE tenant_id=tenant_id",scope.access().tenantId());
+    }
+    private static final String KEY="UNHEX(SHA2(CONCAT_WS('|',?,REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', ''),REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '')),256))";
+    private void duplicate(StoreScope scope,String name,String address,String area,String excludeId) {
+        int count=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND dedup_key="+KEY+" AND (? IS NULL OR id<>?)",Integer.class,scope.access().tenantId(),area,name,address,excludeId,excludeId);
+        if(count>0)throw new StateConflictException("商家库中已存在该门店（含私海、停业和归档记录），请使用原档案或联系管理员核验");
+    }
+    private static final String SUSPECTED_SQL="SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND admin_area_code=? AND record_status<>'MERGED' AND (REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(name,'（','('),'）',')'))), '[[:space:]　]', '')=REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '') OR (coordinate_system='GCJ02' AND ABS(longitude-?)<0.001 AND ABS(latitude-?)<0.001 AND (LOCATE(?,name)>0 OR LOCATE(name,?)>0)))";
+    private boolean suspected(StoreScope scope,String name,String area,Object lng,Object lat) {
+        return jdbc.queryForObject(SUSPECTED_SQL,Integer.class,scope.access().tenantId(),area,name,lng,lat,name,name)>0;
+    }
+    private void pendingDuplicate(StoreScope scope,LeadCommand c,String excludeId) {
+        int count=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=? AND status_code='PENDING_REVIEW' AND proposed_admin_area_code=? AND REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(proposed_name,'（','('),'）',')'))), '[[:space:]　]', '')=REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '') AND REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(proposed_address,'（','('),'）',')'))), '[[:space:]　]', '')=REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '') AND (? IS NULL OR id<>?)",Integer.class,scope.access().tenantId(),c.areaCode(),c.name(),c.address(),excludeId,excludeId);
+        if(count>0)throw new StateConflictException("该门店已有待审核提报，请等待审核或联系管理员");
+    }
+    @Override public List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode) {
+        var f=filter(scope,all(),false);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());
+        var codes=scope.catalog().nodes().stream().filter(n->scope.permitsArea(n.code())&&scope.ancestry(n.code()).stream().anyMatch(a->areaCode.equals(a.code()))).map(n->n.code()).toList();
+        if(codes.isEmpty())return List.of();args.addAll(codes);args.add(keyword);args.add(keyword);
+        // Intake permission must not become a private-customer browsing permission.
+        String ownerLimit="";
+        if("crm:lead:create".equals(scope.access().action())) {
+            ownerLimit=" AND (q.pool_type='PUBLIC' OR q.owner_employee_id=?)";args.add(scope.access().employeeId());
+        }
+        return jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.admin_area_code IN ("+String.join(",",Collections.nCopies(codes.size(),"?"))+") AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)"+ownerLimit+" ORDER BY q.store_id DESC LIMIT 20",(rs,n)->{
+            var r=row(scope,rs);
+            return new StoreMatch(r.id(),r.name(),r.address(),r.areaCode(),r.provinceName(),r.cityName(),r.countyName(),r.recordStatus(),r.businessStatus(),r.poolType());
+        },args.toArray());
+    }
+    @Override public List<IntakeCandidate> intakeCandidates(StoreScope scope,List<Poi> pois) {
+        if(pois.isEmpty())return List.of();
+        var areas=pois.stream().map(Poi::areaCode).distinct().toList();
+        var selects=new ArrayList<String>();var args=new ArrayList<Object>();
+        args.add(scope.access().tenantId());args.addAll(areas);
+        // DISTINCT materializes the area subset once for all suspected-match checks.
+        String candidates="WITH intake_scope AS (SELECT DISTINCT tenant_id,admin_area_code,record_status,name,coordinate_system,longitude,latitude,id FROM crm_store_master WHERE tenant_id=? AND admin_area_code IN ("+String.join(",",Collections.nCopies(areas.size(),"?"))+") AND record_status<>'MERGED') ";
+        String suspected=SUSPECTED_SQL.replace("FROM crm_store_master","FROM intake_scope");
+        for(int index=0;index<pois.size();index++) {
+            var poi=pois.get(index);
+            // Separate identity and dedup lookups use their indexes; UNION keeps one row per store.
+            selects.add("SELECT ? candidate_index,s.id,s.admin_area_code,s.record_status,q.pool_type,q.owner_employee_id,("+suspected+") suspected FROM (SELECT 1) input LEFT JOIN (SELECT id FROM crm_store_master WHERE tenant_id=? AND dedup_key="+KEY+" UNION SELECT store_id id FROM crm_store_identity WHERE tenant_id=? AND provider_code='AMAP' AND identity_scope='CN' AND external_id=?) matched ON 1=1 LEFT JOIN crm_store_master s ON s.id=matched.id AND s.tenant_id=? LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id");
+            Collections.addAll(args,index,scope.access().tenantId(),poi.areaCode(),poi.name(),poi.longitude(),poi.latitude(),poi.name(),poi.name(),scope.access().tenantId(),poi.areaCode(),poi.name(),poi.address(),scope.access().tenantId(),poi.id(),scope.access().tenantId());
+        }
+        var rows=jdbc.queryForList(candidates+String.join(" UNION ALL ",selects),args.toArray());
+        var result=new ArrayList<IntakeCandidate>();
+        for(int index=0;index<pois.size();index++) {
+            final int current=index;
+            var matches=rows.stream().filter(r->((Number)r.get("candidate_index")).intValue()==current).toList();
+            var row=matches.getFirst();String state=((Number)row.get("suspected")).intValue()>0?"REVIEW":"NEW";String id=null;
+            if(row.get("id")!=null) {
+                state="UNAVAILABLE";
+                if(matches.size()==1&&"ACTIVE".equals(row.get("record_status"))&&scope.permitsArea((String)row.get("admin_area_code"))) {
+                    if("PUBLIC".equals(row.get("pool_type"))&&scope.access().permissions().contains("crm:pool:public-read"))state="PUBLIC";
+                    else if("PRIVATE".equals(row.get("pool_type"))&&scope.access().employeeId()!=null
+                            &&scope.access().employeeId().equals(Objects.toString(row.get("owner_employee_id"),null))
+                            &&scope.access().permissions().contains("crm:pool:private-read"))state="MINE";
+                    if(!"UNAVAILABLE".equals(state))id=row.get("id").toString();
+                }
+            }
+            result.add(new IntakeCandidate(pois.get(index),state,id,null));
+        }
+        return result;
+    }
+    @Override public Lead lead(StoreScope scope,String id) {
+        var rows=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? AND created_by=? AND proposed_admin_area_version=?",(rs,n)->lead(rs),scope.access().tenantId(),id,scope.access().userId(),scope.catalog().version());
+        if(rows.isEmpty()||!scope.permitsArea(rows.getFirst().areaCode()))throw new AuthorizationDeniedException("lead-owner");
+        return rows.getFirst();
+    }
+    @Override @Transactional public Admission admit(StoreScope scope,AmapAdmission c,Poi poi,String typeCode) {
+        queryCache.changed(scope.access().tenantId());
+        admissionLock(scope);String tenant=scope.access().tenantId();
+        var previous=jdbc.queryForList("SELECT store_id,actor_user_id,JSON_UNQUOTE(JSON_EXTRACT(after_data,'$.poiId')) poi FROM crm_store_event WHERE tenant_id=? AND request_id=? AND event_type='AMAP_ADMITTED'",tenant,c.requestId());
+        if(!previous.isEmpty()) {
+            var prior=previous.getFirst();
+            if(!scope.access().userId().equals(prior.get("actor_user_id"))||!poi.id().equals(prior.get("poi")))throw new StateConflictException("请求标识已用于其他新增");
+            return new Admission(prior.get("store_id").toString(),poi.name());
+        }
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_identity WHERE tenant_id=? AND provider_code='AMAP' AND identity_scope='CN' AND external_id=?",Integer.class,tenant,poi.id())>0)
+            throw new StateConflictException("该高德 POI 已在商家库中，请使用原档案或联系管理员核验");
+        duplicate(scope,poi.name(),poi.address(),poi.areaCode(),null);
+        if(suspected(scope,poi.name(),poi.areaCode(),poi.longitude(),poi.latitude()))throw new StateConflictException("发现疑似同名或同址门店，请先核验已有档案；确为不同门店可手动提报审核");
+        var c1=new LeadCommand(c.requestId(),poi.name(),poi.address(),poi.areaCode(),poi.longitude(),poi.latitude(),poi.publicPhone(),typeCode,"GCJ02");
+        pendingDuplicate(scope,c1,null);
+        long id=createStore(scope,proposal(c1));bindPoi(scope,Long.toString(id),poi.id());
+        event(scope,Long.toString(id),null,"STORE",id,"AMAP_ADMITTED",c.requestId(),"高德详情核验及商家库查重通过，进入公海");
+        jdbc.update("UPDATE crm_store_event SET after_data=JSON_OBJECT('poiId',?,'source','AMAP_API') WHERE tenant_id=? AND request_id=?",poi.id(),tenant,c.requestId());
+        return new Admission(Long.toString(id),poi.name());
+    }
+    private Map<String,Object> proposal(LeadCommand c) {
+        var data=new HashMap<String,Object>();data.put("proposed_name",c.name().strip());data.put("proposed_address",c.address().strip());data.put("proposed_admin_area_code",c.areaCode());
+        data.put("proposed_longitude",c.longitude());data.put("proposed_latitude",c.latitude());data.put("proposed_coordinate_system",c.coordinateSystem());data.put("proposed_public_phone",c.publicPhone());data.put("proposed_store_type_code",c.storeTypeCode());return data;
+    }
+    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command) {
+        admissionLock(scope);var c=command.proposal();
+        var rows=jdbc.queryForList("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",scope.access().tenantId(),id);
+        if(rows.isEmpty()||!scope.access().userId().equals(rows.getFirst().get("created_by")))throw new AuthorizationDeniedException("lead-owner");
+        var old=rows.getFirst();
+        if(!scope.permitsArea((String)old.get("proposed_admin_area_code")))throw new AuthorizationDeniedException("lead-area");
+        if(replayed(scope,c.requestId(),"RESUBMITTED","LEAD",id,command))return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+        if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
+        duplicate(scope,c.name(),c.address(),c.areaCode(),null);pendingDuplicate(scope,c,id);
+        jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
+        event(scope,null,null,"LEAD",Long.parseLong(id),"RESUBMITTED",c.requestId(),"修改退回资料重新提报");
+        rememberCommand(scope,c.requestId(),command);
+        return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+    }
+    @Override
+    @Transactional
+    public Lead review(StoreScope scope,String id,Review command) {
+        queryCache.changed(scope.access().tenantId());
+        admissionLock(scope);
+        var rows=jdbc.queryForList("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",scope.access().tenantId(),id);
+        if(rows.isEmpty())throw new AuthorizationDeniedException("lead-not-visible");var data=rows.getFirst();String area=(String)data.get("proposed_admin_area_code");
+        if(!Objects.equals(scope.catalog().version(),data.get("proposed_admin_area_version"))||!scope.permitsArea(area))throw new AuthorizationDeniedException("lead-area");
+        if(replayed(scope,command.requestId(),command.approve()?"APPROVED":"REJECTED","LEAD",id,command))return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+        if(!"PENDING_REVIEW".equals(data.get("status_code"))||((Number)data.get("revision")).longValue()!=command.revision())throw new StateConflictException("提报已被处理，请刷新");
+        Long storeId=null;
+        if(command.approve()) {
+            if(command.existingStoreId()!=null) {
+                // Only a visible, live company archive can be selected; history is never merged here.
+                var existing=detail(scope,command.existingStoreId());
+                if("MERGED".equals(existing.recordStatus()))throw new StateConflictException("请选择合并后的有效门店档案");
+                storeId=Long.parseLong(existing.id());
+            } else {
+                duplicate(scope,(String)data.get("proposed_name"),(String)data.get("proposed_address"),area,null);
+                if(!command.distinctConfirmed()&&suspected(scope,(String)data.get("proposed_name"),area,data.get("proposed_longitude"),data.get("proposed_latitude")))
+                    throw new StateConflictException("存在疑似重复门店，请关联已有档案，或核验确为不同门店后确认");
+                storeId=createStore(scope,data);
+            }
+        }
+        jdbc.update("UPDATE crm_store_lead SET status_code=?,reviewed_at=UTC_TIMESTAMP(6),reviewer_user_id=?,review_reason=?,result_store_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",
+                command.approve()?"APPROVED":"REJECTED",scope.access().userId(),command.reason(),storeId,scope.access().userId(),scope.access().tenantId(),id);
+        event(scope,storeId==null?null:storeId.toString(),null,"LEAD",Long.parseLong(id),command.approve()?"APPROVED":"REJECTED",command.requestId(),command.reason());
+        rememberCommand(scope,command.requestId(),command);
+        return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+    }
+    private long createStore(StoreScope scope,Map<String,Object> data) {
+        long id=IdWorker.getId();String area=(String)data.get("proposed_admin_area_code");var chain=scope.ancestry(area);
+        var province=chain.stream().filter(n->"PROVINCE".equals(n.level())).findFirst().orElseThrow();
+        var city=chain.stream().filter(n->"PREFECTURE".equals(n.level())).findFirst().orElse(null);
+        boolean county="COUNTY".equals(chain.getFirst().level());
+        String cityCode=city!=null?city.code():Set.of("110000","120000","310000","500000").contains(province.code())?province.code():null;
+        String resolution=county?"COUNTY":"LEGAL_CITY_LEAF";
+        jdbc.update("INSERT INTO crm_store_master(id,tenant_id,name,address,public_phone,store_type_code,admin_area_code,admin_area_version,area_resolution,longitude,latitude,coordinate_system,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)",
+                id,scope.access().tenantId(),data.get("proposed_name"),data.get("proposed_address"),data.get("proposed_public_phone"),data.get("proposed_store_type_code"),area,scope.catalog().version(),resolution,data.get("proposed_longitude"),data.get("proposed_latitude"),Objects.toString(data.get("proposed_coordinate_system"),"GCJ02"),scope.access().userId(),scope.access().userId());
+        jdbc.update("INSERT INTO crm_store_summary(tenant_id,store_id,updated_at,record_status,admin_area_code,admin_area_version,area_resolution,geo_region_code,province_code,city_code,county_code,tier_unrated_reason) VALUES(?,?,UTC_TIMESTAMP(6),'ACTIVE',?,?,?,?,?,?,?,'DATA_INCOMPLETE')",
+                scope.access().tenantId(),id,area,scope.catalog().version(),resolution,province.regionCode(),province.code(),cityCode,county?area:null);
+        refreshDedupKey(scope,Long.toString(id));
+        return id;
+    }
+    private void event(StoreScope scope,String storeId,Long ownership,String type,long object,String event,String request,String reason) {
+        try {
+            jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,actor_employee_id,occurred_at,request_id,event_seq,reason) VALUES(?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),?,1,?)",
+                    IdWorker.getId(),scope.access().tenantId(),storeId,ownership,type,object,event,scope.access().userId(),scope.access().employeeId(),request,reason);
+        } catch(DuplicateKeyException error) {throw new StateConflictException("请求标识已用于其他操作，请刷新后重试");}
+    }
+    @Override
+    @Transactional
+    public StorePoolPolicyModels.Policy publishPolicy(StoreScope scope,StorePoolPolicyModels.Publish c) {
+        if(!"crm:store:manage".equals(scope.access().action()))throw new AuthorizationDeniedException("crm:store:manage");
+        admissionLock(scope);String tenant=scope.access().tenantId();
+        var replay=jdbc.query("SELECT * FROM crm_pool_policy WHERE tenant_id=? AND request_id=?",this::policyRow,tenant,c.requestId());
+        if(!replay.isEmpty()) {
+            var p=replay.getFirst();
+            if(p.version()!=c.expectedVersion()+1 || p.firstVisitHours()!=c.firstVisitHours() || p.followupDays()!=c.followupDays()
+                    || p.cooperatingDays()!=c.cooperatingDays() || p.returnCooldownHours()!=c.returnCooldownHours()
+                    || p.activityDays()!=c.activityDays() || p.dueSoonHours()!=c.dueSoonHours() || !Objects.equals(p.description(),c.description()))
+                throw new StateConflictException("请求标识已用于其他规则发布");
+            return p;
+        }
+        var latest=jdbc.queryForObject("SELECT COALESCE(MAX(policy_version),0) FROM crm_pool_policy WHERE tenant_id=?",Integer.class,tenant);
+        if(latest!=c.expectedVersion())throw new StateConflictException("规则已被其他管理员更新，请重新加载后发布");
+        long id=IdWorker.getId();queryCache.changed(tenant);
+        jdbc.update("INSERT INTO crm_pool_policy(id,tenant_id,policy_version,first_visit_hours,followup_days,cooperating_days,return_cooldown_hours,activity_days,due_soon_hours,request_id,status_code,effective_from,published_at,published_by,description,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,'PUBLISHED',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)",
+                id,tenant,latest+1,c.firstVisitHours(),c.followupDays(),c.cooperatingDays(),c.returnCooldownHours(),c.activityDays(),c.dueSoonHours(),c.requestId(),scope.access().userId(),c.description(),scope.access().userId(),scope.access().userId());
+        return jdbc.queryForObject("SELECT * FROM crm_pool_policy WHERE tenant_id=? AND id=?",this::policyRow,tenant,id);
+    }
+    @Override
+    public List<Event> events(StoreScope scope,String id) {
+        detail(scope,id);
+        return jdbc.query("SELECT id,event_type,actor_user_id,occurred_at,before_data,after_data,reason FROM crm_store_event WHERE tenant_id=? AND store_id=? ORDER BY occurred_at DESC,id DESC LIMIT 100",
+                (rs,n)->new Event(rs.getString(1),rs.getString(2),rs.getString(3),instant(rs,"occurred_at"),rs.getString(5),rs.getString(6),rs.getString(7)),scope.access().tenantId(),id);
+    }
+    @Override
+    @Transactional
+    public void update(StoreScope scope,String id,Update c) {
+        queryCache.changed(scope.access().tenantId());
+        if(!"crm:store:manage".equals(scope.access().action()))throw new AuthorizationDeniedException("crm:store:manage");
+        admissionLock(scope);lock(scope,id);var old=detail(scope,id);
+        if(replayed(scope,c.requestId(),"PROFILE_UPDATED","STORE",id,c))return;
+        duplicate(scope,c.name(),c.address(),c.location()==null?old.areaCode():c.location().areaCode(),id);
+        if(old.revision()!=c.revision())throw new StateConflictException("门店资料已变化，请刷新");
+        var location=c.location();
+        if(location!=null) {
+            if(!scope.permitsArea(location.areaCode()))throw new AuthorizationDeniedException("store-area");
+            var chain=scope.ancestry(location.areaCode());
+            var province=chain.stream().filter(n->"PROVINCE".equals(n.level())).findFirst().orElseThrow();
+            var city=chain.stream().filter(n->"PREFECTURE".equals(n.level())).findFirst().orElse(null);
+            boolean county="COUNTY".equals(chain.getFirst().level());
+            String cityCode=city!=null?city.code():Set.of("110000","120000","310000","500000").contains(province.code())?province.code():null;
+            String resolution=county?"COUNTY":"LEGAL_CITY_LEAF";
+            jdbc.update("UPDATE crm_store_master SET admin_area_code=?,admin_area_version=?,area_resolution=?,longitude=?,latitude=?,coordinate_system=? WHERE tenant_id=? AND id=?",
+                    location.areaCode(),scope.catalog().version(),resolution,location.longitude(),location.latitude(),location.coordinateSystem(),scope.access().tenantId(),id);
+            jdbc.update("UPDATE crm_store_summary SET admin_area_code=?,admin_area_version=?,area_resolution=?,geo_region_code=?,province_code=?,city_code=?,county_code=? WHERE tenant_id=? AND store_id=?",
+                    location.areaCode(),scope.catalog().version(),resolution,province.regionCode(),province.code(),cityCode,county?location.areaCode():null,scope.access().tenantId(),id);
+        }
+        if(c.amapPoiId()!=null)bindPoi(scope,id,c.amapPoiId());
+        jdbc.update("UPDATE crm_store_master SET name=?,address=?,public_phone=?,store_type_code=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",
+                c.name().strip(),c.address().strip(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
+        jdbc.update("UPDATE crm_store_summary SET revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=?",scope.access().tenantId(),id);
+        refreshDedupKey(scope,id);
+        jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,object_type,object_id,event_type,actor_user_id,actor_employee_id,occurred_at,before_data,after_data,reason,request_id,event_seq) VALUES(?,?,?,'STORE',?,'PROFILE_UPDATED',?,?,UTC_TIMESTAMP(6),JSON_OBJECT('name',?,'address',?,'publicPhone',?,'storeTypeCode',?,'areaCode',?,'longitude',?,'latitude',?,'coordinateSystem',?,'amapPoiId',?),JSON_OBJECT('name',?,'address',?,'publicPhone',?,'storeTypeCode',?,'areaCode',?,'longitude',?,'latitude',?,'coordinateSystem',?,'amapPoiId',?),?,?,1)",
+                IdWorker.getId(),scope.access().tenantId(),id,id,scope.access().userId(),scope.access().employeeId(),
+                old.name(),old.address(),old.publicPhone(),old.storeTypeCode(),old.areaCode(),old.longitude(),old.latitude(),old.coordinateSystem(),old.primaryPoi(),
+                c.name().strip(),c.address().strip(),c.publicPhone(),c.storeTypeCode(),
+                location==null?old.areaCode():location.areaCode(),location==null?old.longitude():location.longitude(),
+                location==null?old.latitude():location.latitude(),location==null?old.coordinateSystem():location.coordinateSystem(),
+                c.amapPoiId()==null?old.primaryPoi():c.amapPoiId(),c.reason(),c.requestId());
+        if(c.businessStatus()!=null)applyBusinessStatus(scope,id,old,c.businessStatus().status(),c.businessStatus().reason(),c.requestId(),2);
+        rememberCommand(scope,c.requestId(),c);
+    }
+    private void refreshDedupKey(StoreScope scope,String id) {
+        jdbc.update("UPDATE crm_store_master SET dedup_key=UNHEX(SHA2(CONCAT_WS('|',admin_area_code,REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(name,'（','('),'）',')'))), '[[:space:]　]', ''),REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(address,'（','('),'）',')'))), '[[:space:]　]', '')),256)) WHERE tenant_id=? AND id=?",scope.access().tenantId(),id);
+    }
+    @Override @Transactional public void businessStatus(StoreScope scope,String id,BusinessStatusChange c) {
+        queryCache.changed(scope.access().tenantId());
+        lock(scope,id);
+        if(replayed(scope,c.requestId(),"BUSINESS_STATUS_CHANGED","STORE",id,c))return;
+        var current=detail(scope,id);
+        if(c.management()&&!"crm:store:manage".equals(scope.access().action()))throw new AuthorizationDeniedException("crm:store:manage");
+        if(!c.management()&&(!"PRIVATE".equals(current.poolType())||scope.access().employeeId()==null||!scope.access().employeeId().equals(current.ownerEmployeeId())))throw new AuthorizationDeniedException("store-current-owner");
+        if(current.revision()!=c.revision())throw new StateConflictException("门店状态已变化，请刷新");
+        if(!c.management()&&"CLOSED".equals(current.businessStatus()))throw new AuthorizationDeniedException("store-status-reopen");
+        if(!c.management()&&"UNKNOWN".equals(c.status()))throw new StateConflictException("业务员请填写已核实的经营状态");
+        applyBusinessStatus(scope,id,current,c.status(),c.reason(),c.requestId(),1);
+        jdbc.update("UPDATE crm_store_master SET updated_at=UTC_TIMESTAMP(6),updated_by=?,revision=revision+1 WHERE tenant_id=? AND id=?",scope.access().userId(),scope.access().tenantId(),id);
+        jdbc.update("UPDATE crm_store_summary SET revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=?",scope.access().tenantId(),id);
+        rememberCommand(scope,c.requestId(),c);
+    }
+    private void applyBusinessStatus(StoreScope scope,String id,Row current,String status,String reason,String requestId,int eventSeq) {
+        applyBusinessStatus(scope.access().tenantId(),id,scope.access().userId(),scope.access().employeeId(),current.recordStatus(),current.businessStatus(),current.businessStatusReason(),current.currentOwnershipId(),status,reason,requestId,eventSeq);
+    }
+    void applyBusinessStatus(String tenant,String id,String actor,String employee,String recordStatus,String beforeStatus,String beforeReason,String ownershipId,String status,String reason,String requestId,int eventSeq) {
+        if(!"ACTIVE".equals(recordStatus))throw new StateConflictException("归档或合并记录不能修改经营状态，请先核验档案");
+        if(beforeStatus.equals(status))throw new StateConflictException("经营状态没有变化");
+        jdbc.update("UPDATE crm_store_master SET business_status=?,business_status_reason=? WHERE tenant_id=? AND id=?",status,reason,tenant,id);
+        jdbc.update("UPDATE crm_store_summary SET business_status=? WHERE tenant_id=? AND store_id=?",status,tenant,id);
+        Long ownership=ownershipId==null?null:Long.valueOf(ownershipId);
+        if("CLOSED".equals(status)&&ownership!=null) {
+            jdbc.update("UPDATE crm_store_ownership o JOIN crm_pool_policy p ON p.tenant_id=o.tenant_id AND p.id=o.policy_id SET o.ended_at=UTC_TIMESTAMP(6),o.end_reason='STORE_CLOSED',o.cooldown_until=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL p.return_cooldown_hours HOUR),o.revision=o.revision+1,o.updated_at=UTC_TIMESTAMP(6),o.updated_by=? WHERE o.tenant_id=? AND o.id=? AND o.ended_at IS NULL",actor,tenant,ownership);
+            jdbc.update("UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,ownership_revision=NULL,phase=NULL,deadline_at=NULL WHERE tenant_id=? AND store_id=?",tenant,id);
+        }
+        jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,actor_employee_id,occurred_at,request_id,event_seq,reason,before_data,after_data) VALUES(?,?,?,?,'STORE',?,'BUSINESS_STATUS_CHANGED',?,?,UTC_TIMESTAMP(6),?,?,?,JSON_OBJECT('businessStatus',?,'businessStatusReason',?,'ownershipId',?),JSON_OBJECT('businessStatus',?,'businessStatusReason',?,'ownershipEnded',?))",
+                IdWorker.getId(),tenant,id,ownership,id,actor,employee,requestId,eventSeq,reason,beforeStatus,beforeReason,ownershipId,status,reason,"CLOSED".equals(status)&&ownership!=null);
+    }
+    private boolean replayed(StoreScope scope,String request,String event,String type,String object,Object command) {
+        var rows=jdbc.queryForList("SELECT event_type,object_type,object_id,actor_user_id,JSON_EXTRACT(after_data,'$.command') command_payload FROM crm_store_event WHERE tenant_id=? AND request_id=? AND event_seq=1",scope.access().tenantId(),request);
+        if(rows.isEmpty())return false;
+        var prior=rows.getFirst();var mapper=new tools.jackson.databind.ObjectMapper();
+        if(!event.equals(prior.get("event_type"))||!type.equals(prior.get("object_type"))||!object.equals(prior.get("object_id").toString())||!scope.access().userId().equals(prior.get("actor_user_id"))||prior.get("command_payload")==null||!mapper.readTree(mapper.writeValueAsString(command)).equals(mapper.readTree(prior.get("command_payload").toString())))
+            throw new StateConflictException("请求标识已用于其他操作或内容，请刷新后重试");
+        return true;
+    }
+    private void rememberCommand(StoreScope scope,String request,Object command) {
+        jdbc.update("UPDATE crm_store_event SET after_data=JSON_SET(COALESCE(after_data,JSON_OBJECT()),'$.command',CAST(? AS JSON)) WHERE tenant_id=? AND request_id=? AND event_seq=1",new tools.jackson.databind.ObjectMapper().writeValueAsString(command),scope.access().tenantId(),request);
+    }
+    private void bindPoi(StoreScope scope,String storeId,String poiId) {
+        String tenant=scope.access().tenantId(),actor=scope.access().userId();
+        var existing=jdbc.queryForList("SELECT store_id FROM crm_store_identity WHERE tenant_id=? AND provider_code='AMAP' AND identity_scope='CN' AND external_id=? FOR UPDATE",tenant,poiId);
+        if(!existing.isEmpty()&&!storeId.equals(existing.getFirst().get("store_id").toString()))
+            throw new StateConflictException("该高德 POI 已关联其他门店，请先核验重复档案，不能直接覆盖");
+        jdbc.update("UPDATE crm_store_identity SET status_code='INACTIVE',revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND store_id=? AND provider_code='AMAP' AND identity_scope='CN' AND external_id<>? AND status_code='ACTIVE'",actor,tenant,storeId,poiId);
+        if(existing.isEmpty()) {
+            try {
+                jdbc.update("INSERT INTO crm_store_identity(id,tenant_id,store_id,provider_code,identity_scope,external_id,acquisition_method,observed_at,verified_at,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,'AMAP','CN',?,'API_CONFIRM',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)",
+                        IdWorker.getId(),tenant,storeId,poiId,actor,actor);
+            } catch(DuplicateKeyException e) {
+                throw new StateConflictException("该高德 POI 已被关联，请刷新后核验重复档案");
+            }
+        } else jdbc.update("UPDATE crm_store_identity SET status_code='ACTIVE',observed_at=UTC_TIMESTAMP(6),verified_at=UTC_TIMESTAMP(6),revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND provider_code='AMAP' AND identity_scope='CN' AND external_id=?",actor,tenant,poiId);
+    }
+    @Override
+    public Coverage coverage(StoreScope scope,Query query,Set<String> typeCodes) {
+        return queryCache.read(scope.access().tenantId(), "coverage", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 30,
+                new tools.jackson.core.type.TypeReference<>() {}, () -> loadCoverage(scope, query, typeCodes));
+    }
+
+    private Coverage loadCoverage(StoreScope scope,Query query,Set<String> typeCodes) {
+        var f=filter(scope,query,false,typeCodes);
+        return jdbc.queryForObject("SELECT COUNT(*) AS total,COALESCE(SUM(q.pool_type='PUBLIC'),0) AS public_count,COALESCE(SUM(q.pool_type='PRIVATE'),0) AS private_count,COALESCE(SUM(q.cooperation_status='COOPERATED'),0) AS cooperated,COALESCE(SUM(q.valid_visit_count>0),0) AS visited,COALESCE(SUM(q.wecom_active_contact_count>0),0) AS connected,COALESCE(SUM(q.customer_tier='A'),0) AS a,COALESCE(SUM(q.customer_tier='B'),0) AS b,COALESCE(SUM(q.customer_tier='C'),0) AS c,COALESCE(SUM(q.customer_tier='UNRATED'),0) AS unrated,COALESCE(SUM(q.visit_data_status<>'COMPLETE'),0) AS unknown_visit,COALESCE(SUM(q.wecom_data_status<>'COMPLETE'),0) AS unknown_wecom"+FROM+" WHERE "+f.sql(),
+                (rs,n)->new Coverage(rs.getLong("total"),rs.getLong("public_count"),rs.getLong("private_count"),rs.getLong("cooperated"),rs.getLong("visited"),rs.getLong("connected"),rs.getLong("a"),rs.getLong("b"),rs.getLong("c"),rs.getLong("unrated"),rs.getLong("unknown_visit"),rs.getLong("unknown_wecom")),f.args().toArray());
+    }
+
+    private Object mapKey(StoreScope scope,Filter filter,Object partition) {
+        return Arrays.asList(scope.access(),scope.catalog().version(),scope.departmentMembers(),filter.sql(),filter.args(),partition);
+    }
+    private MapStats mapStats(StoreScope scope,Filter f) {
+        return queryCache.read(scope.access().tenantId(), "map-statistics", mapKey(scope,f,"total"), 30,
+                new tools.jackson.core.type.TypeReference<MapStats>() {}, () -> {
+        return jdbc.queryForObject("SELECT COUNT(*) AS total,COALESCE(SUM("+LOCATED+"),0) AS located,"
+                +"MIN(CASE WHEN "+LOCATED+" THEN s.longitude END) AS west,MAX(CASE WHEN "+LOCATED+" THEN s.longitude END) AS east,"
+                +"MIN(CASE WHEN "+LOCATED+" THEN s.latitude END) AS south,MAX(CASE WHEN "+LOCATED+" THEN s.latitude END) AS north"
+                +FROM+" WHERE "+f.sql(),(rs,n)->new MapStats(rs.getLong("total"),rs.getLong("located"),rs.getLong("located")==0?null:
+                    new MapBounds(rs.getDouble("west"),rs.getDouble("south"),rs.getDouble("east"),rs.getDouble("north"))),f.args().toArray());
+
+        });
+    }
+    private static boolean intersects(MapBounds b,MapWindow w) {
+        return w.west()==null || b.east()+.02>=w.west()&&b.west()-.02<=w.east()
+                && b.north()+.02>=w.south()&&b.south()-.02<=w.north();
+    }
+    private MapResult streetMap(StoreScope scope,Filter f,MapStats stats,MapWindow window) {
+        var bounds=window.west()==null?stats.bounds():new MapBounds(window.west(),window.south(),window.east(),window.north());
+        int zoom=(int)Math.floor(window.zoom()==null?13:window.zoom());
+        double tile=360/Math.pow(2,Math.max(1,zoom-2));
+        // Fixed world grid, not a grid derived from the current viewport width. Large windows
+        // are coarsened instead of truncating stores; adjacent requests reuse the same tiles.
+        while ((Math.ceil((bounds.east()-bounds.west()+.04)/tile)+2)
+                *(Math.ceil((bounds.north()-bounds.south()+.04)/tile)+2)>32) tile*=2;
+        int west=(int)Math.floor((bounds.west()-.02)/tile),east=(int)Math.floor((bounds.east()+.02)/tile);
+        int south=(int)Math.floor((bounds.south()-.02)/tile),north=(int)Math.floor((bounds.north()+.02)/tile);
+        var points=new LinkedHashMap<String,MapPoint>();
+        for(int x=west;x<=east;x++)for(int y=south;y<=north;y++) {
+            double unit=tile; int tx=x,ty=y;
+            var batch=queryCache.read(scope.access().tenantId(),"map-tile",
+                    mapKey(scope,f,List.of(unit,tx,ty)),10,
+                    new tools.jackson.core.type.TypeReference<List<MapPoint>>() {},
+                    () -> streetTile(f,unit,tx,ty));
+            for(var point:batch) {
+                double margin="WGS84".equals(point.coordinateSystem())?.02:0;
+                var box=point.bounds();
+                if(window.west()==null || box.east()+margin>=window.west()&&box.west()-margin<=window.east()
+                        &&box.north()+margin>=window.south()&&box.south()-margin<=window.north())points.put(point.id(),point);
+            }
+        }
+        var visible=List.copyOf(points.values());
+        return new MapResult(stats.total(),stats.located(),visible.stream().mapToLong(MapPoint::count).sum(),stats.bounds(),visible,"STORE");
+    }
+    private List<MapPoint> streetTile(Filter f,double tile,int x,int y) {
+        // Half-open source-coordinate tiles avoid duplicate WGS84/GCJ02 edge points. The
+        // viewport selects an extra 0.02-degree ring; display conversion remains client-side.
+        String where=f.sql()+" AND "+LOCATED+" AND s.longitude>=? AND s.longitude<? AND s.latitude>=? AND s.latitude<?";
+        var args=new ArrayList<Object>(f.args());
+        args.add(x*tile);args.add((x+1)*tile);args.add(y*tile);args.add((y+1)*tile);
+        long count=jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+where,Long.class,args.toArray());
+        boolean exact=count<=100;
+        String gx=exact?"s.longitude":"FLOOR(s.longitude/?)",gy=exact?"s.latitude":"FLOOR(s.latitude/?)";
+        var parameters=new ArrayList<Object>();
+        if(!exact){parameters.add(tile/8);parameters.add(tile/8);}
+        parameters.addAll(args);
+        return jdbc.query("SELECT "+gx+" gx,"+gy+" gy,s.coordinate_system,COUNT(*) amount,MIN(s.id) store_id,MIN(s.name) name,"
+                +"AVG(s.longitude) lng,AVG(s.latitude) lat,SUM(q.pool_type='PRIVATE') private_count,"
+                +"SUM(q.cooperation_status='COOPERATED') cooperated_count,MIN(s.longitude) west,MAX(s.longitude) east,"
+                +"MIN(s.latitude) south,MAX(s.latitude) north"+FROM+" WHERE "+where
+                +" GROUP BY gx,gy,s.coordinate_system ORDER BY gx,gy,s.coordinate_system",(rs,n)->{
+                    long amount=rs.getLong("amount");String system=rs.getString("coordinate_system");
+                    return new MapPoint(system+":"+(exact?"point":"grid:"+tile)+":"+rs.getString("gx")+":"+rs.getString("gy"),
+                            amount==1?rs.getString("store_id"):null,amount==1?rs.getString("name"):null,
+                            rs.getDouble("lng"),rs.getDouble("lat"),system,amount,rs.getLong("private_count"),rs.getLong("cooperated_count"),
+                            new MapBounds(rs.getDouble("west"),rs.getDouble("south"),rs.getDouble("east"),rs.getDouble("north")),null,null);
+                },parameters.toArray());
+    }
+}

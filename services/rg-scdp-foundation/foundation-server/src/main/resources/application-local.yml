@@ -1,0 +1,48 @@
+# 本机独立环境；连接本机中间件，凭据由启动进程提供。
+server:
+  port: 26892
+spring:
+  datasource:
+    url: "${DB_URL:jdbc:mysql://localhost:3306/rigour_settings?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=DISABLED&allowPublicKeyRetrieval=true}"
+    username: "${DB_USERNAME}"
+    password: "${DB_PASSWORD}"
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+  config:
+    import: "optional:nacos:rigour-common.yml,optional:nacos:${spring.application.name}.yml"
+  cloud:
+    nacos:
+      server-addr: "${NACOS_SERVER_ADDR:localhost:8848}"
+      config:
+        enabled: true
+        namespace: "${NACOS_NAMESPACE:local}"
+      username: "${NACOS_USERNAME}"
+      password: "${NACOS_PASSWORD}"
+      discovery:
+        namespace: "${NACOS_NAMESPACE:local}"
+        register-enabled: true
+  data:
+    redis:
+      host: "${REDIS_HOST:localhost}"
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD}"
+  flyway:
+    enabled: true
+    locations: classpath:db/migration,classpath:db/bootstrap
+    validate-on-migrate: true
+    baseline-on-migrate: false
+    clean-disabled: true
+    out-of-order: false
+  application:
+    name: "rigour-business-settings-service"
+rocketmq:
+  name-server: "${ROCKETMQ_NAME_SERVER:localhost:9876}"
+rigour:
+  supply-authorization:
+    iam-base-url: "http://rigour-tenant-iam-service"
+  context:
+    trust:
+      active-key-id: "v1"
+      keys-base64:
+        v1: "${RIGOUR_CONTEXT_TRUST_KEY_V1}"

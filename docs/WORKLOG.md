@@ -1,5 +1,223 @@
 # 工作日志
 
+## 2026-08-09 - 真机回归后的拜访权限与执行页状态机修复
+
+### 问题与根因
+
+- 真机日志确认拜访详情和结果保存为 200，但录音会话与当日轨迹查询为 403；工作日签退 409 是服务端正确阻止“存在进行中拜访时结束工作日”。
+- IAM V30/V31 已登记轨迹与录音权限，却只自动授予租户超级管理员；普通销售角色虽然已有 `sales:visit:own:write`，仍没有新增能力，导致拜访无法录音并进一步无法离店。
+- H5 将录音会话加载成功作为按钮启用条件，却没有可恢复权限错误；拜访结果保存后按钮文案不变；到店签到与离店签退同时以禁用按钮呈现，无法表达真实状态和下一步。
+
+### 修复结果
+
+- 新增 IAM V32：以既有 `sales:visit:own:write` 授权作为 H5 销售角色判据，补授 `sales:track:own:read`、`sales:recording:own:read`、`sales:recording:own:write`，不依赖角色名称且不扩散管理端权限；同时递增租户策略版本令旧会话失效。
+- 拜访执行页重构为“已到店 → 拜访记录 → 完成离店”状态流；到店只显示为事实，不再同时出现两个灰色签到/签退按钮。
+- 底部只保留一个上下文主操作：重新加载录音权限、开始/停止录音、填写或保存记录、完成拜访并离店；录音加载失败提供明确错误和重试。
+- KP、联系电话、合作意向与沟通纪要保存成功后显示保存时间和摘要；仅再次修改时出现“保存修改”，未保存修改会阻止离店，避免用户误以为新内容已归档。
+- 录音显示已上传时长、规则要求、剩余秒数和片段列表；录音/上传进行中阻止离开页面。390×844 Mock 视觉 QA 修复了卡片按钮与固定操作栏重复、遮挡以及小字号问题。
+
+### 验证边界
+
+- Workbench 新增 3 项拜访页状态测试，覆盖进行中动作互斥、材料齐全后的离店主操作、权限失败恢复；ESLint、vue-tsc、70 项 Vitest 与 Vite 生产构建通过。
+- Platform 全量 46 模块 `./mvnw verify` 与 5 项架构门禁通过；本机无 Docker，MySQL 顺序迁移和普通销售角色实际授权仍需部署 IAM 后验证。
+- V32 生效后必须重启 IAM/Flyway，并让销售重新进入飞书工作台获取新会话；只重启 Sales Work 或刷新旧页面不能消除 403。
+
+## 2026-08-09 - 销售拜访执行、录音与轨迹恢复闭环
+
+### 实施计划
+
+1. 复核 H5 → Gateway → Sales Work 的创建拜访、录音、结果、签退和轨迹链路，修复页面仍停留在能力演示/骨架的入口。
+2. 拜访结果由服务端主写，KP 称呼、电话和合作意向必填；签退前由服务端校验结果、停留时长、位置和固化拜访规则要求的录音时长。
+3. 录音采用飞书 `RecorderManager` 单段10分钟自动切片续录；H5通过`FileSystemManager.readFile`读取临时音频后走同源HTTPS multipart，片段携带客户端幂等标识；元数据落Sales Work，开发使用文件系统，生产通过同一`FileStorage`端口切换腾讯云COS。
+4. 定位采样从考勤页面局部生命周期提升为应用级 Store 会话；免登后若服务端工作日仍为 ACTIVE 自动恢复，页面跳转不停止，工作日签退/登出才停止。
+5. 当日轨迹从服务端定位点和签到/签退 Punch 生成高德 GCJ-02 轨迹图；地图配置不可用时保留时间线降级。
+6. 增加拜访单一进行中约束、录音重试幂等、上传时序校验和前后端回归测试；完成 Maven、ESLint、TypeScript、Vitest 和生产构建门禁。
+
+### 完成结果
+
+- H5 拜访页已支持真实飞书现场录音、停止后自动上传、失败重试、片段列表与规则最低时长提示；不再以 Mock 模式作为录音按钮启用条件。
+- 新增 KP 称呼、电话号码、合作意向和结果备注表单；前三项由前后端共同校验，服务端拒绝未保存结果或未满足录音规则的拜访签退。
+- 录音上传新增 `clientClipId` 幂等键和 Flyway V4；同键同内容重放返回原片段，同键不同内容拒绝。客户端时长与起止时间只记为上传事实，`verified_total_duration_ms` 保持 0，等待后续媒体验证/人工复核。
+- 同一销售只能存在一个 `CHECKED_IN` 拜访；创建时锁定销售画像并检查进行中拜访，避免并发重复到店；存在进行中拜访时服务端同时拒绝工作日签退，防止考勤先结束而拜访悬挂。
+- 新增腾讯云 COS `FileStorage` 实现，支持启动时提供临时凭据、连接/读取超时、服务端加密和租户对象键隔离；当前未实现 STS 自动续期，生产先使用最小权限专用 CAM 长期密钥。默认文件系统用于本地/共享持久卷，生产必须显式切换 COS。
+- COS 配置已按安全属性拆分：存储类型、地域、Bucket、大小限制、超时和 SSE 开关保存在 application/Nacos；只有 `SecretId`、`SecretKey` 和可选临时 `SessionToken` 由部署 Secret 注入，并新增创建、最小权限和验收指引。
+- 定位采样已改为应用级会话：签到启动、应用刷新自动恢复、页面跳转保持、工作日签退和登出停止。首页展示真实进行中拜访，不再显示“接口待接入”占位。
+- 当日轨迹接口与地图展示保持服务端事实驱动；飞书定位固定使用 GCJ-02，与高德底图一致。
+
+### 验证与边界
+
+- Sales Work 及依赖模块编译、可运行单元/上下文测试通过；本机无 Docker，新增 MySQL V3/V4 迁移、录音幂等和完整拜访集成测试仍按 `disabledWithoutDocker` 跳过，不能记为数据库验收通过。
+- Workbench ESLint、vue-tsc、67 项 Vitest 测试和 Vite 生产构建通过；Platform 46 个 reactor 模块全量 `./mvnw verify` 与 5 项架构门禁通过。
+- 真实飞书`FileSystemManager.readFile`、10分钟自动续段、前后台切换、移动网络重试、高德Key、共享DEV Gateway/IAM V29～V31、COS Bucket/CAM/SSE配置仍需部署环境与真机验收；当前H5经后端上传COS，不需要开放浏览器CORS。自动化测试不替代这些外部验收。
+- 录音 AI 真实性/服务端媒体时长验证、ASR、主管复核和“最终有效拜访”结论不在本切片伪造；当前只完成可上线采集与待复核事实链路。
+
+## 2026-08-08 - 销售工作阶段 3 前置维护 API、重新签到与当日轨迹
+
+### 实施计划
+
+1. 前置开发：merchant-crm-service 尚为空壳，Sales Work 的身份绑定、销售画像、外勤/拜访规则、CRM 门店与归属投影没有任何写入方，H5 无法联调。按 V18 已登记的“销售管理”权限模型，在 Sales Work 内新增 `/api/v1/sales/admin` 维护 API（身份绑定、画像、规则发布、门店投影、归属），门店/归属投影写入标注为 CRM 事件消费者上线前的临时前置，消费者投产后下线。
+2. 缺陷修复：签退后同一业务日禁止再次签到导致“考勤一直已签退、无法签到、无法拜访”。改为签退（FINISHED）后允许重新签到：重开同一工作日聚合、新建定位会话、Punch 追加 CHECK_IN，可验证工作时长按最近一次签到起算并累加，日结 summary 版本递增，不改写历史。
+3. 功能补齐：新增本人当日轨迹查询 API（定位点 + 签到/签退 Punch 打点），Workbench 轨迹页接入高德 JS API 地图展示轨迹线与打点，无 Key 时降级为时间序列表。
+4. Workbench 修复：考勤页 FINISHED 状态展示“重新签到”；发起拜访前显式校验工作日 ACTIVE，否则引导先签到。
+5. IAM 新增 V30 登记 `sales:track:own:read`（H5）与 `sales:profile:write`、`sales:identity:bind`、`sales:store-projection:write`、`sales:assignment:write`（销售管理），沿用 V29 模式授予租户超管联调；不改写历史迁移。
+6. 每个切片完成后执行定向 Maven 测试与 Workbench 门禁（lint/typecheck/test/build），全部通过后停止并汇报残余风险。
+
+### KPI 边界
+
+- 本阶段仍不计算绩效指标；重新签到只追加可追溯事实（Punch、会话、summary 版本），verifiedWorkMinutes 是事实累计，不是考勤结论。
+
+### 完成结果
+
+- 新增 `/api/v1/sales/admin` 维护 API：身份绑定（`sales:identity:bind`）、销售画像（`sales:profile:write`）、外勤/拜访规则版本与发布（`sales:policy:write`+`sales:policy:publish`，含适用范围）、门店投影与归属（`sales:store-projection:write`/`sales:assignment:write`，标注临时前置）。所有写入幂等覆盖或版本递增，审计留痕且不含经纬度。
+- 签退（FINISHED）后允许重新签到：`sales_work_day` 条件更新重开为 ACTIVE，保留首次签到时间与累计工时，新建定位会话，追加 CHECK_IN Punch，Outbox 追加 `SalesWorkDayReopened`；非 FINISHED（如复核中）仍拒绝。签退工时按最近一次签到起算并与历史段累计，日结 `summary_version` 递增不改写历史。
+- 新增本人当日轨迹 API `GET /api/v1/sales/me/work-days/{date}/track`（`sales:track:own:read`），返回定位点与签到/签退打点，仅限本人工作日。
+- IAM 新增 V30 登记 5 项权限并沿用 V29 模式补授租户超管；未改写历史迁移。
+- Workbench：考勤页 FINISHED 展示“重新签到”；发起拜访前显式校验工作日 ACTIVE，否则提示并引导至考勤页；轨迹页接入高德 JS API 地图（轨迹线+打卡打点，`VITE_AMAP_JS_KEY`/`VITE_AMAP_SECURITY_CODE` 注入），未配置 Key 或加载失败时降级为时间线视图；新增 `loadTrack` store 与契约类型。
+- 运行时缺陷修复：`JdbcSalesOutboxStore.append` 聚合版本误固定查询 `sales_work_day`，`SALES_VISIT` 聚合（创建/签退拜访）查不到行抛 `EmptyResultDataAccessException` 导致 500。改为按聚合类型路由版本表（SALES_WORK_DAY/SALES_VISIT），聚合行缺失记 0 不升级为业务异常；拜访集成测试补充 Outbox 写入断言。
+
+### 验证记录
+
+- 后端：`sales-work-service -am` 编译与测试通过；Spring 上下文测试（含新增 Admin Service/Repository/Controller 装配）通过；`RestAmapPoiClientTest` 3 项通过。
+- 本机无 Docker，Testcontainers 集成测试（含新增重开/轨迹 2 项、Admin 3 项）按 `disabledWithoutDocker` 跳过，未执行真实 MySQL 闭环；IAM V30 未做空库顺序迁移验证。
+- Workbench：ESLint、vue-tsc、62 项测试、Vite build 通过。
+
+### 已知边界
+
+- 集成测试需在有 Docker 的环境执行 `./mvnw -pl services/rg-scdp-sales/sales-server -am test` 后方可视为数据库闭环验收。
+- 地图坐标按服务端保存值原样渲染；飞书定位坐标系与高德底图（GCJ-02）若不一致，需服务端统一转换（当前阶段未做）。
+- 门店/归属投影维护 API 是临时前置；CRM 服务与事件消费者投产后应下线并删除对应权限资源。
+- Portal 销售管理页面仍是骨架，本阶段只交付 API 层；页面接入另行排期。
+
+## 2026-08-06 - 销售工作阶段 0 至阶段 2 纵向闭环实施
+
+### 实施计划
+
+1. 以销售专项设计 V1.1 和跨仓库接口约定为基线，冻结阶段 1、阶段 2 的上下文、客户目标和外勤考勤 API。
+2. 明确工作日、定位会话、幂等、审计、Outbox、租户隔离和 DataScope 约束；不改写已存在的 Sales Work Flyway V1。
+3. 阶段 1 实现真实销售上下文、当前规则和 CRM 最小只读目标投影查询，并接入 Workbench。
+4. 阶段 2 实现签到、定位批量上报、签退和本人工作日查询，并接入 Workbench。
+5. 每个阶段完成后执行代码评审、架构边界检查、自动化测试和静态检查；当前阶段自审通过后才进入下一阶段。
+6. 阶段 2 自审通过后停止，不进入拜访、录音、COS、AI、HR、BI 或 KPI 实现，等待负责人检查。
+
+### KPI 边界
+
+- 阶段 0 至阶段 2 不创建绩效 KPI，不在 Sales Work 或前端计算经营指标、排名、提成或绩效结论。
+- 只沉淀可追溯的销售工作事实和运行摘要；完整指标字典、公式、版本、负责人和数据截至时间由 Analytics BI 后续维护。
+- 所有后续 KPI 必须从领域标准事实计算，不能由 Portal 或 Workbench 临时跨服务拼装。
+
+### 当前阶段
+
+- 阶段 0：已完成并通过自审；未改写 Flyway V1，未引入第二套 KPI 或业务事实来源。
+- 阶段 1：已完成并通过自审；真实上下文、规则、CRM门店目标和H5权限已接通，Workbench 已消费服务端结果。
+- 阶段 2：已完成并通过自审；已停止继续进入拜访、录音、COS、AI、HR、BI 或 KPI 阶段，等待负责人验收。
+
+### 阶段 1 自审记录
+
+- 后端新增版本化 `SalesWorkApi` 只读契约、`sales_identity_projection` V2 迁移、身份/销售画像/外勤规则/CRM归属投影 JDBC 查询和标准 `ApiResponse` Controller。
+- IAM 新增 V23，只登记 `sales:context:read`、`sales:visit-target:read`、`sales:work-day:write`、`sales:location:write` 四项最小权限；未修改 V18 及之前历史迁移。
+- Workbench 的 `X-Tenant-Id` 已优先读取当前登录会话，首页和客户门店页通过 API core 读取真实销售上下文与目标；没有新增销售业务 mock 或可编辑门店主档。
+- 评审结果：接口路径、权限码、租户边界、数据主权和 KPI 边界一致；修复了 `JdbcSalesWorkQueryRepository` 被 Spring 代理时的 final 类问题；无 `git diff --check` 问题。
+- 验证结果：Workbench `pnpm typecheck`、53 项测试、`pnpm build` 通过；Sales Work Flyway 2 迁移/31 张表 Testcontainers 通过；IAM Flyway 23 迁移、15 项集成测试通过。
+- 未验证项：当前未连接共享 DEV、真实飞书容器或 Gateway，以上通过不等于跨服务运行时验收。
+
+### 阶段 2 自审记录
+
+- 后端实现了签到、定位批量上报、定位中断证据、签退和本人工作日查询；状态变更由服务端事务和数据库条件更新控制，规则版本从签到时固化，后续定位与签退使用固化版本。
+- 签到成功后才创建定位会话；签退成功后关闭定位会话；页面隐藏、权限关闭或定位失败只追加 `sales_work_interruption`，不把定位中断直接判定为旷工或绩效扣减。
+- 所有移动端写命令均有幂等键或设备事件号；服务端保存请求哈希，支持同请求重放，拒绝同键不同请求，并对定位设备事件做租户内去重。跨非法工作日状态和跨租户查询由服务端拒绝。
+- 工作日、Punch、定位点、中断、日结候选、Outbox 和审计写入同一 Sales Work 数据库事务；日结状态为 `PENDING_REVIEW` 候选，不写 HR 正式考勤。审计不保存经纬度、Token 或录音正文。
+- Workbench 已改为“服务端签到成功后启动持续定位、服务端签退成功后停止定位”，首页、考勤页和轨迹页读取服务端工作日事实；浏览器 Mock 只模拟飞书客户端能力，不模拟 Sales Work 业务写入。
+- KPI 自审通过：阶段 0～2 没有销售额、排名、提成、有效拜访率、转订单率或绩效结论计算；`verifiedWorkMinutes`、定位点数、中断数和证据质量仅是可追溯事实/运行摘要，后续指标仍必须由 BI 按指标字典计算。
+- 验证结果：Sales Work 定向 Maven 测试 3 项通过（迁移、Spring 上下文、隔离 MySQL 8.4 真实闭环）；Workbench `pnpm typecheck`、56 项测试和 `pnpm build` 通过；阶段 1 已验证的 IAM Flyway V23/15 项测试保持通过；`git diff --check` 和架构边界静态检查通过。
+- 自审结论：阶段 2 退出条件满足，当前停止开发并等待负责人明日验收。
+- 明确残余：尚未做共享 DEV、Gateway、真实飞书真机、COS、HR/BI 跨服务验收；普通销售角色仍需由 IAM 业务配置显式授予新增 H5 权限；当前目标查询已落地 CRM 门店纵向切片，客户总部/无门店目标需要 CRM 客户投影契约后再扩展；拜访、录音、AI、复核管理端和 KPI 尚未实现。
+
+## 2026-08-06 - 租户菜单配置四层权限模型落地
+
+### 实施计划
+
+1. 保留平台`iam_resource`/`iam_resource_ui`作为唯一功能资源事实，不开放租户修改路由、权限编码和资源类型。
+2. 新增租户菜单展示覆盖与无路由自定义分组，以套餐资源作为租户可配置上限。
+3. 将导航计算收口为有效资源、有效订阅、租户启用配置和用户角色授权的交集。
+4. 增加`iam:menu:read`/`iam:menu:write`及系统设置菜单入口，补齐租户越权、分组和覆盖配置测试。
+5. Portal增加菜单管理页面、路由白名单和角色树父级授权修复，并同步V2.1与工程文档。
+
+### 完成结果
+
+- 新增IAM V22，建立`iam_tenant_menu_config`和`iam_tenant_menu_group`；历史V1～V21未改写。
+- 租户可以配置套餐内菜单的名称、图标、排序、显示状态和自定义分组，不能创建可执行页面、按钮或API资源。
+- 平台停用资源时租户不能强制开启；隐藏父菜单或分组时不会把子菜单提升到导航根级继续显示。
+- 普通角色仍需独立授权；角色树保存半选父节点，避免只授权子页面造成菜单层级丢失。
+- IAM V1～V22在MySQL 8.4顺序迁移成功，平台`./mvnw verify -q`通过；Portal lint、typecheck、42项测试和生产构建通过。
+
+### 当前边界
+
+- V22仅完成本地代码和隔离数据库验证，尚未发布共享DEV，也未重启现有服务。
+- 平台资源发布版本、发布前routeKey/Capability校验和回退仍属于V2.1后续能力。
+- 本轮不提交或推送，保留三个仓库既有未提交工作。
+
+## 2026-08-06 - 飞书销售工作台入口与H5骨架纠正
+
+- 新增IAM V21，不改写V18～V20，将`FEISHU_SALES`从错误的供应链销售管理内部路由纠正为外部飞书应用，受控启动页恢复为`/sales-workbench`。
+- Portal恢复独立启动页，仅负责校验并打开飞书H5地址；供应链`/supply-chain/sales`继续只承载主管销售管理后台。
+- `rigour-sales-workbench`按销售一天的工作流补齐今日总览、外勤考勤、客户门店、四阶段拜访、录音证据、轨迹/拜访/证据记录、补卡申诉、隐私授权和个人中心页面骨架。
+- 缺少后端API的区域不伪造业务数据；浏览器Mock只验证飞书定位和录音能力，正式考勤与拜访事实仍由Sales Work主写。
+- Portal 40项测试、Workbench 53项测试及两端lint/typecheck/build通过；IAM V1～V21在隔离MySQL连续迁移成功，平台全量验证结果见本次交付记录。
+- 共享DEV备份后由V20升级至V21，未重启现有服务；备份位于`/opt/rigour-dev/backups/iam-v21-feishu-entry-20260806T1850/rigour_iam_before_v21.sql.gz`，权限`0600`。
+
+## 2026-08-06 - 供应链V2.1二三级菜单与飞书入口收口
+
+- 新增IAM V20，不改写V18/V19，补齐ERP、CRM、订单管理、城市运营、BI数据看板、人事与绩效、渠道代理、外部集成与数据同步、业务设置的101个菜单/页面资源。
+- ERP按商品主数据、供应商、采购、仓库、库存、成本结算分组；CRM只保留客户商家、门店、客户归属和信用政策，品牌主数据归ERP单一维护。
+- Portal新增90个领域分组/页面的完整routeKey注册和受控页面挂载；缺失后端API的页面只展示职责边界，不制造模拟业务数据。
+- 侧栏宽度调整为280px，一级、二级和三级菜单统一使用白色加粗文本并提高悬停、选中与分隔层级对比度。
+- V20当时将`FEISHU_SALES`门户卡片改为内部路由`/supply-chain/sales`；该入口判断随后被确认不合理，并已由上方V21恢复为独立飞书H5启动页。
+- Portal lint、typecheck、40项测试和生产构建通过；平台`./mvnw -B verify`全量46个Reactor项目通过，IAM V1～V20在隔离MySQL连续迁移成功。
+- 共享DEV备份后由V19升级至V20，核验为260个有效资源、212条UI资源和233条套餐资源关系；未重启现有服务。备份位于`/opt/rigour-dev/backups/iam-v20-complete-navigation-20260806T1820/rigour_iam_before_v20.sql.gz`，权限`0600`。
+
+## 2026-08-06 - 供应链V2.1菜单与导航视觉收口
+
+- 新增IAM V19，在不改写V18和稳定资源ID的前提下，将供应链一级域对齐为供应链首页、ERP、CRM、订单管理、销售管理、城市运营、BI数据看板、人事与绩效、渠道代理、外部集成与数据同步、业务设置。
+- 订单域从早期“订货宝菜单镜像”收口为订单工作台、订单接入、订单中心、履约编排和售后管理；旧镜像统计页退出正式侧栏但保留原资源与直达路由兼容。
+- Portal侧栏改为数据库驱动的清晰业务域导航：提高对比度和点击面积，只展开当前路由分支，统一使用Element Plus图标并强化活动层级。
+- Portal lint、typecheck、37项测试和生产构建通过；IAM V1～V19在隔离MySQL连续迁移成功，IAM 28项测试通过。
+- 共享DEV在备份后从正确V18升级至V19，未重启现有服务；备份位于`/opt/rigour-dev/backups/iam-v19-navigation-20260806T1730/rigour_iam_before_v19.sql.gz`，权限`0600`。
+
+## 2026-08-06 - 共享DEV IAM V18冲突处置
+
+- 共享DEV曾被误执行同号迁移`V18__rename_outbound_logistics_menus.sql`，与当前销售管理V18发生校验和冲突。
+- 经授权先备份完整`rigour_iam`，确认错误迁移只修改2个订单菜单和1个租户权限版本；随后精确回退3条数据并删除对应的单条Flyway历史，未使用`repair`掩盖差异。
+- 使用当前完整迁移目录重新执行Flyway，`V18__iam_sales_management_and_feishu_app.sql`已成功成为共享DEV的V18，校验和为`811188194`。
+- 共享DEV验证结果：46个销售新增资源、39个销售routeKey、`FEISHU_SALES`为`ACTIVE`且目标为`/sales-workbench`；原“出库发货”和“发货单”菜单已恢复。
+- 操作前备份位于服务器`/opt/rigour-dev/backups/iam-v18-conflict-20260806T1700/rigour_iam_before_v18_replacement.sql.gz`，权限`0600`。
+
+## 2026-08-06 - 飞书销售工作台与销售管控架构落地
+
+### 实施计划
+
+1. Sales Work 接入独立数据库基础依赖，并以新增 Flyway V1 建立规则、销售组织投影、H5打卡、定位、拜访、录音、复核和日结表。
+2. IAM 通过新增迁移把“销售监管”演进为数据库驱动的销售管理三级菜单，登记页面和敏感操作 Capability。
+3. 启用 `FEISHU_SALES` 门户应用卡片，目标只进入受控H5引导页，不在PC端复制现场作业。
+4. Portal 注册与IAM routeKey严格对应的销售页面骨架；缺失API不生成模拟业务数据。
+5. 飞书H5改为签到后开始定位、签退后停止，并增加CRM客户门店和当前规则入口。
+6. 分别执行平台 Maven、Portal 和 Workbench 质量门禁；初始架构落地阶段不发布共享DEV，后续IAM V18经单独授权发布，真实飞书、COS和跨服务接口仍另行验收。
+
+### 当前边界
+
+- 初始架构落地阶段不连接或修改共享DEV数据库、Nacos和运行服务；后续IAM V18发布见上方独立处置记录，源码存在仍不等于其他领域迁移已执行。
+- 不创建可编辑的Sales Work门店主档，CRM投影只读，历史拜访只保存不可变快照。
+- Sales Work只生成销售工作日结候选；HR正式考勤和薪酬仍由HR/Payroll主写。
+- 本轮不提交或推送三个仓库，保留平台仓库既有未跟踪`handoff.md`。
+
+### 完成结果
+
+- Sales Work V1 在一次性 MySQL 8.4 中迁移成功，共30张领域表；测试同时断言不存在可编辑的`sales_store`门店主表。
+- IAM V18 在V1～V18空库顺序迁移中成功，登记销售管理7个分组、30个页面、9个API Capability，并启用`FEISHU_SALES`受控门户卡片。
+- Portal完成销售管理三级路由、数据库routeKey白名单、页面职责骨架、飞书应用卡片和H5引导页；36项测试通过。
+- Workbench增加客户门店和当前规则入口，考勤页改为签到后定位、签退后停止；53项测试通过。
+- `./mvnw -B verify`全量46个Reactor项目全部成功；IAM 28项、Sales Work 2项和架构门禁5项均通过。
+- Portal和Workbench的lint、typecheck、test、build全部通过；初始质量门禁未启动任何共享服务，IAM V18后续通过一次性Flyway容器发布，未重启服务器现有服务。
+
 ## 2026-08-01 - OIDC退出会话收口
 
 - IAM退出处理器兼容OIDC退出令牌及原登录主体两种会话来源，成功撤销IAM会话、授权记录和Refresh Token，并输出不含凭据的中文诊断日志。
@@ -211,7 +429,7 @@
 
 ### 完成结果
 
-- Gateway 只保留 `services/rigour-api-gateway`。
+- Gateway 只保留 `services/rg-scdp-gateway/gateway-server`。
 - shared 只保留并聚合 `core/context/logging/audit/idempotency/outbox/cache/file` 八个模块。
 - `rigour-platform-starter` 只传递 context、core、logging、Web、Validation 和 Actuator。
 - audit/idempotency/outbox/cache/file 均为按需契约；无共享 JPA 实体、默认空实现或自动启用的无效切面。

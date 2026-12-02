@@ -1,0 +1,52 @@
+server:
+  port: 26883
+
+spring:
+  flyway:
+    locations: classpath:db/migration,classpath:db/bootstrap
+  application:
+    name: rigour-merchant-crm-service
+  profiles:
+    active: local
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when_authorized
+
+logging:
+  level:
+    com.rigour: INFO
+
+rigour:
+  query-cache:
+    enabled: ${QUERY_CACHE_ENABLED:true}
+    namespace: ${QUERY_CACHE_NAMESPACE:${spring.profiles.active:local}:${NACOS_NAMESPACE:default}:crm}
+    command-timeout-ms: ${QUERY_CACHE_COMMAND_TIMEOUT_MS:500}
+    max-entry-bytes: 2097152
+    max-tenant-bytes: 33554432
+    max-concurrent-loads: 16
+  hr:
+    # CRM 只读取 HR 员工主档做人员归属解析，IAM 不再承载人员主数据。
+    base-url: ${RIGOUR_HR_BASE_URL:http://rigour-hr-payroll-service}
+  business-settings:
+    # CRM 通过公共客户端批量补齐明确白名单字典；服务不可用不阻断主数据落库。
+    base-url: ${RIGOUR_BUSINESS_SETTINGS_BASE_URL:http://rigour-business-settings-service}
+  integration:
+    base-url: ${RIGOUR_INTEGRATION_BASE_URL:http://rigour-integration-migration-service}
+    http:
+      connect-timeout: ${RIGOUR_INTEGRATION_CONNECT_TIMEOUT:3s}
+      read-timeout: ${RIGOUR_INTEGRATION_READ_TIMEOUT:120s}
+  crm:
+    dhb:
+      # 客户数据单页过大会拖慢Integration和订货宝响应；默认小批量换稳定性，最大500。
+      page-size: ${RIGOUR_CRM_DHB_PAGE_SIZE:100}
+  context:
+    trust:
+      active-key-id: v1
+      keys-base64:
+        v1: ${RIGOUR_CONTEXT_TRUST_KEY_V1:}

@@ -1,0 +1,805 @@
+package com.rigour.merchant.infrastructure.persistence.repository;
+
+import static org.assertj.core.api.Assertions.*;
+import com.rigour.merchant.api.v1.model.StoreModels.*;
+import com.rigour.merchant.application.service.StoreScope;
+import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
+import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
+import com.rigour.shared.context.AuthorizationDeniedException;
+import com.rigour.shared.core.exception.StateConflictException;
+import java.math.BigDecimal;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.*;
+import org.flywaydb.core.Flyway;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.*;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.*;
+
+class JdbcStorePoolStoreTest {
+    static final MySQLContainer<?> MYSQL=new MySQLContainer<>("mysql:8.4");
+    static JdbcTemplate jdbc;
+    static JdbcStorePoolStore store;
+    static TransactionTemplate tx;
+    String tenant;
+    static final String VERSION="TEST-2026";
+    static final AdminDivisionCatalog CATALOG=new AdminDivisionCatalog(VERSION,"isolated test fixture","test-only",List.of(
+            new AdminDivisionCatalog.Node("330000","浙江省","PROVINCE",null,"EAST"),
+            new AdminDivisionCatalog.Node("330100","杭州市","PREFECTURE","330000",null),
+            new AdminDivisionCatalog.Node("330105","拱墅区","COUNTY","330100",null),
+            new AdminDivisionCatalog.Node("330106","西湖区","COUNTY","330100",null),
+            new AdminDivisionCatalog.Node("330200","宁波市","PREFECTURE","330000",null),
+            new AdminDivisionCatalog.Node("330203","海曙区","COUNTY","330200",null),
+            new AdminDivisionCatalog.Node("320000","江苏省","PROVINCE",null,"EAST"),
+            new AdminDivisionCatalog.Node("320100","南京市","PREFECTURE","320000",null),
+            new AdminDivisionCatalog.Node("320102","玄武区","COUNTY","320100",null),
+            new AdminDivisionCatalog.Node("110000","北京市","PROVINCE",null,"NORTH"),
+            new AdminDivisionCatalog.Node("110101","东城区","COUNTY","110000",null),
+            new AdminDivisionCatalog.Node("440000","广东省","PROVINCE",null,"SOUTH"),
+            new AdminDivisionCatalog.Node("441900","东莞市","PREFECTURE","440000",null),
+            new AdminDivisionCatalog.Node("420000","湖北省","PROVINCE",null,"CENTRAL"),
+            new AdminDivisionCatalog.Node("429004","仙桃市","COUNTY","420000",null),
+            new AdminDivisionCatalog.Node("620000","甘肃省","PROVINCE",null,"NORTHWEST"),
+            new AdminDivisionCatalog.Node("620100","兰州市","PREFECTURE","620000",null),
+            new AdminDivisionCatalog.Node("620102","城关区","COUNTY","620100",null)));
+    @BeforeAll static void setup(){
+        String url=System.getenv("CRM_STORE_TEST_JDBC_URL");
+        if(url!=null&&!url.matches("jdbc:mysql://[^/]+/crm_map_test_[a-f0-9]+(?:\\?.*)?"))throw new IllegalArgumentException("Only isolated crm_map_test schemas are allowed");
+        if(url==null)MYSQL.start();
+        var ds=url==null?new DriverManagerDataSource(MYSQL.getJdbcUrl()+"?connectionTimeZone=UTC",MYSQL.getUsername(),MYSQL.getPassword()):
+                new DriverManagerDataSource(url,System.getenv("CRM_STORE_TEST_DB_USER"),System.getenv("CRM_STORE_TEST_DB_PASSWORD"));
+        Flyway.configure().dataSource(ds).locations("classpath:db/migration", "classpath:db/bootstrap")
+                .baselineOnMigrate(false).outOfOrder(false).cleanDisabled(true).load().migrate();
+        jdbc=new JdbcTemplate(ds);store=new JdbcStorePoolStore(jdbc);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
+    }
+    @AfterAll static void stopContainer(){if(MYSQL.isRunning())MYSQL.stop();}
+    @BeforeEach void tenant(){tenant=UUID.randomUUID().toString();inTx(()->{store.publishPolicy(national("crm:store:manage","1"),new com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish(0,UUID.randomUUID().toString(),24,7,60,48,60,24,"测试初始规则"));return null;});}
+    <T>T inTx(Supplier<T> operation){return tx.execute(status->operation.get());}
+    StoreAccessView.Grant nationalGrant(){return new StoreAccessView.Grant("ALL",List.of(),false,true,List.of());}
+    StoreAccessView.Grant self(String city){return new StoreAccessView.Grant("SELF",List.of("10"),false,false,List.of(new StoreAccessView.Area(VERSION,city)));}
+    StoreScope scope(String action,String employee,List<StoreAccessView.Grant> grants,boolean limited,List<StoreAccessView.Area> ceiling,Map<String,List<String>> members){
+        return new StoreScope(new StoreAccessView(tenant,"account-"+employee,action,1,employee,"E"+employee,"测试员工"+employee,"10",Set.of(action),grants,limited,ceiling),CATALOG,members);
+    }
+    StoreScope national(String action,String employee){return scope(action,employee,List.of(nationalGrant()),false,List.of(),Map.of());}
+    StoreScope hangzhou(String action,String employee){return scope(action,employee,List.of(self("330100")),false,List.of(),Map.of());}
+    Query query(String view,String city){return new Query(view,null,null,null,city,null,null,null,null,null,null,20);}
+    String create(String area,String name){
+        var admin=national("crm:lead:review","1");
+        var lead=inTx(()->store.submit(admin,new LeadCommand(UUID.randomUUID().toString(),name,"测试地址"+name,area,new BigDecimal("120.1234567"),new BigDecimal("30.1234567"),"0571-00000000")));
+        return inTx(()->store.review(admin,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"隔离测试已知独立门店",null,true))).resultStoreId();
+    }
+    void claim(String id,StoreScope scope){long revision=store.detail(scope,id).revision();inTx(()->{store.claim(scope,id,new Claim(UUID.randomUUID().toString(),revision));return null;});}
+
+    Query workQuery(String view,String pool,String status,String phase,String protection){
+        return new Query(view,null,null,null,null,null,null,null,null,null,null,20,null,pool,status,phase,protection);
+    }
+    @Test void intakeMatchReusesExactStoreAndNeverDisclosesAnotherOwnersId() {
+        String id=create("330105","开发查重店");
+        var own=national("crm:lead:create","2");
+        var access=own.access();
+        var readable=new StoreScope(new StoreAccessView(access.tenantId(),access.userId(),access.action(),1,"2","E2","销售","10",Set.of("crm:lead:create","crm:pool:public-read","crm:pool:private-read"),access.grants(),false,List.of()),CATALOG,Map.of());
+        var poi=new Poi("BNEW","开发查重店","测试地址开发查重店",null,"080113","330105",new BigDecimal("120.1"),new BigDecimal("30.1"));
+        assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().storeId()).isEqualTo(id);
+        assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().state()).isEqualTo("PUBLIC");
+        var mixed=store.intakeCandidates(readable,List.of(poi,new Poi("B02","不重复","不同地址",null,"080113","330105",new BigDecimal("120.1"),new BigDecimal("30.1")),new Poi("B03",poi.name(),"改地址",null,"080113",poi.areaCode(),poi.longitude(),poi.latitude())));
+        assertThat(mixed).extracting(IntakeCandidate::state).containsExactly("PUBLIC","NEW","REVIEW");
+        claim(id,national("crm:pool:claim","2"));
+        assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().state()).isEqualTo("MINE");
+        var hidden=store.intakeCandidates(national("crm:lead:create","3"),List.of(poi)).getFirst();
+        assertThat(hidden.state()).isEqualTo("UNAVAILABLE");assertThat(hidden.storeId()).isNull();
+        assertThat(store.intakeCandidates(readable,List.of(new Poi("B02","不重复","不同地址",null,"080113","330105",new BigDecimal("120.1"),new BigDecimal("30.1")))).getFirst().state()).isEqualTo("NEW");
+    }
+    @Test void intakeBatchDeduplicatesBothExactKeysAndKeepsMultiAreaSuspectedMatches() {
+        var poi=poi("BDUAL","双键门店","独立地址");
+        String id=admit(poi).storeId();
+        var base=national("crm:lead:create","2").access();
+        var scope=new StoreScope(new StoreAccessView(base.tenantId(),base.userId(),base.action(),1,"2","E2","销售","10",Set.of("crm:lead:create","crm:pool:public-read"),base.grants(),false,List.of()),CATALOG,Map.of());
+        create("330106","西湖疑似店");
+        var suspected=new Poi("BOTHER","西湖疑似店","新地址",null,"080113","330106",new BigDecimal("120.1"),new BigDecimal("30.1"));
+        var rows=store.intakeCandidates(scope,List.of(poi,suspected));
+        assertThat(rows).extracting(IntakeCandidate::state).containsExactly("PUBLIC","REVIEW");
+        assertThat(rows.getFirst().storeId()).isEqualTo(id);
+        assertThat(store.intakeCandidates(scope,List.of())).isEmpty();
+        create("330105","另一精确店");
+        var conflicting=new Poi(poi.id(),"另一精确店","测试地址另一精确店",null,poi.typeCode(),poi.areaCode(),poi.longitude(),poi.latitude());
+        var conflict=store.intakeCandidates(scope,List.of(conflicting)).getFirst();
+        assertThat(conflict.state()).isEqualTo("UNAVAILABLE");
+        assertThat(conflict.storeId()).isNull();
+    }
+    @Test void leadDetailRequiresSameTenantSubmitterAndAuthorizedArea() {
+        var creator=hangzhou("crm:lead:create","2");
+        var lead=inTx(()->store.submit(creator,new LeadCommand(UUID.randomUUID().toString(),"本人提报","地址","330105",new BigDecimal("120.1"),new BigDecimal("30.1"),null)));
+        assertThat(store.lead(hangzhou("crm:lead:read","2"),lead.id()).id()).isEqualTo(lead.id());
+        assertThatThrownBy(()->store.lead(national("crm:lead:read","3"),lead.id())).isInstanceOf(AuthorizationDeniedException.class);
+    }
+    @Test void recentSubmittedVisitIsVisibleWithoutPretendingItIsEffectiveAndResetsOnReclaim(){
+        String id=create("330105","待核验门店");
+        claim(id,national("crm:pool:claim","2"));
+        var reader=national("crm:pool:private-read","2");
+        var original=store.detail(reader,id);
+        assertThat(original.lastSubmittedVisitAt()).isNull();
+        jdbc.update("""
+                INSERT INTO crm_visit(id,tenant_id,created_at,updated_at,created_by,updated_by,store_id,ownership_id,
+                salesperson_id,status_code,visited_at,accepted_at,checkin_accepted_at,submitted_at,
+                checkin_longitude,checkin_latitude,checkin_coordinate_system,distance_meters,store_snapshot,validation_policy_version,request_id)
+                VALUES(9001,?,NOW(6),NOW(6),'test','test',?,?,2,'SUBMITTED',NOW(6),NOW(6),NOW(6),NOW(6),120,30,'GCJ02',0,'{}','test','visit-test')
+                """,tenant,id,original.currentOwnershipId());
+        var pending=store.list(reader,query("PRIVATE",null)).items().getFirst();
+        assertThat(pending.lastSubmittedVisitAt()).isNotNull();
+        assertThat(pending.lastSubmittedVisitStatus()).isEqualTo("PROCESSING");
+        assertThat(pending.lastVisitAt()).isNull();
+        assertThat(pending.validVisitCount()).isEqualTo(original.validVisitCount());
+        jdbc.update("UPDATE crm_visit SET status_code='INVALID' WHERE tenant_id=? AND id=9001",tenant);
+        assertThat(store.detail(reader,id).lastSubmittedVisitStatus()).isEqualTo("INVALID");
+        jdbc.update("UPDATE crm_visit SET submitted_at=NULL WHERE tenant_id=? AND id=9001",tenant);
+        assertThat(store.detail(reader,id).lastSubmittedVisitAt()).isNull();
+        jdbc.update("UPDATE crm_visit SET submitted_at=NOW(6) WHERE tenant_id=? AND id=9001",tenant);
+        inTx(()->{store.release(national("crm:pool:release","2"),id,new Release(UUID.randomUUID().toString(),store.detail(reader,id).revision(),"重新分配"));return null;});
+        claim(id,national("crm:pool:claim","3"));
+        assertThat(store.detail(national("crm:pool:private-read","3"),id).lastSubmittedVisitAt()).isNull();
+    }
+
+    @Test void libraryIncludesInactiveArchivesButOperationalViewsAndClaimsDoNot(){
+        String publicId=create("330105","公海档案"),privateId=create("330105","私海档案"),closed=create("330105","停业档案");
+        claim(privateId,hangzhou("crm:pool:claim","2"));
+        jdbc.update("UPDATE crm_store_master SET record_status='CLOSED' WHERE tenant_id=? AND id=?",tenant,closed);
+        jdbc.update("UPDATE crm_store_summary SET record_status='CLOSED' WHERE tenant_id=? AND store_id=?",tenant,closed);
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED' WHERE tenant_id=? AND store_id=?",tenant,publicId);
+        for(String action:List.of("crm:store:library-read","crm:store:manage")) {
+            var admin=national(action,"1");
+            assertThat(store.list(admin,query("ALL",null)).total()).isEqualTo(3);
+            assertThat(store.list(admin,workQuery("ALL","PRIVATE",null,null,null)).items()).extracting(Row::id).containsExactly(privateId);
+            var closedQuery=workQuery("ALL",null,"CLOSED",null,null);
+            assertThat(store.list(admin,closedQuery).items()).extracting(Row::id).containsExactly(closed);
+            assertThat(store.map(admin,closedQuery,Set.of(),new MapWindow(null,null,null,null,4d)).total()).isEqualTo(1);
+            assertThat(store.detail(admin,closed).claimBlockedReason()).contains("非正常");
+        }
+        assertThat(store.list(national("crm:pool:public-read","2"),query("PUBLIC",null)).items()).extracting(Row::id).containsExactly(publicId);
+        assertThat(store.list(national("crm:store:cooperation-read","2"),query("COOPERATED",null)).items()).extracting(Row::id).containsExactly(publicId);
+        assertThatThrownBy(()->claim(closed,hangzhou("crm:pool:claim","2"))).isInstanceOf(AuthorizationDeniedException.class);
+        assertThat(store.list(hangzhou("crm:pool:private-read","2"),query("MINE",null)).items()).extracting(Row::id).containsExactly(privateId);
+    }
+    @Test void privateFollowupFiltersSeparateDeadlinesAndReviewHoldsAndRespectOwnership(){
+        String soon=create("330105","即将到期"),overdue=create("330105","已到期"),held=create("330105","核验中"),other=create("330105","同城他人私海");
+        for(String id:List.of(soon,overdue,held))claim(id,hangzhou("crm:pool:claim","2"));
+        claim(other,hangzhou("crm:pool:claim","3"));
+        jdbc.update("UPDATE crm_store_summary SET phase='FOLLOW_UP',deadline_at=DATE_ADD(UTC_TIMESTAMP(6),INTERVAL 2 HOUR) WHERE tenant_id=? AND store_id=?",tenant,soon);
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 HOUR) WHERE tenant_id=? AND store_id IN (?,?)",tenant,overdue,held);
+        jdbc.update("UPDATE crm_store_ownership SET hold_reason='PENDING_REVIEW' WHERE tenant_id=? AND store_id=? AND ended_at IS NULL",tenant,held);
+        var scope=hangzhou("crm:pool:private-read","2");
+        assertThat(store.list(scope,workQuery("MINE",null,null,"FOLLOW_UP","DUE_SOON")).items()).extracting(Row::id).containsExactly(soon);
+        assertThat(store.list(scope,workQuery("MINE",null,null,null,"OVERDUE")).items()).extracting(Row::id).containsExactly(overdue);
+        assertThat(store.list(scope,workQuery("MINE",null,null,null,"HELD")).items()).extracting(Row::id).containsExactly(held);
+        assertThat(store.list(scope,workQuery("MINE","PUBLIC",null,null,null)).total()).isZero();
+        assertThat(store.map(scope,workQuery("MINE",null,null,null,"DUE_SOON"),Set.of(),new MapWindow(null,null,null,null,4d)).total()).isEqualTo(1);
+    }
+
+    @Test void nationwideAndCityScopesFilterRowsCountsDetailsAndOptions(){
+        String hz=create("330105","杭州门店"),lz=create("620102","兰州门店");
+        var all=store.list(national("crm:pool:public-read","1"),query("PUBLIC",null));assertThat(all.total()).isEqualTo(2);
+        var user=hangzhou("crm:pool:public-read","2");
+        assertThat(store.list(user,query("PUBLIC",null)).items()).extracting(Row::id).containsExactly(hz);
+        assertThat(store.list(user,query("PUBLIC","620100")).total()).isZero();
+        assertThatThrownBy(()->store.detail(user,lz)).isInstanceOf(AuthorizationDeniedException.class);
+        assertThat(user.context().scopeLabel()).isEqualTo("杭州市");
+        assertThat(user.context().areas()).extracting(Area::code).doesNotContain("620000","620100","620102");
+        assertThat(national("crm:pool:public-read","1").context().national()).isTrue();
+    }
+    @Test void personalCeilingCannotBeRemovedByClearingFiltersOrNationalRole(){
+        create("330105","杭州");create("620102","兰州");
+        var capped=scope("crm:pool:public-read","1",List.of(nationalGrant()),true,List.of(new StoreAccessView.Area(VERSION,"330100")),Map.of());
+        assertThat(store.list(capped,query("PUBLIC",null)).total()).isEqualTo(1);
+        assertThat(capped.context().national()).isFalse();
+        var empty=scope("crm:pool:public-read","1",List.of(nationalGrant()),true,List.of(),Map.of());
+        assertThat(store.list(empty,query("PUBLIC",null)).total()).isZero();
+    }
+    @Test void selfHangzhouAndTeamNanjingDoNotBecomeTeamHangzhou(){
+        String hz=create("330105","杭州团队店"),nj=create("320102","南京团队店");
+        claim(hz,national("crm:pool:claim","2"));claim(nj,national("crm:pool:claim","2"));
+        var team=new StoreAccessView.Grant("DEPARTMENT",List.of("20"),false,false,List.of(new StoreAccessView.Area(VERSION,"320100")));
+        var user=scope("crm:pool:team-read","1",List.of(self("330100"),team),false,List.of(),Map.of("20:false",List.of("E2")));
+        assertThat(store.list(user,query("TEAM",null)).items()).extracting(Row::id).containsExactly(nj);
+        assertThatThrownBy(()->store.detail(user,hz)).isInstanceOf(AuthorizationDeniedException.class);
+    }
+    @Test void publicReadCannotFetchOwnedStoreEvenWhenOwnerMatches(){
+        String id=create("330105","私海可见性");claim(id,hangzhou("crm:pool:claim","2"));
+        assertThatThrownBy(()->store.detail(hangzhou("crm:pool:public-read","2"),id)).isInstanceOf(AuthorizationDeniedException.class);
+        assertThat(store.detail(hangzhou("crm:pool:private-read","2"),id).poolType()).isEqualTo("PRIVATE");
+    }
+    @Test void simultaneousClaimsHaveExactlyOneWinnerAndNoOrphanedSummary()throws Exception{
+        String id=create("330105","并发认领");var start=new CountDownLatch(1);
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var results=new ArrayList<Future<Boolean>>();
+            for(String owner:List.of("2","3"))results.add(executor.submit(()->{start.await();try{inTx(()->{store.claim(hangzhou("crm:pool:claim",owner),id,new Claim(UUID.randomUUID().toString(),1));return null;});return true;}catch(StateConflictException | AuthorizationDeniedException e){return false;}}));
+            start.countDown();int wins=0;for(var r:results)if(r.get(15,TimeUnit.SECONDS))wins++;assertThat(wins).isEqualTo(1);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_ownership WHERE tenant_id=? AND store_id=? AND ended_at IS NULL",Integer.class,tenant,id)).isEqualTo(1);
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isZero();
+    }
+    @Test void releasePreservesCooperationAndOldOwnershipButBlocksSameEmployeeFor48Hours(){
+        String id=create("330105","合作老客户");var a=hangzhou("crm:pool:claim","2");claim(id,a);
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED',customer_tier='C',activity_status='DORMANT',last_order_at='2025-01-01 00:00:00' WHERE tenant_id=? AND store_id=?",tenant,id);
+        var own=store.detail(a,id);
+        inTx(()->{store.release(hangzhou("crm:pool:release","2"),id,new Release(UUID.randomUUID().toString(),own.revision(),"主动退回"));return null;});
+        var publicRow=store.detail(a,id);
+        assertThat(publicRow.cooperationStatus()).isEqualTo("COOPERATED");assertThat(publicRow.customerTier()).isEqualTo("C");assertThat(publicRow.claimBlockedReason()).isEqualTo("本人冷却中");
+        assertThatThrownBy(()->inTx(()->{store.claim(a,id,new Claim(UUID.randomUUID().toString(),publicRow.revision()));return null;})).isInstanceOf(StateConflictException.class);
+        var b=hangzhou("crm:pool:claim","3");claim(id,b);
+        var history=store.ownerships(b,id);assertThat(history).hasSize(2);assertThat(history.getFirst().phase()).isEqualTo("FIRST_VISIT");assertThat(history.get(1).ownerEmployeeId()).isEqualTo("2");
+        assertThat(jdbc.queryForObject("SELECT TIMESTAMPDIFF(HOUR,ended_at,cooldown_until) FROM crm_store_ownership WHERE tenant_id=? AND store_id=? AND owner_employee_id=2",Integer.class,tenant,id)).isEqualTo(48);
+    }
+    @Test void retryingAClaimIsIdempotentAndCannotReuseAnotherStoreRequest(){
+        String id=create("330105","幂等门店"),other=create("330105","另一门店");var scope=hangzhou("crm:pool:claim","2");var c=new Claim(UUID.randomUUID().toString(),1);
+        inTx(()->{store.claim(scope,id,c);return null;});inTx(()->{store.claim(scope,id,c);return null;});
+        assertThat(store.ownerships(scope,id)).hasSize(1);
+        assertThatThrownBy(()->inTx(()->{store.claim(scope,other,c);return null;})).isInstanceOf(StateConflictException.class);
+    }
+    @Test void locationCorrectionUpdatesProjectionAndRetainsOwnershipWithPoiHistory() {
+        String id=create("330105","地区纠错");claim(id,national("crm:pool:claim","2"));
+        var scope=national("crm:store:manage","1");var old=store.detail(scope,id);
+        var location=new Location("620102",new BigDecimal("103.82"),new BigDecimal("36.06"),"GCJ02");
+        inTx(()->{store.update(scope,id,new Update(old.revision(),UUID.randomUUID().toString(),old.name(),"核实地址",old.publicPhone(),null,"纠正错误地区",location,"BTEST001"));return null;});
+        var after=store.detail(scope,id);
+        assertThat(after.areaCode()).isEqualTo("620102");
+        assertThat(after.regionCode()).isEqualTo("NORTHWEST");
+        assertThat(after.provinceName()).isEqualTo("甘肃省");
+        assertThat(after.cityName()).isEqualTo("兰州市");
+        assertThat(after.longitude()).isEqualByComparingTo("103.82");
+        assertThat(after.ownerEmployeeId()).isEqualTo(old.ownerEmployeeId());
+        assertThat(after.currentOwnershipId()).isEqualTo(old.currentOwnershipId());
+        assertThat(after.primaryPoi()).isEqualTo("BTEST001");
+        assertThat(store.list(scope,query("ALL","330100")).total()).isZero();
+        assertThat(store.list(scope,query("ALL","620100")).total()).isEqualTo(1);
+        var event=store.events(scope,id).getFirst();
+        assertThat(event.beforeData()).contains("330105");
+        assertThat(event.afterData()).contains("620102","103.82","BTEST001","GCJ02");
+        inTx(()->{store.update(scope,id,new Update(after.revision(),UUID.randomUUID().toString(),after.name(),after.address(),null,null,"更正POI",location,"BTEST002"));return null;});
+        assertThat(jdbc.queryForObject("SELECT status_code FROM crm_store_identity WHERE tenant_id=? AND external_id='BTEST001'",String.class,tenant)).isEqualTo("INACTIVE");
+        assertThat(store.detail(scope,id).primaryPoi()).isEqualTo("BTEST002");
+    }
+    @Test void duplicatePoiRollsBackLocationAndPreservesBothStores() {
+        String first=create("330105","已匹配门店"),second=create("330105","待匹配门店");
+        var scope=national("crm:store:manage","1");var a=store.detail(scope,first);var b=store.detail(scope,second);
+        var location=new Location("330105",new BigDecimal("120.1"),new BigDecimal("30.2"),"GCJ02");
+        inTx(()->{store.update(scope,first,new Update(a.revision(),UUID.randomUUID().toString(),a.name(),a.address(),null,null,"确认",location,"BTESTDUP"));return null;});
+        var otherLocation=new Location("620102",new BigDecimal("103.8"),new BigDecimal("36.0"),"GCJ02");
+        assertThatThrownBy(()->inTx(()->{store.update(scope,second,new Update(b.revision(),UUID.randomUUID().toString(),"不应保存","新地址",null,null,"重复测试",otherLocation,"BTESTDUP"));return null;}))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("已关联");
+        var unchanged=store.detail(scope,second);
+        assertThat(unchanged.name()).isEqualTo(b.name());assertThat(unchanged.areaCode()).isEqualTo(b.areaCode());
+        assertThat(unchanged.revision()).isEqualTo(b.revision());assertThat(unchanged.primaryPoi()).isNull();
+        assertThat(store.detail(scope,first).primaryPoi()).isEqualTo("BTESTDUP");
+    }
+    @Test void profileChangesPersistActorsTimestampsAndBeforeAfterEvidence(){
+        String id=create("330105","原名称");var scope=national("crm:store:manage","1");var before=store.detail(scope,id);
+        inTx(()->{store.update(scope,id,new Update(before.revision(),UUID.randomUUID().toString(),"新名称","新地址","0571-12345678",null,"实地核实更名"));return null;});
+        var after=store.detail(scope,id);assertThat(after.name()).isEqualTo("新名称");assertThat(after.createdAt()).isEqualTo(before.createdAt());assertThat(after.createdBy()).isEqualTo("account-1");
+        assertThat(after.updatedAt()).isNotNull();assertThat(after.revision()).isEqualTo(before.revision()+1);
+        var event=store.events(scope,id).getFirst();assertThat(event.beforeData()).contains("原名称");assertThat(event.afterData()).contains("新名称");assertThat(event.reason()).isEqualTo("实地核实更名");
+    }
+    @Test void duplicateManualStoreCannotBeAdmittedAgain(){
+        create("330105","重复门店");
+        assertThatThrownBy(()->inTx(()->store.submit(national("crm:lead:create","1"),new LeadCommand(UUID.randomUUID().toString(),"重复门店","测试地址重复门店","330105",BigDecimal.ONE,BigDecimal.ONE,null)))).isInstanceOf(StateConflictException.class);
+    }
+    @Test void differentTenantsAndUnknownAdministrativeVersionsAreDenied(){
+        String id=create("330105","租户门店");tenant=UUID.randomUUID().toString();
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isZero();
+        assertThatThrownBy(()->store.detail(national("crm:pool:public-read","1"),id)).isInstanceOf(AuthorizationDeniedException.class);
+        var stale=scope("crm:pool:public-read","1",List.of(new StoreAccessView.Grant("SELF",List.of(),false,false,List.of(new StoreAccessView.Area("OLD","330100")))),false,List.of(),Map.of());
+        assertThat(stale.context().areas()).isEmpty();
+    }
+    @Test void mapCountsEveryStoreBeyondListPaginationAndDrillsIntoCoincidentStores(){
+        for(int i=0;i<105;i++)create("330105","重合门店"+i);
+        var scope=national("crm:pool:public-read","1");
+        var query=query("PUBLIC",null);
+        assertThat(store.list(scope,query).items()).hasSize(20);
+        var map=store.map(scope,query,Set.of(),new MapWindow(null,null,null,null,4d));
+        assertThat(map.total()).isEqualTo(105);assertThat(map.located()).isEqualTo(105);assertThat(map.visible()).isEqualTo(105);
+        assertThat(map.points()).hasSize(1);var point=map.points().getFirst();assertThat(point.count()).isEqualTo(105);assertThat(point.storeId()).isNull();
+        var b=point.bounds();var window=new MapWindow(b.west(),b.south(),b.east(),b.north(),20d);
+        var first=store.mapStores(scope,query,Set.of(),window,point.coordinateSystem());
+        assertThat(first.total()).isEqualTo(105);assertThat(first.items()).hasSize(20);assertThat(first.nextCursor()).isNotNull();
+        var nextQuery=new Query("PUBLIC",null,null,null,null,null,null,null,null,null,first.nextCursor(),20);
+        var next=store.mapStores(scope,nextQuery,Set.of(),window,point.coordinateSystem());
+        assertThat(next.items()).hasSize(20);assertThat(next.items()).extracting(Row::id).doesNotContainAnyElementsOf(first.items().stream().map(Row::id).toList());
+        assertThat(store.map(scope,nextQuery,Set.of(),window).visible()).isEqualTo(105);
+    }
+    @Test void administrativeLevelsKeepOneNamedPointPerAreaAndWholeAreaCountsWhenPanning(){
+        create("330105","杭州北店");create("330106","杭州西店");String nb=create("330203","宁波店");create("320102","南京店");
+        jdbc.update("UPDATE crm_store_master SET longitude=121.55,latitude=29.87 WHERE id=?",nb);
+        var scope=national("crm:pool:public-read","1");var q=query("PUBLIC",null);
+        var province=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,5d));
+        assertThat(province.points()).extracting(MapPoint::name).containsExactlyInAnyOrder("浙江省","江苏省");
+        assertThat(province.points().stream().filter(p->"浙江省".equals(p.name())).findFirst().orElseThrow().count()).isEqualTo(3);
+        var city=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,8d));
+        assertThat(city.points()).extracting(MapPoint::name).containsExactlyInAnyOrder("杭州市","宁波市","南京市");
+        var county=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,11d));
+        assertThat(county.points()).extracting(MapPoint::name).containsExactlyInAnyOrder("拱墅区","西湖区","海曙区","玄武区");
+        var cropped=store.map(scope,q,Set.of(),new MapWindow(120.12,30.12,120.13,30.13,5d));
+        assertThat(cropped.points().stream().filter(p->"浙江省".equals(p.name())).findFirst().orElseThrow().count()).isEqualTo(3);
+        var restricted=store.map(hangzhou("crm:pool:public-read","2"),q,Set.of(),new MapWindow(null,null,null,null,5d));
+        assertThat(restricted.points()).hasSize(1);assertThat(restricted.points().getFirst().count()).isEqualTo(2);
+    }
+    @Test void specialAdministrativeHierarchiesAndMixedCoordinateSystemsDoNotSplitAreaCounts(){
+        String bj=create("110101","北京店"),dg=create("441900","东莞店"),xt=create("429004","仙桃店");
+        jdbc.update("UPDATE crm_store_master SET longitude=116.4,latitude=39.9 WHERE id=?",bj);
+        jdbc.update("UPDATE crm_store_master SET longitude=113.7,latitude=23 WHERE id=?",dg);
+        jdbc.update("UPDATE crm_store_master SET longitude=113.4,latitude=30.3 WHERE id=?",xt);
+        String gcj=create("330105","杭州GCJ店"),gps=create("330105","杭州GPS店");
+        jdbc.update("UPDATE crm_store_master SET longitude=119,latitude=29,coordinate_system='WGS84' WHERE id=?",gps);
+        var scope=national("crm:pool:public-read","1");var q=query("PUBLIC",null);
+        var city=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,8d));
+        assertThat(city.points()).extracting(MapPoint::name).containsExactlyInAnyOrder("北京市","东莞市","仙桃市","杭州市");
+        var hangzhou=city.points().stream().filter(p->"330100".equals(p.areaCode())).findFirst().orElseThrow();
+        assertThat(hangzhou.count()).isEqualTo(2);assertThat(hangzhou.coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(hangzhou.longitude()).isEqualTo(120.1234567);assertThat(hangzhou.storeId()).isNull();
+        var county=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,11d));
+        assertThat(county.points()).extracting(MapPoint::name).containsExactlyInAnyOrder("东城区","东莞市","仙桃市","拱墅区");
+        assertThat(county.points().stream().filter(p->"441900".equals(p.areaCode())).findFirst().orElseThrow().areaLevel()).isEqualTo("PREFECTURE");
+        var street=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,13d));
+        assertThat(street.level()).isEqualTo("STORE");assertThat(street.points()).extracting(MapPoint::storeId).contains(gcj,gps);
+    }
+    @Test void mapSharesCityOwnershipTenantAndGeographicCeilingPermissions(){
+        String hz=create("330105","杭州地图"),lz=create("620102","兰州地图");
+        var window=new MapWindow(null,null,null,null,4d);
+        var scope=hangzhou("crm:pool:public-read","2");
+        assertThat(store.map(scope,query("PUBLIC",null),Set.of(),window).total()).isEqualTo(1);
+        assertThat(store.map(scope,query("PUBLIC","620100"),Set.of(),window).points()).isEmpty();
+        claim(hz,national("crm:pool:claim","3"));
+        assertThat(store.map(scope,query("PUBLIC",null),Set.of(),window).total()).isZero();
+        assertThat(store.map(hangzhou("crm:pool:private-read","2"),query("MINE",null),Set.of(),window).total()).isZero();
+        assertThat(store.map(hangzhou("crm:pool:private-read","3"),query("MINE",null),Set.of(),new MapWindow(null,null,null,null,16d)).points().getFirst().storeId()).isEqualTo(hz);
+        var capped=scope("crm:pool:public-read","2",List.of(nationalGrant()),true,List.of(new StoreAccessView.Area(VERSION,"330100")),Map.of());
+        assertThat(store.map(capped,query("PUBLIC",null),Set.of(),window).total()).isZero();
+        tenant=UUID.randomUUID().toString();
+        assertThat(store.map(national("crm:pool:public-read","1"),query("PUBLIC",null),Set.of(),window).total()).isZero();
+    }
+    @Test void mapFiltersTypesWithoutLosingMissingLocationsAndCountsCooperationSeparately(){
+        String a=create("330105","有类型"),b=create("330105","位置待完善"),c=create("330105","未分类");
+        jdbc.update("UPDATE crm_store_master SET store_type_code='BILLIARDS' WHERE id IN (?,?)",a,b);
+        jdbc.update("UPDATE crm_store_master SET longitude=NULL,latitude=NULL,coordinate_system=NULL WHERE id=?",b);
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED' WHERE store_id=?",a);
+        var scope=national("crm:pool:public-read","1");
+        var q=new Query("PUBLIC",null,null,null,null,null,null,null,null,null,null,20,"SPORTS");
+        var map=store.map(scope,q,Set.of("SPORTS","BILLIARDS"),new MapWindow(null,null,null,null,4d));
+        assertThat(map.total()).isEqualTo(2);assertThat(map.located()).isEqualTo(1);assertThat(map.visible()).isEqualTo(2);
+        assertThat(map.points().getFirst().cooperatedCount()).isEqualTo(1);assertThat(map.points().getFirst().privateCount()).isZero();
+        assertThat(store.list(scope,q,Set.of("SPORTS","BILLIARDS")).total()).isEqualTo(map.total());
+        var unclassified=new Query("PUBLIC",null,null,null,null,null,null,null,null,null,null,20,"__UNCLASSIFIED__");
+        assertThat(store.map(scope,unclassified,Set.of(),new MapWindow(null,null,null,null,16d)).points().getFirst().storeId()).isEqualTo(c);
+    }
+    @Test void viewportAndZoomRefineClustersWithoutTruncatingAnyMatchingStore(){
+        for(int i=0;i<50;i++){
+            String id=create("330105","分散门店"+i);
+            jdbc.update("UPDATE crm_store_master SET longitude=?,latitude=? WHERE id=?",120+i*.001,30+i*.001,id);
+        }
+        var scope=national("crm:pool:public-read","1");var q=query("PUBLIC",null);
+        var overview=store.map(scope,q,Set.of(),new MapWindow(null,null,null,null,4d));
+        var street=store.map(scope,q,Set.of(),new MapWindow(120d,30d,120.01,30.01,18d));
+        assertThat(overview.visible()).isEqualTo(50);assertThat(street.total()).isEqualTo(50);assertThat(street.visible()).isEqualTo(11);
+        assertThat(street.points()).hasSize(11);assertThat(street.points()).allMatch(p->p.storeId()!=null&&p.count()==1);
+        assertThat(store.map(scope,q,Set.of(),new MapWindow(100d,20d,101d,21d,10d)).visible()).isZero();
+    }
+    @Test void gpsBorderPointsRetainTheirCoordinateSystemAndDoNotDisappearBeforeConversion(){
+        String id=create("330105","GPS门店");
+        jdbc.update("UPDATE crm_store_master SET longitude=119.995,latitude=30,coordinate_system='WGS84' WHERE id=?",id);
+        var map=store.map(national("crm:pool:public-read","1"),query("PUBLIC",null),Set.of(),new MapWindow(120d,29.99,120.01,30.01,18d));
+        assertThat(map.visible()).isEqualTo(1);assertThat(map.points().getFirst().coordinateSystem()).isEqualTo("WGS84");
+        assertThat(map.points().getFirst().longitude()).isEqualTo(119.995);
+    }
+    Poi poi(String id,String name,String address) {
+        return new Poi(id,name,address,"0571-00000000","080113","330105",new BigDecimal("120.15"),new BigDecimal("30.28"));
+    }
+    Admission admit(Poi poi) {
+        return inTx(()->store.admit(national("crm:lead:create","1"),new AmapAdmission(UUID.randomUUID().toString(),poi.id()),poi,"POI_080113"));
+    }
+    void changeStatus(String id,StoreScope scope,String status,boolean management) {
+        long revision=store.detail(scope,id).revision();
+        inTx(()->{store.businessStatus(scope,id,new BusinessStatusChange(UUID.randomUUID().toString(),revision,status,"隔离测试现场核实",management));return null;});
+    }
+    @Test void amapAdmissionPersistsCanonicalFieldsWithoutClaimAndIsIdempotent() {
+        var scope=national("crm:lead:create",null);var poi=poi("BINTAKE01","高德核实门店","湖墅南路100号");
+        var command=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
+        var result=inTx(()->store.admit(scope,command,poi,"POI_080113"));
+        assertThat(inTx(()->store.admit(scope,command,poi,"POI_080113"))).isEqualTo(result);
+        var row=store.detail(national("crm:store:library-read","1"),result.storeId());
+        assertThat(row.name()).isEqualTo(poi.name());assertThat(row.address()).isEqualTo(poi.address());
+        assertThat(row.primaryPoi()).isEqualTo(poi.id());assertThat(row.storeTypeCode()).isEqualTo("POI_080113");
+        assertThat(row.publicPhone()).isEqualTo(poi.publicPhone());assertThat(row.longitude()).isEqualByComparingTo(poi.longitude());
+        assertThat(row.coordinateSystem()).isEqualTo("GCJ02");assertThat(row.businessStatus()).isEqualTo("UNKNOWN");
+        assertThat(row.poolType()).isEqualTo("PUBLIC");assertThat(row.ownerEmployeeId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_ownership WHERE tenant_id=? AND store_id=?",Integer.class,tenant,row.id())).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND store_id=? AND event_type='AMAP_ADMITTED'",Integer.class,tenant,row.id())).isEqualTo(1);
+        assertThatThrownBy(()->admit(poi("BINTAKE01","另一个名称","另一个地址"))).isInstanceOf(StateConflictException.class).hasMessageContaining("POI");
+    }
+    @Test void coincidentCoordinatesAloneDoNotMakeDifferentStoresDuplicates() {
+        var first=admit(poi("BCOORD01","北岸台球俱乐部","同一商场一层101"));
+        var second=admit(poi("BCOORD02","星辰运动空间","同一商场二层201"));
+        assertThat(second.storeId()).isNotEqualTo(first.storeId());
+        assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isEqualTo(2);
+    }
+    @Test void completeLibraryDedupIncludesPrivateAndClosedStoresWithoutLeakingIdentity() {
+        var original=admit(poi("BDUP001","精 准（台球）","中 山 路 1 号"));
+        claim(original.storeId(),hangzhou("crm:pool:claim","2"));
+        var caller=hangzhou("crm:lead:create","3");
+        assertThat(store.lookup(caller,"精","330100")).isEmpty();
+        var c=new LeadCommand(UUID.randomUUID().toString(),"精准(台球)","中山路1号","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
+        assertThatThrownBy(()->inTx(()->store.submit(caller,c))).isInstanceOf(StateConflictException.class).hasMessageNotContaining(original.storeId());
+        changeStatus(original.storeId(),hangzhou("crm:store:status-write","2"),"CLOSED",false);
+        assertThatThrownBy(()->inTx(()->store.submit(caller,c))).isInstanceOf(StateConflictException.class);
+        assertThat(store.list(national("crm:pool:public-read","3"),query("PUBLIC",null)).total()).isZero();
+        assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isEqualTo(1);
+    }
+    @Test void pendingManualSubmissionCannotBeDuplicatedOrSilentlyChangeOnRetry() {
+        var scope=national("crm:lead:create",null);
+        var c=new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址1号","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84");
+        var first=inTx(()->store.submit(scope,c));
+        assertThat(inTx(()->store.submit(scope,c)).id()).isEqualTo(first.id());
+        assertThat(store.leads(scope,false,1,20,null,null).items()).extracting(Lead::id).containsExactly(first.id());
+        assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isZero();
+        assertThatThrownBy(()->inTx(()->store.submit(scope,new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址1号","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84"))))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("待审核");
+        assertThatThrownBy(()->inTx(()->store.submit(scope,new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),"456",c.storeTypeCode(),c.coordinateSystem()))))
+                .isInstanceOf(StateConflictException.class);
+    }
+    @Test void rejectedLeadCanBeCorrectedOnlyByItsCreatorThenApprovedWithoutClaim() {
+        var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
+        var c=new LeadCommand(UUID.randomUUID().toString(),"待核实新门店","初次地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
+        var lead=inTx(()->store.submit(creator,c));
+        var rejected=inTx(()->store.review(reviewer,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),false,"地址不完整")));
+        var fixed=new LeadCommand(UUID.randomUUID().toString(),c.name(),"核实后地址2号",c.areaCode(),new BigDecimal("120.1"),new BigDecimal("30.1"),"0571-11111111",c.storeTypeCode(),c.coordinateSystem());
+        var correction=new Resubmit(rejected.revision(),fixed);
+        assertThatThrownBy(()->inTx(()->store.resubmit(hangzhou("crm:lead:create","3"),lead.id(),correction))).isInstanceOf(AuthorizationDeniedException.class);
+        var pending=inTx(()->store.resubmit(creator,lead.id(),correction));
+        assertThat(pending.id()).isEqualTo(lead.id());assertThat(pending.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(pending.address()).isEqualTo(fixed.address());assertThat(pending.coordinateSystem()).isEqualTo("WGS84");
+        var approved=inTx(()->store.review(reviewer,pending.id(),new Review(UUID.randomUUID().toString(),pending.revision(),true,"现场核实完整")));
+        assertThat(approved.submitterUserId()).isEqualTo(creator.access().userId());
+        assertThat(approved.reviewerUserId()).isEqualTo(reviewer.access().userId());
+        var row=store.detail(national("crm:store:library-read","1"),approved.resultStoreId());
+        assertThat(row.publicPhone()).isEqualTo(fixed.publicPhone());assertThat(row.storeTypeCode()).isEqualTo(fixed.storeTypeCode());
+        assertThat(row.coordinateSystem()).isEqualTo("WGS84");assertThat(row.poolType()).isEqualTo("PUBLIC");
+        assertThat(row.ownerEmployeeId()).isNull();assertThat(row.primaryPoi()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=?",Integer.class,tenant)).isEqualTo(1);
+    }
+    @Test void reviewCanResolveSubmissionToExistingArchiveWithoutCreatingOrOverwriting() {
+        var original=admit(poi("BLINK01","存量门店","完整地址"));
+        var c=new LeadCommand(UUID.randomUUID().toString(),"存量门店简称","模糊地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var lead=inTx(()->store.submit(hangzhou("crm:lead:create","2"),c));
+        var linked=inTx(()->store.review(national("crm:lead:review","1"),lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"核实系已有门店，同一档案",original.storeId(),false)));
+        assertThat(linked.resultStoreId()).isEqualTo(original.storeId());
+        var row=store.detail(national("crm:store:library-read","1"),original.storeId());
+        assertThat(row.name()).isEqualTo("存量门店");assertThat(row.address()).isEqualTo("完整地址");
+        assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isEqualTo(1);
+    }
+    @Test void concurrentAdmissionsWithDifferentPoiIdsCannotCreateSameStore()throws Exception {
+        var start=new CountDownLatch(1);
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var results=new ArrayList<Future<Boolean>>();
+            for(String poiId:List.of("BCONCURRENT01","BCONCURRENT02"))results.add(executor.submit(()->{
+                start.await();try{admit(poi(poiId,"同一真实门店","同一地址1号"));return true;}catch(StateConflictException e){return false;}
+            }));
+            start.countDown();int wins=0;for(var result:results)if(result.get(15,TimeUnit.SECONDS))wins++;
+            assertThat(wins).isEqualTo(1);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_identity WHERE tenant_id=?",Integer.class,tenant)).isEqualTo(1);
+    }
+    @Test void exactDuplicateAtApprovalCannotBeOverriddenByDistinctConfirmation() {
+        var c=new LeadCommand(UUID.randomUUID().toString(),"候审门店","完整地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var reviewer=national("crm:lead:review","1");var lead=inTx(()->store.submit(reviewer,c));
+        // An older intake can be approved elsewhere before this pending record is processed.
+        String other=create("330106","原来另一门店");
+        var row=store.detail(national("crm:store:manage","1"),other);
+        inTx(()->{store.update(national("crm:store:manage","1"),other,new Update(row.revision(),UUID.randomUUID().toString(),c.name(),c.address(),null,c.storeTypeCode(),"现场确认改地区",new Location(c.areaCode(),c.longitude(),c.latitude(),c.coordinateSystem()),null));return null;});
+        assertThatThrownBy(()->inTx(()->store.review(reviewer,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"声称不同门店",null,true))))
+                .isInstanceOf(StateConflictException.class);
+        assertThat(jdbc.queryForObject("SELECT status_code FROM crm_store_lead WHERE tenant_id=? AND id=?",String.class,tenant,lead.id())).isEqualTo("PENDING_REVIEW");
+    }
+    @Test void combinedMaintenanceClosesOwnershipAtomicallyAndReplaysWithoutExtendingCooldown() {
+        String id=create("330105","合并维护门店");claim(id,hangzhou("crm:pool:claim","2"));
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED',customer_tier='B',last_order_at='2026-10-01 00:00:00' WHERE tenant_id=? AND store_id=?",tenant,id);
+        var manager=national("crm:store:manage","1");var old=store.detail(manager,id);
+        var command=new Update(old.revision(),UUID.randomUUID().toString(),"维护后门店","现场核实地址","0571-12345678",null,"修正资料并核实停业",null,null,new BusinessStatusUpdate("CLOSED","现场确认已撤店"));
+        inTx(()->{store.update(manager,id,command);return null;});
+        var after=store.detail(manager,id);
+        assertThat(after.name()).isEqualTo(command.name());assertThat(after.publicPhone()).isEqualTo(command.publicPhone());
+        assertThat(after.businessStatus()).isEqualTo("CLOSED");assertThat(after.businessStatusReason()).isEqualTo("现场确认已撤店");
+        assertThat(after.currentOwnershipId()).isNull();assertThat(after.cooperationStatus()).isEqualTo("COOPERATED");assertThat(after.lastOrderAt()).isEqualTo(old.lastOrderAt());
+        var history=jdbc.queryForMap("SELECT ended_at,cooldown_until,end_reason FROM crm_store_ownership WHERE tenant_id=? AND id=?",tenant,old.currentOwnershipId());
+        assertThat(history.get("end_reason")).isEqualTo("STORE_CLOSED");
+        assertThat(jdbc.queryForObject("SELECT TIMESTAMPDIFF(HOUR,ended_at,cooldown_until) FROM crm_store_ownership WHERE tenant_id=? AND id=?",Integer.class,tenant,old.currentOwnershipId())).isEqualTo(48);
+        inTx(()->{store.update(manager,id,command);return null;});
+        assertThat(store.detail(manager,id).revision()).isEqualTo(after.revision());
+        assertThat(jdbc.queryForMap("SELECT ended_at,cooldown_until,end_reason FROM crm_store_ownership WHERE tenant_id=? AND id=?",tenant,old.currentOwnershipId())).isEqualTo(history);
+        assertThat(jdbc.queryForList("SELECT event_type FROM crm_store_event WHERE tenant_id=? AND request_id=? ORDER BY event_seq",String.class,tenant,command.requestId())).containsExactly("PROFILE_UPDATED","BUSINESS_STATUS_CHANGED");
+        assertThat(store.events(national("crm:store:history-read","1"),id)).anySatisfy(event->{
+            assertThat(event.type()).isEqualTo("BUSINESS_STATUS_CHANGED");assertThat(event.actorUserId()).isEqualTo("account-1");
+            assertThat(event.beforeData()).contains("UNKNOWN",old.currentOwnershipId());assertThat(event.afterData()).contains("CLOSED","现场确认已撤店");
+        });
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isZero();
+        changeStatus(id,manager,"OPEN",true);
+        assertThat(store.detail(manager,id).poolType()).isEqualTo("PUBLIC");
+        assertThatThrownBy(()->claim(id,hangzhou("crm:pool:claim","2"))).isInstanceOf(StateConflictException.class).hasMessageContaining("冷却");
+        claim(id,hangzhou("crm:pool:claim","3"));
+    }
+    @Test void combinedMaintenanceRollsBackProfileLocationPoiAndAuditOnStatusFailure() {
+        String id=create("330105","事务回滚门店");var manager=national("crm:store:manage","1");
+        jdbc.update("UPDATE crm_store_master SET record_status='CLOSED' WHERE tenant_id=? AND id=?",tenant,id);
+        jdbc.update("UPDATE crm_store_summary SET record_status='CLOSED' WHERE tenant_id=? AND store_id=?",tenant,id);
+        var old=store.detail(manager,id);
+        var command=new Update(old.revision(),UUID.randomUUID().toString(),"不能部分保存","不能保存的地址",null,null,"归档后不允许变更经营状态",new Location("620102",BigDecimal.ONE,BigDecimal.ONE,"GCJ02"),"BROLLBACK",new BusinessStatusUpdate("OPEN","核实开业"));
+        assertThatThrownBy(()->inTx(()->{store.update(manager,id,command);return null;})).isInstanceOf(StateConflictException.class).hasMessageContaining("归档");
+        var after=store.detail(manager,id);
+        assertThat(after.name()).isEqualTo(old.name());assertThat(after.address()).isEqualTo(old.address());
+        assertThat(after.areaCode()).isEqualTo(old.areaCode());assertThat(after.primaryPoi()).isEqualTo(old.primaryPoi());
+        assertThat(after.businessStatus()).isEqualTo(old.businessStatus());assertThat(after.revision()).isEqualTo(old.revision());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND request_id=?",Integer.class,tenant,command.requestId())).isZero();
+    }
+    @Test void combinedTemporaryClosureRetainsProtectionAndCannotBypassManagePermission() {
+        String id=create("330105","合并暂时停业");claim(id,hangzhou("crm:pool:claim","2"));
+        var manager=national("crm:store:manage","1");var old=store.detail(manager,id);
+        var command=new Update(old.revision(),UUID.randomUUID().toString(),old.name(),old.address(),old.publicPhone(),null,"装修核实",null,null,new BusinessStatusUpdate("TEMP_CLOSED","正在装修"));
+        assertThatThrownBy(()->inTx(()->{store.update(hangzhou("crm:store:status-write","2"),id,command);return null;})).isInstanceOf(AuthorizationDeniedException.class);
+        inTx(()->{store.update(manager,id,command);return null;});
+        var after=store.detail(manager,id);
+        assertThat(after.currentOwnershipId()).isEqualTo(old.currentOwnershipId());assertThat(after.deadlineAt()).isEqualTo(old.deadlineAt());
+        assertThat(after.businessStatus()).isEqualTo("TEMP_CLOSED");
+        assertThatThrownBy(()->inTx(()->{store.update(manager,id,new Update(command.revision(),command.requestId(),command.name(),command.address(),null,null,command.reason(),null,null,new BusinessStatusUpdate("CLOSED","改变重试内容")));return null;})).isInstanceOf(StateConflictException.class);
+    }
+    @Test void closureEndsOnlyCurrentOwnershipAndPreservesCooperationAndAudit() {
+        String id=create("330105","经营状态门店");claim(id,hangzhou("crm:pool:claim","2"));
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED',customer_tier='B',last_order_at='2026-10-01 00:00:00' WHERE tenant_id=? AND store_id=?",tenant,id);
+        var owner=hangzhou("crm:store:status-write","2");
+        changeStatus(id,owner,"CLOSED",false);
+        var row=store.detail(national("crm:store:library-read","1"),id);
+        assertThat(row.businessStatus()).isEqualTo("CLOSED");assertThat(row.recordStatus()).isEqualTo("ACTIVE");
+        assertThat(row.ownerEmployeeId()).isNull();assertThat(row.cooperationStatus()).isEqualTo("COOPERATED");assertThat(row.customerTier()).isEqualTo("B");
+        assertThat(row.lastOrderAt()).isNotNull();assertThat(row.claimBlockedReason()).contains("停业");
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isZero();
+        assertThat(store.list(national("crm:store:cooperation-read","1"),query("COOPERATED",null)).items()).extracting(Row::id).containsExactly(id);
+        assertThat(jdbc.queryForObject("SELECT end_reason FROM crm_store_ownership WHERE tenant_id=? AND store_id=?",String.class,tenant,id)).isEqualTo("STORE_CLOSED");
+        assertThat(jdbc.queryForObject("SELECT TIMESTAMPDIFF(HOUR,ended_at,cooldown_until) FROM crm_store_ownership WHERE tenant_id=? AND store_id=?",Integer.class,tenant,id)).isEqualTo(48);
+        assertThat(store.events(national("crm:store:history-read","1"),id)).anySatisfy(event->{assertThat(event.type()).isEqualTo("BUSINESS_STATUS_CHANGED");assertThat(event.beforeData()).contains("UNKNOWN");assertThat(event.afterData()).contains("CLOSED");});
+        assertThatThrownBy(()->changeStatus(id,owner,"OPEN",false)).isInstanceOf(AuthorizationDeniedException.class);
+        changeStatus(id,national("crm:store:manage","1"),"OPEN",true);
+        assertThat(store.detail(national("crm:store:library-read","1"),id).poolType()).isEqualTo("PUBLIC");
+        assertThatThrownBy(()->claim(id,hangzhou("crm:pool:claim","2"))).isInstanceOf(StateConflictException.class).hasMessageContaining("冷却");
+        claim(id,hangzhou("crm:pool:claim","3"));
+        assertThat(store.ownerships(national("crm:store:history-read","1"),id)).hasSize(2);
+    }
+    @Test void ownerCanOnlyMaintainOwnStoreAndTemporaryClosureRetainsDeadline() {
+        String mine=create("330105","本人门店"),other=create("330105","他人门店");
+        claim(mine,hangzhou("crm:pool:claim","2"));claim(other,hangzhou("crm:pool:claim","3"));
+        var own=national("crm:store:status-write","2");
+        assertThatThrownBy(()->changeStatus(other,own,"CLOSED",false)).isInstanceOf(AuthorizationDeniedException.class);
+        var before=store.detail(own,mine);changeStatus(mine,own,"TEMP_CLOSED",false);
+        var after=store.detail(own,mine);assertThat(after.ownerEmployeeId()).isEqualTo("2");assertThat(after.deadlineAt()).isEqualTo(before.deadlineAt());
+        assertThat(after.currentOwnershipId()).isEqualTo(before.currentOwnershipId());
+        assertThat(store.list(hangzhou("crm:pool:private-read","2"),query("MINE",null)).items()).extracting(Row::id).containsExactly(mine);
+        assertThatThrownBy(()->inTx(()->{store.claim(national("crm:pool:claim","4"),mine,new Claim(UUID.randomUUID().toString(),after.revision()));return null;})).isInstanceOf(StateConflictException.class);
+    }
+
+    @Test void temporaryClosureBlocksNewVisitAndOrderButDoesNotEraseExistingVisits() {
+        String id=create("330105","暂停作业门店");claim(id,hangzhou("crm:pool:claim","2"));
+        var lifecycle=new JdbcStoreLifecycleStore(jdbc,store);var visits=new JdbcStoreVisitStore(jdbc,store,lifecycle);
+        var owner=hangzhou("crm:store:visit-write","2");var row=store.detail(owner,id);var cycle=lifecycle.current(tenant,id);
+        var now=java.time.Instant.now();
+        var policy=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("test",300);
+        var command=new com.rigour.merchant.api.v1.model.StoreWorkModels.CheckIn(UUID.randomUUID().toString(),cycle.id(),row.longitude(),row.latitude(),row.coordinateSystem(),BigDecimal.ONE);
+        var existing=inTx(()->visits.checkIn(owner,id,command,policy,now));
+        changeStatus(id,hangzhou("crm:store:status-write","2"),"TEMP_CLOSED",false);
+        var newVisit=new com.rigour.merchant.api.v1.model.StoreWorkModels.CheckIn(UUID.randomUUID().toString(),cycle.id(),row.longitude(),row.latitude(),row.coordinateSystem(),BigDecimal.ONE);
+        assertThatThrownBy(()->inTx(()->visits.checkIn(owner,id,newVisit,policy,now.plusSeconds(60)))).isInstanceOf(StateConflictException.class).hasMessageContaining("停业");
+        var order=new com.rigour.merchant.api.v1.model.StoreWorkModels.OrderAuthorization("1001",cycle.id(),UUID.randomUUID().toString());
+        assertThatThrownBy(()->inTx(()->visits.authorize(hangzhou("crm:store:order-write","2"),id,order,now.plusSeconds(60)))).isInstanceOf(StateConflictException.class).hasMessageContaining("停业");
+        assertThat(visits.visits(owner,id)).extracting(com.rigour.merchant.api.v1.model.StoreWorkModels.Visit::id).containsExactly(existing.id());
+    }
+    @Test void closureInvalidatesAnAlreadyReadRecoveryCandidate() {
+        String id=create("330105","停业回收竞争");claim(id,hangzhou("crm:pool:claim","2"));
+        var lifecycle=new JdbcStoreLifecycleStore(jdbc,store);var candidate=lifecycle.current(tenant,id);
+        changeStatus(id,hangzhou("crm:store:status-write","2"),"CLOSED",false);
+        var now=java.time.Instant.now().plusSeconds(86400);
+        var facts=new com.rigour.order.api.v1.model.StoreOrderFacts(tenant,id,candidate.id(),now,"TEST",List.of(),false,null,null);
+        assertThat(inTx(()->lifecycle.reconcile(candidate,facts,now)).outcome()).isEqualTo("RETRY");
+        assertThat(lifecycle.current(tenant,id)).isNull();
+        assertThat(store.detail(national("crm:store:library-read","1"),id).businessStatus()).isEqualTo("CLOSED");
+    }
+
+    @Test void reviewAndClosedStatusRequestsReplayWithoutReapplyingWrites() {
+        var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),"可靠重试门店","重试地址","330105",new BigDecimal("120.1"),new BigDecimal("30.1"),null,"POI_080113","GCJ02");
+        var lead=inTx(()->store.submit(creator,proposal));
+        var review=new Review(UUID.randomUUID().toString(),lead.revision(),true,"现场核实通过");
+        var approved=inTx(()->store.review(reviewer,lead.id(),review));
+        assertThat(inTx(()->store.review(reviewer,lead.id(),review))).isEqualTo(approved);
+        assertThatThrownBy(()->inTx(()->store.review(reviewer,lead.id(),new Review(review.requestId(),review.revision(),false,review.reason())))).isInstanceOf(StateConflictException.class);
+        String id=approved.resultStoreId();claim(id,hangzhou("crm:pool:claim","2"));
+        var owner=hangzhou("crm:store:status-write","2");
+        var close=new BusinessStatusChange(UUID.randomUUID().toString(),store.detail(owner,id).revision(),"CLOSED","确认撤店",false);
+        inTx(()->{store.businessStatus(owner,id,close);return null;});
+        inTx(()->{store.businessStatus(owner,id,close);return null;});
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND request_id=?",Integer.class,tenant,close.requestId())).isEqualTo(1);
+        assertThatThrownBy(()->inTx(()->{store.businessStatus(owner,id,new BusinessStatusChange(close.requestId(),close.revision(),"OPEN",close.reason(),false));return null;})).isInstanceOf(StateConflictException.class);
+    }
+    @Test void rejectedLeadResubmissionReplaysOnlyIdenticalPayload() {
+        var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),"重提幂等门店","初始地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var lead=inTx(()->store.submit(creator,proposal));
+        var rejected=inTx(()->store.review(reviewer,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),false,"补充地址")));
+        var fixed=new LeadCommand(UUID.randomUUID().toString(),proposal.name(),"完整地址1号",proposal.areaCode(),proposal.longitude(),proposal.latitude(),null,proposal.storeTypeCode(),proposal.coordinateSystem());
+        var command=new Resubmit(rejected.revision(),fixed);
+        var pending=inTx(()->store.resubmit(creator,lead.id(),command));
+        assertThat(inTx(()->store.resubmit(creator,lead.id(),command))).isEqualTo(pending);
+        var altered=new Resubmit(rejected.revision(),new LeadCommand(fixed.requestId(),fixed.name(),"另一地址",fixed.areaCode(),fixed.longitude(),fixed.latitude(),fixed.publicPhone(),fixed.storeTypeCode(),fixed.coordinateSystem()));
+        assertThatThrownBy(()->inTx(()->store.resubmit(creator,lead.id(),altered))).isInstanceOf(StateConflictException.class);
+    }
+
+    @Test void createLookupDoesNotUseAnAllOwnerCreateScopeToReadOthersPrivateStores() {
+        String own=create("330105","同名查询本人"),other=create("330105","同名查询他人"),publicId=create("330105","同名查询公海");
+        claim(own,hangzhou("crm:pool:claim","2"));claim(other,hangzhou("crm:pool:claim","3"));
+        var creator=national("crm:lead:create","2");
+        assertThat(store.lookup(creator,"同名查询","330100")).extracting(StoreMatch::id).containsExactlyInAnyOrder(own,publicId);
+        var reviewer=national("crm:lead:review","1");
+        assertThat(store.lookup(reviewer,"同名查询","330100")).extracting(StoreMatch::id).containsExactlyInAnyOrder(own,other,publicId);
+    }
+    @Test void suspectedMatchNeedsExplicitReviewButDistinctAddressesCanBeApproved() {
+        admit(poi("BSUSPECT01","连锁台球俱乐部","商场1-2号"));
+        var other=poi("BSUSPECT02","连锁台球俱乐部","商场12号");
+        assertThatThrownBy(()->admit(other)).isInstanceOf(StateConflictException.class).hasMessageContaining("疑似");
+        var scope=national("crm:lead:review","1");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),other.name(),other.address(),other.areaCode(),other.longitude(),other.latitude(),null,"POI_080113","GCJ02");
+        var lead=inTx(()->store.submit(scope,proposal));
+        assertThatThrownBy(()->inTx(()->store.review(scope,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"尚未核实是否相同")))).isInstanceOf(StateConflictException.class).hasMessageContaining("疑似");
+        var approved=inTx(()->store.review(scope,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"现场确认两个独立门牌",null,true)));
+        assertThat(approved.resultStoreId()).isNotNull();
+        assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isEqualTo(2);
+    }
+
+    @Test void maintenanceDoesNotWaitForAnUncommittedClaimPolicyForeignKeyLock()throws Exception {
+        maintenanceWhileOwnershipUncommitted(false);
+    }
+    @Test void maintenanceDoesNotWaitForAnUncommittedReturnPolicyLock()throws Exception {
+        maintenanceWhileOwnershipUncommitted(true);
+    }
+    private void maintenanceWhileOwnershipUncommitted(boolean returning)throws Exception {
+        String operated=create("330105","归属并发门店"),maintained=create("330105","资料并发门店");
+        if(returning)claim(operated,hangzhou("crm:pool:claim","2"));
+        var owner=hangzhou(returning?"crm:pool:release":"crm:pool:claim","2");
+        long revision=store.detail(owner,operated).revision();
+        var manager=national("crm:store:manage","1");var original=store.detail(manager,maintained);
+        var ownerWritten=new CountDownLatch(1);var commitOwner=new CountDownLatch(1);
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var ownership=executor.submit(()->inTx(()->{
+                if(returning)store.release(owner,operated,new Release(UUID.randomUUID().toString(),revision,"并发退回验证"));
+                else store.claim(owner,operated,new Claim(UUID.randomUUID().toString(),revision));
+                ownerWritten.countDown();
+                try {if(!commitOwner.await(15,TimeUnit.SECONDS))throw new IllegalStateException("Timed out waiting for maintenance verification");}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new IllegalStateException(interrupted);}
+                return true;
+            }));
+            try {
+                assertThat(ownerWritten.await(10,TimeUnit.SECONDS)).isTrue();
+                var maintenance=executor.submit(()->inTx(()->{
+                    store.update(manager,maintained,new Update(original.revision(),UUID.randomUUID().toString(),original.name(),original.address(),"0571-22222222",original.storeTypeCode(),"并发维护不应等待其他门店的归属策略锁"));
+                    return true;
+                }));
+                // The ownership transaction deliberately still holds its policy/FK locks here.
+                assertThat(maintenance.get(8,TimeUnit.SECONDS)).isTrue();
+                assertThat(ownership.isDone()).isFalse();
+            } finally {commitOwner.countDown();}
+            assertThat(ownership.get(10,TimeUnit.SECONDS)).isTrue();
+        }
+        assertThat(store.detail(manager,maintained).publicPhone()).isEqualTo("0571-22222222");
+        assertThat(store.detail(manager,operated).poolType()).isEqualTo(returning?"PUBLIC":"PRIVATE");
+    }
+
+    @Test void cooperationViewRetainsFirstCooperationDateAfterClosure() {
+        String id=create("330105","合作历史字段验证");
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED',first_cooperated_at='2026-05-01 03:00:00',last_order_at='2026-06-01 03:00:00' WHERE tenant_id=? AND store_id=?",tenant,id);
+        var manager=national("crm:store:manage","1");
+        var row=store.detail(manager,id);
+        inTx(()->{store.businessStatus(manager,id,new BusinessStatusChange(UUID.randomUUID().toString(),row.revision(),"CLOSED","合作门店实地核实已停业",true));return null;});
+        var history=store.list(national("crm:store:cooperation-read","1"),query("COOPERATED",null)).items().getFirst();
+        assertThat(history.firstCooperatedAt()).isEqualTo(java.time.Instant.parse("2026-05-01T03:00:00Z"));
+        assertThat(history.lastOrderAt()).isEqualTo(java.time.Instant.parse("2026-06-01T03:00:00Z"));
+        assertThat(history.businessStatus()).isEqualTo("CLOSED");
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isZero();
+    }
+
+    private String leadPageFixture(StoreScope creator,String area,String name,String address,String status,int sequence) {
+        String id=Long.toString(com.baomidou.mybatisplus.core.toolkit.IdWorker.getId());
+        jdbc.update("INSERT INTO crm_store_lead(id,tenant_id,request_type,proposed_name,proposed_address,proposed_admin_area_code,proposed_admin_area_version,proposed_longitude,proposed_latitude,proposed_coordinate_system,status_code,submitter_employee_id,submitted_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,'CREATE_STORE',?,?,?,?,120,30,'GCJ02',?,?,DATE_ADD('2026-11-01 00:00:00',INTERVAL ? SECOND),?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)",
+                id,creator.access().tenantId(),name,address,area,VERSION,status,creator.access().employeeId(),sequence,UUID.randomUUID().toString(),creator.access().userId(),creator.access().userId());
+        return id;
+    }
+    @Test void leadPaginationReturnsRecordsBeyondOldHundredLimitWithRealTotalAndCreatorScope() {
+        var creator=hangzhou("crm:lead:create","2");
+        var ids=new ArrayList<String>();
+        for(int i=0;i<105;i++)ids.add(leadPageFixture(creator,"330105","分页球馆"+i,"地址"+i,"PENDING_REVIEW",i));
+        leadPageFixture(creator,"620102","外市本人提报","兰州地址","PENDING_REVIEW",200);
+        leadPageFixture(hangzhou("crm:lead:create","3"),"330105","他人提报","他人地址","PENDING_REVIEW",201);
+        var reader=hangzhou("crm:lead:read","2");
+        var seen=new HashSet<String>();
+        for(int page=1;page<=6;page++) {
+            var result=store.leads(reader,false,page,20,null,null);
+            assertThat(result.total()).isEqualTo(105);assertThat(result.page()).isEqualTo(page);assertThat(result.size()).isEqualTo(20);
+            assertThat(result.items()).hasSize(page==6?5:20);
+            for(var item:result.items())assertThat(seen.add(item.id())).isTrue();
+        }
+        assertThat(seen).containsExactlyInAnyOrderElementsOf(ids);
+        var last=store.leads(reader,false,6,20,null,null);
+        assertThat(last.items()).extracting(Lead::id).containsExactly(ids.get(4),ids.get(3),ids.get(2),ids.get(1),ids.get(0));
+        var beyond=store.leads(reader,false,Integer.MAX_VALUE,100,null,null);
+        assertThat(beyond.items()).isEmpty();assertThat(beyond.total()).isEqualTo(105);
+        assertThat(store.leads(national("crm:lead:read","4"),false,1,20,null,null).total()).isZero();
+    }
+    @Test void leadFiltersEscapeLikeWildcardsAndCountOnlyMatchingPersonalStatus() {
+        var creator=hangzhou("crm:lead:create","2");
+        String literal=leadPageFixture(creator,"330105","50%_!台球馆","商城一层","REJECTED",1);
+        String address=leadPageFixture(creator,"330105","普通台球馆","50%_!路一号","APPROVED",2);
+        leadPageFixture(creator,"330105","50ABC台球馆","其他地址","REJECTED",3);
+        var reader=hangzhou("crm:lead:read","2");
+        assertThat(store.leads(reader,false,1,20,"50%_!",null).items()).extracting(Lead::id).containsExactly(address,literal);
+        var rejected=store.leads(reader,false,1,20,"50%_!","REJECTED");
+        assertThat(rejected.total()).isEqualTo(1);assertThat(rejected.items()).extracting(Lead::id).containsExactly(literal);
+        assertThat(store.leads(reader,false,1,20,"不存在",null).total()).isZero();
+    }
+    @Test void leadReviewPaginationIncludesAuthorizedSubmittersButNeverOtherCitiesOrCompletedReviews() {
+        var creator=hangzhou("crm:lead:create","2");
+        String mine=leadPageFixture(creator,"330105","杭州待审1","地址1","PENDING_REVIEW",1);
+        String other=leadPageFixture(hangzhou("crm:lead:create","3"),"330105","杭州待审2","地址2","PENDING_REVIEW",2);
+        leadPageFixture(creator,"330105","杭州已审","地址3","APPROVED",3);
+        leadPageFixture(creator,"620102","兰州待审","地址4","PENDING_REVIEW",4);
+        var reviewer=hangzhou("crm:lead:review","1");
+        var first=store.leads(reviewer,true,1,1,null,null);
+        var second=store.leads(reviewer,true,2,1,null,"PENDING_REVIEW");
+        assertThat(first.total()).isEqualTo(2);assertThat(second.total()).isEqualTo(2);
+        assertThat(first.items()).extracting(Lead::id).containsExactly(other);assertThat(second.items()).extracting(Lead::id).containsExactly(mine);
+        var limited=scope("crm:lead:review","1",List.of(nationalGrant()),true,List.of(new StoreAccessView.Area(VERSION,"330100")),Map.of());
+        assertThat(store.leads(limited,true,1,20,null,null).total()).isEqualTo(2);
+        var empty=scope("crm:lead:review","1",List.of(nationalGrant()),true,List.of(),Map.of());
+        assertThat(store.leads(empty,true,1,20,null,null)).isEqualTo(new LeadPage(0,List.of(),1,20));
+    }
+
+
+    @Test void cachedAdministrativeAggregatesSurvivePanningAndClaimInvalidatesListsAndMap() {
+        String first=create("330105","缓存认领一"),second=create("330106","缓存认领二");
+        var observed=org.mockito.Mockito.spy(new JdbcTemplate(jdbc.getDataSource()));
+        var cached=new JdbcStorePoolStore(observed);
+        var values=new java.util.concurrent.ConcurrentHashMap<String,byte[]>();
+        var backend=new com.rigour.shared.cache.CacheStore(){
+            public java.util.Optional<byte[]> get(String t,String k){return java.util.Optional.ofNullable(values.get(t+k));}
+            public void put(String t,String k,byte[] v,java.time.Duration ttl){values.put(t+k,v);}
+            public void evict(String t,String k){values.remove(t+k);}
+            public boolean tryLock(String t,String k,String token,java.time.Duration ttl){return true;}
+            public void unlock(String t,String k,String token){}
+        };
+        var versions=new com.rigour.merchant.infrastructure.cache.JdbcCacheVersions(jdbc);
+        var cache=new com.rigour.shared.cache.QueryCache(backend,versions,()->"verified-test-actor",()->false,null,"map-test",2097152,4);
+        org.springframework.test.util.ReflectionTestUtils.setField(cached,"queryCache",cache);
+        var scope=national("crm:pool:public-read","1");var q=query("PUBLIC",null);
+        assertThat(inTx(()->cached.map(scope,q,Set.of(),new MapWindow(null,null,null,null,5d))).total()).isEqualTo(2);
+        org.mockito.Mockito.clearInvocations(observed);
+        var panned=inTx(()->cached.map(scope,q,Set.of(),new MapWindow(120d,30d,121d,31d,5d)));
+        assertThat(panned.points().getFirst().count()).isEqualTo(2);
+        assertThat(org.mockito.Mockito.mockingDetails(observed).getInvocations().stream()
+                .filter(call->call.getArguments().length>0&&call.getArguments()[0] instanceof String sql&&sql.contains("GROUP BY area_code"))).isEmpty();
+        assertThat(inTx(()->cached.list(scope,q,Set.of())).total()).isEqualTo(2);
+        var window=new MapWindow(null,null,null,null,15d);
+        var members=inTx(()->cached.mapStores(scope,q,Set.of(),window,"GCJ02"));
+        org.mockito.Mockito.clearInvocations(observed);
+        assertThat(inTx(()->cached.mapStores(scope,q,Set.of(),window,"GCJ02"))).isEqualTo(members);
+        org.mockito.Mockito.verifyNoInteractions(observed);
+        var claimer=hangzhou("crm:pool:claim","2");
+        inTx(()->{cached.claim(claimer,first,new Claim(UUID.randomUUID().toString(),cached.detail(claimer,first).revision()));return null;});
+        assertThat(inTx(()->cached.list(scope,q,Set.of())).items()).extracting(Row::id).containsExactly(second);
+        assertThat(inTx(()->cached.map(scope,q,Set.of(),new MapWindow(null,null,null,null,5d))).total()).isEqualTo(1);
+        assertThat(inTx(()->cached.mapStores(scope,q,Set.of(),window,"GCJ02"))).isNotEqualTo(members);
+        assertThat(inTx(()->cached.list(hangzhou("crm:pool:private-read","2"),query("MINE",null),Set.of())).items()).extracting(Row::id).containsExactly(first);
+        assertThat(inTx(()->cached.list(hangzhou("crm:pool:private-read","3"),query("MINE",null),Set.of())).total()).isZero();
+    }
+}

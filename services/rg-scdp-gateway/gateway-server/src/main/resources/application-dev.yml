@@ -1,0 +1,38 @@
+# 北京开发机 152.136.112.170；容器内通过开发网络连接中间件。
+server:
+  port: 26880
+spring:
+  config:
+    import: "optional:nacos:rigour-common.yml,optional:nacos:${spring.application.name}.yml"
+  cloud:
+    nacos:
+      server-addr: "${NACOS_SERVER_ADDR:scdp-nacos:8848}"
+      config:
+        enabled: true
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+      username: "${NACOS_USERNAME:scdp_dev_app}"
+      password: "${NACOS_PASSWORD}"
+      discovery:
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+        register-enabled: true
+  flyway:
+    enabled: false
+  application:
+    name: "rigour-api-gateway"
+rigour:
+  gateway:
+    security:
+      enabled: true
+      allow-insecure-http: true
+      # issuer 是令牌身份标识，必须与 IAM 的 rigour.iam.oidc.server.issuer 完全一致，不参与服务寻址。
+      issuer: "${OIDC_ISSUER:http://localhost:5100}"
+      # JWKS 与会话核验按服务名解析 IAM 实例（注册中心寻址）。
+      jwk-set-uri: "http://rigour-tenant-iam-service/oauth2/jwks"
+      iam-current-token-uri: "http://rigour-tenant-iam-service/api/v1/token/current"
+      current-token-validation-enabled: true
+      allow-insecure-loopback: true
+  context:
+    trust:
+      active-key-id: "v1"
+      keys-base64:
+        v1: "${RIGOUR_CONTEXT_TRUST_KEY_V1}"

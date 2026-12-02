@@ -1,10 +1,12 @@
 # IAM数据库运行时接入
 
+> 历史运行手册：本文中的旧服务器地址、账号权限和运行版本来自早期环境快照。当前日常共享 DEV 的数据源、账号与启动迁移规则以 [`SHARED_DEV_LOCAL_RUNTIME.md`](./SHARED_DEV_LOCAL_RUNTIME.md) 为准；操作前须重新核对目标环境，不能直接照搬本文历史值。
+
 ## 1. 当前边界
 
 - 逻辑Schema：`rigour_iam`。
 - 开发MySQL：`82.157.4.176:13306`。
-- V1～V11迁移由`services/rigour-tenant-iam-service/iam-service`的Flyway执行；共享DEV的实际版本必须以启动日志和`flyway_schema_history`查询为准。
+- 当前检出的V1～V21迁移由`services/rg-scdp-iam/iam-server`的Flyway执行；2026-08-06 共享DEV已校验并执行至V21，后续状态仍必须以启动日志和`flyway_schema_history`查询为准。
 - 数据源地址和非敏感参数放在Nacos；数据库密码只通过环境变量或部署平台Secret注入。
 - 真实密码不进入Git，也不能使用MySQL root账号启动服务。
 
@@ -21,7 +23,7 @@
 
 为支持团队成员从允许的公网IP连接，开发账号当前使用`'%'`主机范围，公网入口继续由云防火墙白名单限制。生产环境必须收紧为实际应用来源。
 
-文档中的“2026-07-30执行V1～V6、22张业务表”是历史快照，不代表当前共享DEV版本；V9/V10/V11应用后目标为34张IAM业务表。不要根据旧快照判断迁移是否完成。
+文档中的“2026-07-30执行V1～V6、22张业务表”和“2026-08-03执行至V14”均为历史快照，不代表当前共享DEV版本。2026-08-06 18:52核验结果为：Flyway V1～V21全部成功，共35张表（34张业务表加`flyway_schema_history`），260个有效资源、42个Capability资源、212条UI资源和233条套餐资源关系。V18～V20保持已执行历史不变；V21将`FEISHU_SALES`纠正为外部飞书应用，受控启动页为`/sales-workbench`，不再复用供应链销售管理路由。代码已新增V22租户菜单配置迁移，但本段共享DEV数据未重新核验，因此不能把V22写成已发布。
 
 ## 3. Nacos配置
 
@@ -68,4 +70,4 @@ FROM information_schema.tables
 WHERE table_schema = 'rigour_iam';
 ```
 
-期望当前代码对应V1～V11全部成功、业务表34张。Flyway历史表不计入业务表数量。
+对当前检出代码做独立环境验收时，期望其实际迁移集合与代码目录一致；Flyway历史表不计入业务表数量。共享DEV当前为34张IAM业务表，另有1张`flyway_schema_history`。

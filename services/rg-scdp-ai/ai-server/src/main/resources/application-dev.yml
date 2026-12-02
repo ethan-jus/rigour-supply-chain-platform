@@ -1,0 +1,41 @@
+# 北京开发机 152.136.112.170；容器内通过开发网络连接中间件。
+server:
+  port: 26887
+spring:
+  datasource:
+    url: "${DB_URL:jdbc:mysql://scdp-beijing-business-mysql:3306/rigour_ai?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=DISABLED&allowPublicKeyRetrieval=true}"
+    username: "${DB_USERNAME:scdp_dev_ai}"
+    password: "${DB_PASSWORD}"
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+  config:
+    import: "optional:nacos:rigour-common.yml,optional:nacos:${spring.application.name}.yml"
+  cloud:
+    nacos:
+      server-addr: "${NACOS_SERVER_ADDR:scdp-nacos:8848}"
+      config:
+        enabled: true
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+      username: "${NACOS_USERNAME:scdp_dev_app}"
+      password: "${NACOS_PASSWORD}"
+      discovery:
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+        register-enabled: true
+  data:
+    redis:
+      host: "${REDIS_HOST:scdp-redis}"
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD}"
+  flyway:
+    enabled: false
+  application:
+    name: "rigour-ai-agent-service"
+rocketmq:
+  name-server: "${ROCKETMQ_NAME_SERVER:rocketmq-nameserver:9876}"
+rigour:
+  context:
+    trust:
+      active-key-id: "v1"
+      keys-base64:
+        v1: "${RIGOUR_CONTEXT_TRUST_KEY_V1}"
