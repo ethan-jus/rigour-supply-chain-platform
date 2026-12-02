@@ -56,7 +56,8 @@ public final class BiScopePredicates {
             List<Object> values = new ArrayList<>();
             List<String> and = new ArrayList<>();
             boolean people = Set.of("EMPLOYEE", "VISIT", "CITY").contains(kind);
-            boolean order = "ORDER".equals(kind),
+            boolean settlement = "SETTLEMENT".equals(kind);
+            boolean order = "ORDER".equals(kind) || settlement,
                     inventory = "INVENTORY".equals(kind),
                     customer = "CUSTOMER".equals(kind),
                     object = "OBJECT".equals(kind);
@@ -74,7 +75,7 @@ public final class BiScopePredicates {
             switch (c.scopeMode()) {
                 case "SELF" -> {
                     if (p.employeeCode() == null || inventory) continue;
-                    and.add((object ? "f.employee_code" : "a.employee_code") + "=?");
+                    and.add((settlement ? "f.owner_code" : object ? "f.employee_code" : "a.employee_code") + "=?");
                     values.add(p.employeeCode());
                 }
                 case "DEPARTMENT" -> {
@@ -91,7 +92,7 @@ public final class BiScopePredicates {
                     continue;
                 }
             }
-            boolean departmentOrder = order && "DEPARTMENT".equals(c.scopeMode());
+            boolean departmentOrder = order && !settlement && "DEPARTMENT".equals(c.scopeMode());
             if (departmentOrder) {
                 String frozenDepartment = path(c.departments(), c.includeDescendants(),
                         "a.department_id", "a.department_path", true, values);
@@ -104,7 +105,9 @@ public final class BiScopePredicates {
                         + " WHERE scope_city.tenant_id=? AND scope_city.region_code=f.region_code AND "
                         + operatingDepartment + ")))");
             }
-            if (((order && !departmentOrder) || people) && !"NONE".equals(c.departments().mode()))
+            if (settlement && !"NONE".equals(c.departments().mode()))
+                and.add(path(c.departments(), c.includeDescendants(), "f.department_id", "sd.department_path", true, values));
+            if (((order && !settlement && !departmentOrder) || people) && !"NONE".equals(c.departments().mode()))
                 and.add(
                         path(
                                 c.departments(),
@@ -146,7 +149,7 @@ public final class BiScopePredicates {
                                 c.warehouses(),
                                 inventory ? "f.warehouse_id" : "a.warehouse_id",
                                 values));
-            if (order && !departmentOrder && !unrestricted(p))
+            if (order && !settlement && !departmentOrder && !unrestricted(p))
                 and.add("a.attribution_state='FROZEN'");
             if (and.isEmpty()) and.add("1=1");
             or.add("(" + String.join(" AND ", and) + ")");
@@ -165,7 +168,7 @@ public final class BiScopePredicates {
                                 args);
         boolean warehouse =
                 "INVENTORY".equals(kind)
-                        || ("ORDER".equals(kind)
+                        || (("ORDER".equals(kind) || "SETTLEMENT".equals(kind))
                                 && p.clauses().stream()
                                         .anyMatch(
                                                 c ->
@@ -258,10 +261,23 @@ public final class BiScopePredicates {
 
     /** 显式 CTE 覆盖所有业务事实，嵌套查询、排行、分页和汇总都只能读取过滤后的行。 */
     public static Sql ctes(SupplyAuthorizationView p) {
+        return ctes(p, false);
+    }
+
+    public static Sql ctes(SupplyAuthorizationView p, boolean settlements) {
         var customerRegion = CustomerRegionSelection.current();
         List<String> ctes = new ArrayList<>();
         List<Object> args = new ArrayList<>();
         String tenant = p.tenantId().toString();
+        if (settlements) {
+            // 业绩本人/部门取回款时归属，地区/仓库仍受原订单授权和客户地区条件限制。
+            args.add(tenant);
+            args.add(tenant);
+            add(ctes, args, tenant, "bi_settlement_contribution",
+                    "LEFT JOIN bi_order_authority a ON a.tenant_id=? AND a.order_id=f.order_id "
+                    + "LEFT JOIN bi_sales_contact_city_dim sd ON sd.tenant_id=? AND sd.department_id=f.department_id",
+                    customerRegion(predicate(p, "SETTLEMENT"), customerRegion));
+        }
         add(
                 ctes,
                 args,

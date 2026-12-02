@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 
-/** Sales dashboard read model, amounts in yuan; receipt attribution is the order salesperson. */
+/** Sales dashboard read model, amounts in yuan; settlement contributions follow the recorded collector. */
 public record SalesDashboardData(
         List<Person> people,
         List<Goal> goals,
@@ -24,7 +24,7 @@ public record SalesDashboardData(
             String employmentStatus,
             BigDecimal sales,
             BigDecimal paid,
-            BigDecimal receipts) {}
+            BigDecimal receipts, BigDecimal settledPerformance, BigDecimal pendingAmount) {}
 
     public record Goal(String code, int month, String metric, BigDecimal target) {}
 
@@ -45,7 +45,7 @@ public record SalesDashboardData(
 
     public record Customer(String code, String name, BigDecimal sales, BigDecimal received) {}
 
-    public record Month(String month, BigDecimal sales, BigDecimal received, BigDecimal receipts) {}
+    public record Month(String month, BigDecimal sales, BigDecimal received, BigDecimal receipts, BigDecimal settledPerformance) {}
 
     public record ReceiptSplit(
             BigDecimal currentOrders, BigDecimal historicalOrders, BigDecimal otherOrders) {}

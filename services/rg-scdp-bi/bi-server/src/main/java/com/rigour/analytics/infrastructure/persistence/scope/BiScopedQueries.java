@@ -18,7 +18,7 @@ public final class BiScopedQueries {
         if (policy == null) return new Query(sql, input);
         if (!policy.functionAllowed())
             throw new AuthorizationDeniedException("analytics:dashboard:read");
-        var ctes = BiScopePredicates.ctes(policy);
+        var ctes = BiScopePredicates.ctes(policy, sql.contains("bi_settlement_contribution"));
         var args = new MapSqlParameterSource(input.getValues());
         StringBuilder prefix = new StringBuilder();
         int i = 0;

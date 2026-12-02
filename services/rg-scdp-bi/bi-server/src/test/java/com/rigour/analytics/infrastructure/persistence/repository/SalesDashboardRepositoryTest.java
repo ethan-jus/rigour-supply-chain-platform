@@ -19,7 +19,7 @@ public class SalesDashboardRepositoryTest {
     JdbcSalesDashboardStore store;
 
     public static String dateFormat(Timestamp date, String format) {
-        return date.toLocalDateTime()
+        return date.toInstant().atZone(ZoneOffset.UTC)
                 .format(
                         java.time.format.DateTimeFormatter.ofPattern(
                                 format.equals("%Y-%m") ? "yyyy-MM" : "yyyy-MM-dd"));
@@ -31,7 +31,7 @@ public class SalesDashboardRepositoryTest {
                 new DriverManagerDataSource(
                         "jdbc:h2:mem:"
                                 + UUID.randomUUID()
-                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
+                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;TIME ZONE=UTC",
                         "sa",
                         "");
         jdbc = new JdbcTemplate(ds);
@@ -41,6 +41,9 @@ public class SalesDashboardRepositoryTest {
             new com.rigour.hr.api.v1.model.TargetSettingsModels.Target("2026-08","SALES_OWNER","S1","Sales1","RECEIPT_AMOUNT",BigDecimal.ZERO,1),
             new com.rigour.hr.api.v1.model.TargetSettingsModels.Target("2026-08","SALES_OWNER","OUTSIDE","Private","SALES_AMOUNT",new BigDecimal("999"),1)));
         store = new JdbcSalesDashboardStore(ds, targets);
+        jdbc.execute("CREATE TABLE bi_settlement_contribution(tenant_id VARCHAR, id BIGINT, order_id BIGINT, owner_code VARCHAR, owner_name VARCHAR, department_id BIGINT, settled_at TIMESTAMP, contribution DECIMAL(24,6), needs_review INT, refund_at TIMESTAMP)");
+        jdbc.execute("CREATE TABLE bi_source_snapshot_checkpoint(tenant_id VARCHAR,dataset VARCHAR,source_version VARCHAR)");
+        jdbc.update("INSERT INTO bi_source_snapshot_checkpoint VALUES('T','ORDER_SETTLEMENT_CONTRIBUTION','v1')");
         jdbc.execute("CREATE TABLE bi_target_default(tenant_id VARCHAR(64),dimension_type VARCHAR(32),effective_month DATE,metric_code VARCHAR(64),target_value DECIMAL(24,6))");
         jdbc.execute(
                 "CREATE ALIAS DATE_FORMAT FOR"
@@ -51,7 +54,7 @@ public class SalesDashboardRepositoryTest {
                         + " VARCHAR,region_name VARCHAR,customer_id BIGINT,customer_name"
                         + " VARCHAR,customer_type_code VARCHAR,source_system_code VARCHAR,deleted"
                         + " INT,order_status_code VARCHAR,order_date TIMESTAMP,payable_amount"
-                        + " DECIMAL(24,6),paid_amount DECIMAL(24,6))");
+                        + " DECIMAL(24,6),paid_amount DECIMAL(24,6),unpaid_amount DECIMAL(24,6) GENERATED ALWAYS AS (payable_amount-paid_amount))");
         jdbc.execute(
                 "CREATE TABLE bi_sales_payment_fact(tenant_id VARCHAR,payment_id BIGINT,order_id"
                         + " BIGINT,owner_staff_code VARCHAR,owner_staff_name VARCHAR,region_code"
@@ -63,7 +66,7 @@ public class SalesDashboardRepositoryTest {
                         + " BIGINT,department_path VARCHAR)");
         jdbc.execute(
                 "CREATE TABLE bi_sales_contact_city_dim(tenant_id VARCHAR,region_code"
-                        + " VARCHAR,department_id BIGINT,department_path VARCHAR(1000))");
+                        + " VARCHAR,department_id BIGINT,department_path VARCHAR(1000),city_name VARCHAR)");
         jdbc.execute(
                 "CREATE TABLE bi_business_target(tenant_id VARCHAR,dimension_code"
                         + " VARCHAR,dimension_type VARCHAR,target_month DATE,metric_code"
@@ -94,7 +97,7 @@ public class SalesDashboardRepositoryTest {
                     + " VALUES('T','S1','Sales1','LEFT','杭州',1,'[1]'),('T','S2','Sales2','ACTIVE','杭州',1,'[1]'),('OTHER','S1','Private','ACTIVE','杭州',1,'[1]')");
         jdbc.update("INSERT INTO bi_sales_contact_city_dim(tenant_id,region_code,department_id) VALUES('T','HZ',1),('OTHER','HZ',1)");
         jdbc.update(
-                "INSERT INTO bi_sales_order_fact"
+                "INSERT INTO bi_sales_order_fact(tenant_id,order_id,owner_staff_code,owner_staff_name,region_code,region_name,customer_id,customer_name,customer_type_code,source_system_code,deleted,order_status_code,order_date,payable_amount,paid_amount)"
                     + " VALUES('T',1,'S1','Sales1','HZ','杭州',10,'CustomerA','STORE','DHB',0,'COMPLETED','2026-08-10"
                     + " 00:00:00',100,60),('T',2,'S1','Sales1','HZ','杭州',10,'CustomerA','STORE','DHB',0,'COMPLETED','2026-07-10"
                     + " 00:00:00',200,30),('OTHER',1,'S1','Private','HZ','杭州',20,'Private','STORE','DHB',0,'COMPLETED','2026-08-10"
@@ -132,7 +135,7 @@ public class SalesDashboardRepositoryTest {
 
     @Test
     void selectedSummaryDeduplicatesCustomersAndUsesPaymentOwnerAndActualPaymentDate() {
-        jdbc.update("INSERT INTO bi_sales_order_fact VALUES"
+        jdbc.update("INSERT INTO bi_sales_order_fact(tenant_id,order_id,owner_staff_code,owner_staff_name,region_code,region_name,customer_id,customer_name,customer_type_code,source_system_code,deleted,order_status_code,order_date,payable_amount,paid_amount) VALUES"
             + "('T',4,'S2','Sales2','HZ','杭州',10,'CustomerA','STORE','DHB',0,'COMPLETED','2026-08-15 00:00:00',50,0),"
             + "('T',5,'S2','Sales2','HZ','杭州',11,'CustomerB','STORE','DHB',0,'COMPLETED','2026-08-16 00:00:00',80,0),"
             + "('T',6,'S2','Sales2','HZ','杭州',11,'CustomerB','STORE','DHB',0,'CANCELLED','2026-08-16 00:00:00',999,0)");
@@ -150,6 +153,27 @@ public class SalesDashboardRepositoryTest {
         assertThat(single.returningCustomers()).isEqualTo(1);
         assertThat(store.summary("T",filter("S1"),List.of("S2")).sales()).isZero();
         assertThat(store.summary("T",filter(null),List.of("NO_MATCH")).customers()).isZero();
+    }
+
+    @Test
+    void settledEarningsUseCollectorsAndSettlementMonthWhileDebtCoversAllOrderMonths() {
+        jdbc.update("""
+                INSERT INTO bi_settlement_contribution VALUES
+                ('T',11,2,'S1','Sales1',1,'2026-08-12',120,0,NULL),
+                ('T',12,2,'S2','Sales2',1,'2026-08-12',80,0,NULL),
+                ('T',13,3,'S1','Sales1',1,'2026-08-31 16:00:00',90,0,NULL),
+                ('OTHER',11,2,'S1','Private',1,'2026-08-12',990,0,NULL)
+                """);
+        var data = store.query("T",filter("S1"));
+        var person = data.people().getFirst();
+        assertThat(person.settledPerformance()).isEqualByComparingTo("120");
+        assertThat(person.pendingAmount()).isEqualByComparingTo("210");
+        assertThat(person.receipts()).isEqualByComparingTo("50");
+        assertThat(data.months()).filteredOn(m -> m.month().equals("2026-09")).singleElement()
+                .satisfies(m -> assertThat(m.settledPerformance()).isEqualByComparingTo("90"));
+        assertThat(store.query("T",filter("S2")).people().getFirst().settledPerformance()).isEqualByComparingTo("80");
+        jdbc.update("DELETE FROM bi_source_snapshot_checkpoint WHERE tenant_id='T'");
+        assertThat(store.query("T",filter("S1")).people().getFirst().settledPerformance()).isNull();
     }
 
     @Test

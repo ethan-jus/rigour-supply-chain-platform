@@ -9,6 +9,9 @@ public final class OrderAnalyticsSourceSql {
 
     private static final Map<String, OrderAnalyticsSourceDataset> DATASETS =
             Map.ofEntries(
+                    Map.entry("ORDER_SETTLEMENT_CONTRIBUTION", new OrderAnalyticsSourceDataset("order_sales_settlement_contribution_v",
+                            List.of("id", "tenant_id", "order_id", "owner_code", "owner_name", "department_id", "settled_at", "contribution", "needs_review", "refund_at"), false, false,
+                            "CONCAT(COUNT(*),':',COALESCE(SUM(CRC32(JSON_ARRAY(id,tenant_id,order_id,owner_code,owner_name,department_id,settled_at,contribution,needs_review,refund_at))),0),':',BIT_XOR(CRC32(JSON_ARRAY(refund_at,needs_review,contribution,settled_at,department_id,owner_name,owner_code,order_id,tenant_id,id))))")),
                     Map.entry("ORDER_RECEIVABLE_OPENING", new OrderAnalyticsSourceDataset("order_receivable_opening_v",
                             List.of("id", "tenant_id", "baseline_at", "opening_paid"), false, false,
                             "CONCAT(COUNT(*),':',COALESCE(SUM(CRC32(JSON_ARRAY(id,tenant_id,baseline_at,opening_paid))),0),':',BIT_XOR(CRC32(JSON_ARRAY(opening_paid,baseline_at,tenant_id,id))))")),

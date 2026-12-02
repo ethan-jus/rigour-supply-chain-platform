@@ -190,26 +190,48 @@ SELECT COALESCE(target_city.region_code,f.region_code) AS dimensionCode,
        'SALES_AMOUNT' AS metricCode, SUM(f.payable_amount) AS actualValue
   FROM bi_sales_order_fact f
 """ + TARGET_CITY_JOIN + """
- WHERE f.tenant_id=#{tenantId} AND f.deleted=0 AND f.order_status_code NOT IN ('CANCELLED','DELETED')
+ WHERE f.tenant_id=#{tenantId} AND f.deleted=0 AND f.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED')
    AND f.order_date&gt;=#{from} AND f.order_date&lt;=#{to}
 <if test="regionCode != null">AND f.region_code""" + REGION_SCOPE + """
 </if>
  GROUP BY COALESCE(target_city.region_code,f.region_code)
 UNION ALL
-SELECT COALESCE(target_city.region_code,f.region_code) AS dimensionCode,
-       'RECEIPT_AMOUNT' AS metricCode, SUM(f.paid_amount) AS actualValue
-  FROM bi_sales_payment_fact f
-""" + TARGET_CITY_JOIN + """
- WHERE f.tenant_id=#{tenantId} AND f.deleted=0
-   AND f.payment_time&gt;=#{from} AND f.payment_time&lt;=#{to}
-<if test="regionCode != null">AND f.region_code""" + REGION_SCOPE + """
+SELECT target_city.region_code AS dimensionCode,'RECEIPT_AMOUNT' AS metricCode,
+       CASE WHEN MAX(CASE WHEN c.needs_review=1 OR c.refund_at&lt;=#{to} THEN 1 ELSE 0 END)=0 THEN SUM(c.contribution) END AS actualValue
+  FROM bi_settlement_contribution c
+  JOIN bi_sales_contact_city_dim leaf ON leaf.tenant_id=#{tenantId} AND leaf.department_id=c.department_id
+  JOIN bi_sales_contact_city_dim target_city ON target_city.tenant_id=leaf.tenant_id AND (target_city.department_id=leaf.department_id
+       OR REPLACE(REPLACE(REPLACE(leaf.department_path,'[',','),']',','),' ','') LIKE CONCAT('%,',target_city.department_id,',%'))
+ WHERE c.tenant_id=#{tenantId} AND c.owner_code IS NOT NULL AND c.settled_at BETWEEN #{from} AND #{to}
+<if test="regionCode != null">AND leaf.region_code""" + REGION_SCOPE + """
 </if>
- GROUP BY COALESCE(target_city.region_code,f.region_code)
+ GROUP BY target_city.region_code
 </script>
 """)
     List<Map<String, Object>> targetCityAmounts(@Param("tenantId") String tenantId,
             @Param("from") LocalDateTime from, @Param("to") LocalDateTime to,
             @Param("regionCode") String regionCode);
+
+    @org.apache.ibatis.annotations.Lang(com.baomidou.mybatisplus.core.MybatisXMLLanguageDriver.class)
+    @Select("SELECT EXISTS(SELECT 1 FROM bi_source_snapshot_checkpoint WHERE tenant_id=#{tenantId} "
+            + "AND dataset='ORDER_SETTLEMENT_CONTRIBUTION' AND source_version!='UNINITIALIZED')")
+    boolean salesSettlementReady(@Param("tenantId") String tenantId);
+
+    @Select("""
+<script>
+SELECT c.owner_code AS dimensionCode,
+       CASE WHEN MAX(CASE WHEN c.needs_review=1 OR c.refund_at&lt;=#{to} THEN 1 ELSE 0 END)=0 THEN SUM(c.contribution) END AS actualValue
+FROM bi_settlement_contribution c
+LEFT JOIN bi_sales_contact_city_dim d ON d.tenant_id=#{tenantId} AND d.department_id=c.department_id
+WHERE c.tenant_id=#{tenantId} AND c.owner_code IS NOT NULL AND c.settled_at BETWEEN #{from} AND #{to}
+<if test="regionCode != null">AND d.region_code""" + REGION_SCOPE + """
+</if>
+<if test="owner != null">AND c.owner_code=#{owner}</if>
+GROUP BY c.owner_code
+</script>
+""")
+    List<Map<String, Object>> targetSalesSettlements(@Param("tenantId") String tenantId,@Param("from") LocalDateTime from,
+            @Param("to") LocalDateTime to,@Param("regionCode") String regionCode,@Param("owner") String owner);
 
     /** One scoped read per target dimension; never issue two aggregate queries for every employee. */
     @Select("""
@@ -220,7 +242,7 @@ SELECT <choose><when test="city">COALESCE(target_city.region_code,f.region_code)
 <if test="city">
 """ + TARGET_CITY_JOIN + """
 </if>
- WHERE f.tenant_id = #{tenantId} AND f.deleted = 0 AND f.order_status_code  NOT IN ('CANCELLED','DELETED')
+ WHERE f.tenant_id = #{tenantId} AND f.deleted = 0 AND f.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
    AND f.order_date &gt;= #{from} AND f.order_date &lt;= #{to}
 <if test="regionCode != null"> AND f.region_code""" + REGION_SCOPE + """
 </if>
@@ -233,7 +255,7 @@ SELECT <choose><when test="city">COALESCE(target_city.region_code,f.region_code)
 <if test="city">
 """ + TARGET_CITY_JOIN + """
 </if>
- WHERE f.tenant_id = #{tenantId} AND f.deleted = 0 AND f.order_status_code  NOT IN ('CANCELLED','DELETED')
+ WHERE f.tenant_id = #{tenantId} AND f.deleted = 0 AND f.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
    AND f.order_date &gt;= #{from} AND f.order_date &lt;= #{to}
    AND TRIM(f.brand_name) = '杨掌柜 X CBSA世界斯诺克学院'
 <if test="regionCode != null"> AND f.region_code""" + REGION_SCOPE + """
@@ -363,7 +385,7 @@ SELECT COUNT(*) AS orderCount,
           FROM bi_sales_order_fact
          WHERE tenant_id = #{tenantId}
            AND deleted = 0
-           AND order_status_code  NOT IN ('CANCELLED','DELETED')
+           AND order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
            AND order_date &gt;= #{from}
            AND order_date &lt;= #{to}
 <if test="regionCode != null">
@@ -383,7 +405,7 @@ SELECT COUNT(*) AS orderCount,
   ) repeat_orders ON repeat_orders.customer_id = o.customer_id
  WHERE o.tenant_id = #{tenantId}
    AND o.deleted = 0
-   AND o.order_status_code  NOT IN ('CANCELLED','DELETED')
+   AND o.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
    AND o.order_date &gt;= #{from}
    AND o.order_date &lt;= #{to}
 <if test="regionCode != null">
@@ -430,7 +452,7 @@ SELECT COUNT(*) AS orderCount,
             <if test="retention">
               LEFT JOIN bi_dashboard_customer_history h ON h.tenant_id=o.tenant_id AND h.customer_id=o.customer_id
             </if>
-             WHERE o.tenant_id=#{tenantId} AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
+             WHERE o.tenant_id=#{tenantId} AND o.deleted=0 AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED')
                AND o.order_date BETWEEN #{from} AND #{to}
             <if test="regionCode != null"> AND o.region_code""" + REGION_SCOPE + """
             </if>
@@ -1226,7 +1248,7 @@ SELECT COALESCE(SUM(o.unpaid_amount), 0) AS riskAmount,
               FROM bi_sales_order_fact o
              WHERE o.tenant_id = #{tenantId}
                AND o.deleted = 0
-               AND o.order_status_code  NOT IN ('CANCELLED','DELETED')
+               AND o.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
                AND o.order_date &gt;= #{from}
                AND o.order_date &lt;= #{to}
             <if test="regionCode != null">
@@ -1589,7 +1611,7 @@ SELECT 'CITY_SALES' AS rankType,
 """ + DISPLAY_CITY_JOIN + "o.region_code " + DISPLAY_CITY_END + """
  WHERE o.tenant_id = #{tenantId}
    AND o.deleted = 0
-   AND o.order_status_code  NOT IN ('CANCELLED','DELETED')
+   AND o.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
    AND o.order_date &gt;= #{from}
    AND o.order_date &lt;= #{to}
 <if test="regionCode != null">
@@ -1691,7 +1713,7 @@ SELECT 'SALES_OWNER' AS rankType,
   FROM bi_sales_order_fact o
  WHERE o.tenant_id = #{tenantId}
    AND o.deleted = 0
-   AND o.order_status_code  NOT IN ('CANCELLED','DELETED')
+   AND o.order_status_code  NOT IN ('DRAFT','CANCELLED','DELETED')
    AND o.order_date &gt;= #{from}
    AND o.order_date &lt;= #{to}
 <if test="regionCode != null">

@@ -26,6 +26,10 @@ class JdbcOrderWorkbenchStoreTest {
         when(scopes.predicate(anyString(), eq("o."), isNull())).thenReturn(new OrderDataScope.Predicate("o.region_code=?", List.of("allowed")));
         when(scopes.paymentPredicate(anyString(),eq("o."),eq("p."))).thenReturn(new OrderDataScope.Predicate("o.region_code=?",List.of("allowed")));
         jdbc.execute("CREATE VIEW order_verified_payment_v AS SELECT p.*,payment_time allocation_effective_at,payment_time actual_cash_at FROM order_payment_record p WHERE deleted=0 AND payment_status_code IN ('RECEIVED','CHECKED')");
+        jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_name VARCHAR");
+        jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_department_id BIGINT");
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
+                "db/migration/V86__sales_settlement_contributions.sql")).execute(jdbc.getDataSource());
         store = new JdbcOrderWorkbenchStore(jdbc, scopes);
         order(1,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",100,40);
         order(2,"tenant","self","allowed","COMPLETED","2026-10-02T00:00:00Z",200,60);
@@ -39,7 +43,15 @@ class JdbcOrderWorkbenchStoreTest {
         jdbc.update("INSERT INTO order_sales_order(id,tenant_id,owner_employee_code,region_code,deleted,order_status_code,payment_status_code,outbound_status_code,order_date,payable_amount,unpaid_amount,customer_name_snapshot,order_no) VALUES(?,?,?,?,0,?,'PARTIAL_PAID','PENDING',?,?,?,'门店',?)",id,tenant,employee,region,status,Timestamp.from(Instant.parse(time)),amount,unpaid,"SO-"+id);
     }
     void receipt(int id,int order,String time,int amount,String status) {
-        jdbc.update("INSERT INTO order_payment_record VALUES(?,'tenant',?,?,?, ?,?,0,(SELECT owner_employee_code FROM order_sales_order WHERE id=?),'confirmed')",id,order,"PAY-"+id,Timestamp.from(Instant.parse(time)),amount,status,order);
+        jdbc.update("INSERT INTO order_payment_record(id,tenant_id,order_id,payment_no,payment_time,paid_amount,payment_status_code,deleted,payment_owner_code,payment_owner_evidence) VALUES(?,'tenant',?,?,?, ?,?,0,(SELECT owner_employee_code FROM order_sales_order WHERE id=?),'confirmed')",id,order,"PAY-"+id,Timestamp.from(Instant.parse(time)),amount,status,order);
+        jdbc.update("""
+            UPDATE order_sales_order o SET payment_status_code='PAID',unpaid_amount=0
+            WHERE o.id=? AND o.tenant_id='tenant' AND o.payable_amount>0 AND o.payable_amount<=
+              (SELECT COALESCE(SUM(paid_amount),0) FROM order_payment_record WHERE tenant_id=o.tenant_id AND order_id=o.id
+                 AND deleted=0 AND payment_status_code IN ('CHECKED','RECEIVED'))
+              -(SELECT COALESCE(SUM(refund_amount),0) FROM order_refund_record WHERE tenant_id=o.tenant_id AND order_id=o.id
+                 AND deleted=0 AND refund_status_code='CONFIRMED')
+            """,order);
     }
     @Test void tradeUsesBusinessMonthAndExcludesDraftCancelledOtherOwnerTenantAndScope() {
         var page = store.details("tenant","self","order:read","orders",from,until,0,20);
@@ -63,6 +75,14 @@ class JdbcOrderWorkbenchStoreTest {
         receipt(6,1,"2026-11-02T00:00:00Z",900,"PENDING");
         var page = store.details("tenant","self","order:payment:read","receipts",from,until,0,20);
         assertThat(page.total()).isEqualTo(2); assertThat(page.amount()).isEqualByComparingTo("70");
+    }
+    @Test void paidOrderCountsOnBusinessReceiptDateWithoutFinanceVerificationButPartialStatusNeverCounts() {
+        order(21,"tenant","self","allowed","COMPLETED","2026-09-01T00:00:00Z",222,222);
+        receipt(70,21,"2026-11-30T03:00:00Z",222,"RECEIVED");
+        jdbc.execute("DROP VIEW order_verified_payment_v");
+        assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isEqualByComparingTo("222");
+        jdbc.update("UPDATE order_sales_order SET payment_status_code='PARTIAL_PAID' WHERE id=21");
+        assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isZero();
     }
     @Test void fullPaymentCountsConfirmedCollectorContributionOnceInSettlementMonth() {
         receipt(1,2,"2026-10-10T00:00:00Z",150,"RECEIVED");
