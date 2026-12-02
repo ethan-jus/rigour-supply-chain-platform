@@ -1,4 +1,6 @@
-# SCM 生产部署
+# 原阿里云 SCM 生产部署
+
+此目录保存 `8.140.247.79` 的历史 systemd 部署。北京生产机 `154.8.228.45` 的 Compose 清单位于 `/opt/rigour/supply-chain/releases/20261201-bj01/compose.yaml`，按项目根目录的《供应链服务器台账与部署方案》操作。
 
 9 个服务：Gateway、IAM、Integration、CRM、ERP、Order、BI、HR、Foundation；不启动 Sales、AI。
 

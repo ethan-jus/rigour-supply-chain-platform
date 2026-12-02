@@ -86,6 +86,7 @@ public class JdbcAnalyticsSourceSnapshotStore implements AnalyticsSourceSnapshot
                                     true,
                                     true,
                                     "CONCAT(COUNT(*),':',COALESCE(HEX(MIN(id)),''),':',COALESCE(HEX(MAX(id)),''),':',COALESCE(SUM(UNIX_TIMESTAMP(started_at)*1000000),0),':',COALESCE(SUM(UNIX_TIMESTAMP(completed_at)*1000000),0))")),
+                    // 投影不含处理状态；重试和处理时间变化不能让未变化的报表镜像失效。
                     Map.entry(
                             "INTEGRATION_RAW_LANDING",
                             new Definition(
@@ -99,7 +100,7 @@ public class JdbcAnalyticsSourceSnapshotStore implements AnalyticsSourceSnapshot
                                             "received_at"),
                                     true,
                                     true,
-                                    "CONCAT(COUNT(*),':',COALESCE(HEX(MIN(id)),''),':',COALESCE(HEX(MAX(id)),''),':',COALESCE(SUM(UNIX_TIMESTAMP(source_updated_at)*1000000),0),':',COALESCE(SUM(UNIX_TIMESTAMP(received_at)*1000000),0),':',COALESCE(SUM(UNIX_TIMESTAMP(processed_at)*1000000),0),':',COALESCE(SUM(UNIX_TIMESTAMP(last_attempt_at)*1000000),0),':',COALESCE(SUM(version),0))")));
+                                    "CONCAT(COUNT(*),':',COALESCE(HEX(MIN(id)),''),':',COALESCE(HEX(MAX(id)),''),':',COALESCE(SUM(UNIX_TIMESTAMP(received_at)*1000000),0),':',COALESCE(SUM(CRC32(JSON_ARRAY(source_system,source_object_type,source_id))),0))")));
 
     private Definition definition(String code) {
         var d = DATASETS.get(code);

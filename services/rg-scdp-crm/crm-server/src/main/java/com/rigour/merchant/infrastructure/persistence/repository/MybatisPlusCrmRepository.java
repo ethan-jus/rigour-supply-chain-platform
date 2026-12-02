@@ -1,6 +1,7 @@
 package com.rigour.merchant.infrastructure.persistence.repository;
 
 import static com.rigour.merchant.application.service.CrmMasterDataSyncService.EMPLOYEE_BY_SOURCE_ID;
+import static com.rigour.merchant.application.service.CrmMasterDataSyncService.DEFAULT_CITY_MANAGER;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.rigour.integration.api.v1.model.DhbApiModels.ExternalObjectMappingCommand;
@@ -879,7 +880,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         EmployeeRef resolved = employee(fields, primary.sourceId(), null);
         String code = null, message = null;
         if (!ownerPendingAllowed(tenantId, binding) && !assignedOwnerForMissingStaff(tenantId, binding, primary)
-                && (usableStaffId(primary.sourceId()) == null || clean(resolved.employeeCode()) == null
+                && (clean(resolved.employeeCode()) == null
                 || clean(resolved.employeeName()) == null)) {
             code = "CUSTOMER_EMPLOYEE_MAPPING_REQUIRED";
             message = "所属业务员未对应本系统员工，客户未更新；请先维护员工对应关系后重试";
@@ -1083,7 +1084,9 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         boolean repairClassification = syncOwned && resolvedCustomerTypeCode != null
                 && !Objects.equals(existing.getCustomerTypeCode(), resolvedCustomerTypeCode);
         StaffRef primary = staffRefs(f).primary();
-        EmployeeRef proposed = employee(f, primary.sourceId(), primary.name());
+        EmployeeRef proposed = usableStaffId(primary.sourceId()) == null && clean(existing.getOwnerEmployeeCode()) != null
+                ? new EmployeeRef(existing.getOwnerEmployeeCode(), existing.getOwnerEmployeeNameSnapshot())
+                : employee(f, primary.sourceId(), primary.name());
         boolean repairOwner = !internalCustomerOwnerComplete(existing, record);
         if (!sourceChanged && !repairCode && !repairParty && !repairClassification && !repairOwner) return;
         if (!syncOwned && !repairParty) {
@@ -1188,7 +1191,9 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         StaffRef primary = staffRefs(f).primary();
         EmployeeRef employee = employee(f, primary.sourceId(), primary.name());
         String ownerEmployeeName = employee.employeeName();
-        if (clean(employee.employeeCode()) != null) {
+        boolean defaultOwner = usableStaffId(primary.sourceId()) == null && f.containsKey(DEFAULT_CITY_MANAGER);
+        boolean applyOwner = clean(employee.employeeCode()) != null && (!defaultOwner || clean(entity.getOwnerEmployeeCode()) == null);
+        if (applyOwner) {
             entity.setOwnerSalesUserId(null);
             entity.setOwnerSalesName(ownerEmployeeName);
             entity.setOwnerEmployeeCode(employee.employeeCode());
@@ -1196,7 +1201,11 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         }
         entity.setAddress(value(f, "clientAdd"));
         entity.setStatusCode(active(value(f, "clientStatus")));
-        entity.setRemark(value(f, "clientAbout"));
+        String remark = value(f, "clientAbout");
+        if (defaultOwner && f.get(DEFAULT_CITY_MANAGER) instanceof Map<?, ?> manager
+                && java.util.Objects.equals(entity.getOwnerEmployeeCode(), employee.employeeCode()))
+            remark = (remark == null ? "" : remark + "\n") + manager.get("reason") + "：" + employee.employeeName();
+        entity.setRemark(remark);
     }
 
     private String customerTypeCode(UUID tenantId, UUID typeId) {
@@ -1245,6 +1254,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
 
     private static boolean internalCustomerOwnerComplete(InternalCustomerEntity customer, SourceRecord record) {
         StaffRef primary = staffRefs(record.sourceFields()).primary();
+        if (usableStaffId(primary.sourceId()) == null && clean(customer.getOwnerEmployeeCode()) != null) return true;
         EmployeeRef expected = employee(record.sourceFields(), primary.sourceId(), primary.name());
         // 来源未分配或尚未对应员工由同步异常处理，不用空值清除已知主责。
         if (clean(expected.employeeCode()) == null) return true;
@@ -1761,7 +1771,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
             boolean staffFieldPresent,
             LocalDateTime now,
             boolean sourceChanged) {
-        if (!staffFieldPresent) return;
+        if (!staffFieldPresent && !fields.containsKey(DEFAULT_CITY_MANAGER)) return;
         sourceStaffId = usableStaffId(sourceStaffId);
         staffName = clean(staffName);
         EmployeeRef employee = employee(fields, sourceStaffId, staffName);
@@ -1775,6 +1785,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
                                 .eq("assignment_type", "PRIMARY")
                                 .eq("status", "ACTIVE")
                                 .last("LIMIT 1"));
+        if (sourceStaffId == null && current != null && clean(current.employeeCode) != null) return;
         if (sourceStaffId == null && effectiveEmployeeName == null) {
             if (sourceChanged) deactivate(current, tenantId, now);
             return;
@@ -1847,7 +1858,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         for (StaffRef ref : incoming) {
             String sourceStaffId = usableStaffId(ref.sourceId());
             String staffName = clean(ref.name());
-            EmployeeRef employee = employee(fields, sourceStaffId, staffName);
+            EmployeeRef employee = sourceStaffId == null ? new EmployeeRef(null,staffName) : employee(fields, sourceStaffId, staffName);
             String employeeCode = employee.employeeCode();
             String effectiveEmployeeName = first(employee.employeeName(), staffName);
             if (sourceStaffId == null && effectiveEmployeeName == null) continue;
@@ -1933,7 +1944,10 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
     private static EmployeeRef employee(
             Map<String, Object> fields, String sourceStaffId, String fallbackName) {
         String cleanedSourceStaffId = usableStaffId(sourceStaffId);
-        if (cleanedSourceStaffId == null || fields == null) {
+        if (fields == null) return new EmployeeRef(null, clean(fallbackName));
+        if (cleanedSourceStaffId == null) {
+            if (fields.get(DEFAULT_CITY_MANAGER) instanceof Map<?, ?> manager)
+                return new EmployeeRef(clean((String) manager.get("employeeCode")), clean((String) manager.get("employeeName")));
             return new EmployeeRef(null, clean(fallbackName));
         }
         Object raw = fields.get(EMPLOYEE_BY_SOURCE_ID);

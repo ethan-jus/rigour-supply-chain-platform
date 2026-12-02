@@ -2,7 +2,7 @@ package com.rigour.merchant.infrastructure.persistence.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.rigour.merchant.api.v1.model.ExternalCrmCustomerRowCommand;
 import com.rigour.merchant.api.v1.model.ExternalCrmCustomerSyncResult;
 import com.rigour.merchant.api.v1.model.ExternalCrmCustomerSyncRowResult;

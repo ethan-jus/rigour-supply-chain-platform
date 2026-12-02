@@ -737,14 +737,14 @@ public final class DhbSyncOrchestrationService {
 
     }
 
-    /** 付款接口只有创建时间筛选，单独每日全量核对后续确认和作废，不挪动普通增量游标。 */
+    /** 付款接口只有创建时间筛选，每轮业务同步全量核对后续确认和作废，不挪动普通增量游标。 */
     private void appendPaymentStatusReconciliation(CallerIdentity caller, TargetBucket bucket, int pages,
             List<DhbSyncOrchestrationStepView> steps, java.util.function.Consumer<String> progress) {
         String scope = "PAYMENT_STATUS_RECONCILIATION";
         Instant end = clock.instant().minus(SCHEDULED_WINDOW_SAFETY_LAG);
         Instant previous = objectCheckpoints.successfulTo(caller.tenantId(), bucket.key.connectorId(), scope);
-        if (previous != null && previous.plus(Duration.ofDays(1)).isAfter(end)) return;
-        progress.accept("正在核对历史付款确认及作废状态（每日全量补查）");
+        if (previous != null && !previous.isBefore(end)) return;
+        progress.accept("正在核对历史付款确认及作废状态（本轮全量补查）");
         try {
             var statusCaller = new CallerIdentity(caller.principalScope(), caller.principalId(),
                     caller.tenantId(), null, null, caller.sessionId(), 0, 0, 0,

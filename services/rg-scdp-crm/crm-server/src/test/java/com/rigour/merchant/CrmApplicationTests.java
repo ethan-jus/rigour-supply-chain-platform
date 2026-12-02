@@ -1745,6 +1745,55 @@ SELECT COUNT(*) FROM crm_contact c
     }
 
     @Test
+    void cityManagerLookupUsesPersistedCustomerCityAndRejectsOtherTenants() {
+        UUID tenant=UUID.randomUUID(),connector=UUID.randomUUID(),actor=UUID.randomUUID();
+        var type=CrmMasterDataObjectType.CUSTOMER;var run=start(tenant,connector,actor,type);
+        store.importRecord(tenant,connector,run,type,customerRecord("城市负责人查询门店"));
+        jdbcTemplate.update("UPDATE crm_customer SET region_code='DEFAULT-AREA' WHERE tenant_id=?",tenant.toString());
+        long id=jdbcTemplate.queryForObject("SELECT id FROM crm_customer WHERE tenant_id=?",Long.class,tenant.toString());
+        var employees=org.mockito.Mockito.mock(com.rigour.merchant.application.port.out.CrmEmployeeClient.class);
+        var directory=org.mockito.Mockito.mock(com.rigour.merchant.application.port.out.HrEmployeeDirectoryClient.class);
+        var attribution=new com.rigour.merchant.infrastructure.persistence.repository.JdbcCustomerOrderAttributionStore(jdbcTemplate,employees);
+        org.springframework.test.util.ReflectionTestUtils.setField(attribution,"directory",directory);
+        org.mockito.Mockito.when(directory.cityManagers(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.eq(List.of("上海市"))))
+                .thenReturn(Map.of("上海市",new com.rigour.merchant.application.port.out.HrEmployeeDirectoryClient.CityManager("CITY-LEADER","城市总",22L,"上海市")));
+        var result=attribution.cityManager(tenant.toString(),id);
+        assertThat(result.employeeCode()).isEqualTo("CITY-LEADER");
+        assertThat(result.reason()).contains("上海市","城市总");
+        assertThatThrownBy(()->attribution.cityManager(UUID.randomUUID().toString(),id)).isInstanceOf(BusinessException.class);
+        jdbcTemplate.update("UPDATE crm_customer SET region_code=NULL WHERE id=?",id);
+        assertThatThrownBy(()->attribution.cityManager(tenant.toString(),id)).hasMessageContaining("经营城市尚未确认");
+    }
+
+    @Test
+    void missingSourceStaffUsesVerifiedCityManagerWithoutInventingSourceStaffOrReplacingExistingOwner() {
+        UUID tenant=UUID.randomUUID(),connector=UUID.randomUUID(),actor=UUID.randomUUID();
+        var type=CrmMasterDataObjectType.CUSTOMER; var run=start(tenant,connector,actor,type);
+        var original=customerRecord("默认城市负责人的门店");
+        var fields=new LinkedHashMap<String,Object>(original.sourceFields());
+        fields.put("staffID","0"); fields.put("staffName",""); fields.put("_employeeBySourceId",Map.of());
+        fields.put("_defaultCityManager",Map.of("employeeCode","CITY-MANAGER","employeeName","城市负责人",
+                "departmentId",22,"departmentName","沈阳市","reason","来源业务员未设置，按沈阳市城市负责人默认归属"));
+        var source=new SourceRecord(original.sourceId(),original.sourceCode(),original.sourceName(),"T",
+                original.sourceCreatedAt(),original.sourceUpdatedAt(),fields);
+        assertThat(store.importRecord(tenant,connector,run,type,source).created()).isEqualTo(1);
+        long id=jdbcTemplate.queryForObject("SELECT id FROM crm_customer WHERE tenant_id=?",Long.class,tenant.toString());
+        var created=internalCustomerStore.customer(tenant.toString(),id).orElseThrow();
+        assertThat(created.ownerEmployeeCode()).isEqualTo("CITY-MANAGER");
+        assertThat(created.remark()).contains("默认归属");
+        assertThat(jdbcTemplate.queryForObject("SELECT source_staff_id FROM crm_sales_assignment WHERE tenant_id=? AND assignment_type='PRIMARY' AND status='ACTIVE'",
+                String.class,CrmUuidCodec.encode(tenant))).isNull();
+        jdbcTemplate.update("UPDATE crm_customer SET owner_employee_code='LOCAL',owner_employee_name_snapshot='已确认员工' WHERE tenant_id=?",tenant.toString());
+        for(int n=0;n<2;n++) {
+            store.importRecord(tenant,connector,run,type,source);
+            assertThat(internalCustomerStore.customer(tenant.toString(),id).orElseThrow().ownerEmployeeCode()).isEqualTo("LOCAL");
+        }
+        fields.put("staffID","UNMAPPED-EXPLICIT-STAFF");
+        var changed=new SourceRecord(source.sourceId(),source.sourceCode(),source.sourceName(),"T",source.sourceCreatedAt(),source.sourceUpdatedAt(),fields);
+        assertThat(store.importRecord(tenant,connector,run,type,changed).unmapped()).isEqualTo(1);
+    }
+
+    @Test
     void missingSourceStaffPreservesExistingExternalOwnerAndAllowsMasterUpdates() {
         UUID tenant=UUID.randomUUID(),connector=UUID.randomUUID(),actor=UUID.randomUUID();
         var type=CrmMasterDataObjectType.CUSTOMER;var run=start(tenant,connector,actor,type);

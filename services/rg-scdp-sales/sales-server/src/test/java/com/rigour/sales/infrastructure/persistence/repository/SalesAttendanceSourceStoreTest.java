@@ -60,7 +60,7 @@ public class SalesAttendanceSourceStoreTest {
         config.addMapper(
                 com.rigour.sales.infrastructure.persistence.mapper.SalesAttendanceSourceMapper
                         .class);
-        var factory = new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();
+        var factory = new com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean();
         factory.setConfiguration(config);
         factory.setDataSource(ds);
         var session = new org.mybatis.spring.SqlSessionTemplate(factory.getObject());

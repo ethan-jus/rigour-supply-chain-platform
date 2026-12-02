@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.order.api.v1.model.OrderRegisterModels.HistoryCoverage;
 import com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterLineView;
 import com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage;
@@ -68,6 +68,28 @@ class JdbcOrderRegisterStoreMySqlTest {
         TestAuthorizationContext.clear();
         store = new JdbcOrderRegisterStore(jdbc, new OrderDataScope(null, jdbc));
         fixture();
+    }
+
+    @Test
+    void orderAndPaymentListsExposeManualReasonsWithoutChangingAmountsOrLeakingOtherTenants() {
+        String tenant=UUID.randomUUID().toString(), other=UUID.randomUUID().toString();
+        long id=order(tenant,"PROTECTED",1L,"C","门店","REGION","EMP","员工","2026-09-01T00:00:00Z",26,0);
+        insertPayment(tenant,"PAY-PROTECTED",id,"2026-09-02T00:00:00Z",26,"CHECKED",null);
+        jdbc.update("UPDATE order_sales_order SET remark='原156元，部分退货后应收26元' WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE order_payment_record SET remark='凭证实际到账26元' WHERE tenant_id=?",tenant);
+        for(String t:List.of(tenant,other))
+            jdbc.update("INSERT INTO order_manual_sync_protection(tenant_id,connector_id,source_no,order_id,reason,operation_id,created_by) VALUES(?,?,?,?,?,?,?)",
+                    t,UUID.randomUUID().toString(),"DH.TEST",id,t.equals(tenant)?"用户确认部分退货":"其他租户机密",UUID.randomUUID().toString(),"reviewer");
+        var orders=store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null));
+        var payments=store.payments(tenant,0,20,allocationCriteria(null,null));
+        var review=orders.items().getFirst().syncReview();
+        assertThat(review.remark()).contains("部分退货");
+        assertThat(review.protections()).singleElement().satisfies(p -> {
+            assertThat(p.reason()).isEqualTo("用户确认部分退货"); assertThat(p.recordedAt()).isNotNull();
+        });
+        assertThat(payments.items().getFirst().syncReview().remark()).contains("实际到账26元","部分退货");
+        assertThat(payments.items().getFirst().syncReview().protections()).isEqualTo(review.protections());
+        assertThat(payments.items().getFirst().paidAmount()).isEqualByComparingTo("26");
     }
 
     @Test

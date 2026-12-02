@@ -2,7 +2,7 @@ package com.rigour.analytics.infrastructure.persistence.repository;
 
 import com.rigour.analytics.api.v1.AnalyticsSupplyDashboardApi.OverviewRankingKind;
 import com.rigour.analytics.api.v1.model.SupplyDashboardReceiptDetailsView;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.rigour.analytics.application.model.BiBusinessTime;
 import com.rigour.analytics.application.model.SupplyDashboardFilter;
 import com.rigour.analytics.application.port.out.SupplyDashboardStore;

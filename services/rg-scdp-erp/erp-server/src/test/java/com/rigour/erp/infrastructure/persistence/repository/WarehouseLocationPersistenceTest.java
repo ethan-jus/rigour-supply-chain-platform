@@ -5,7 +5,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.erp.api.v1.model.InternalInventoryWarehouseCommand;
 import com.rigour.erp.infrastructure.persistence.mapper.InternalInventoryWarehouseMapper;
 import com.rigour.shared.core.exception.BusinessException;

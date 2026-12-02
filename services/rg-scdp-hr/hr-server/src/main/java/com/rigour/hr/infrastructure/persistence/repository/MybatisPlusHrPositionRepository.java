@@ -2,7 +2,7 @@ package com.rigour.hr.infrastructure.persistence.repository;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.rigour.hr.api.v1.model.HrPageView;
 import com.rigour.hr.api.v1.model.HrPositionCommand;
 import com.rigour.hr.api.v1.model.HrPositionView;

@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.infrastructure.persistence.entity.*;
 import com.rigour.hr.infrastructure.persistence.mapper.*;

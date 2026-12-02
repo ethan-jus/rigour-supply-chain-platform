@@ -50,6 +50,19 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.rigour.shared.cache.QueryCache queryCache = com.rigour.shared.cache.QueryCache.disabled();
 
+    private static final String SYNC_PROTECTIONS =
+            "(SELECT JSON_ARRAYAGG(JSON_OBJECT('sourceNo',g.source_no,'reason',g.reason,"
+            + "'operationId',g.operation_id,'recordedBy',g.created_by,"
+            + "'recordedAt',DATE_FORMAT(g.created_at,'%Y-%m-%dT%H:%i:%s.%fZ')))"
+            + " FROM order_manual_sync_protection g WHERE g.tenant_id COLLATE utf8mb4_general_ci=o.tenant_id AND g.order_id=o.id)";
+
+    private static OrderRegisterModels.SyncReview syncReview(ResultSet rs) throws SQLException {
+        String value = rs.getString("sync_protections");
+        List<OrderRegisterModels.SyncProtection> protections = value == null ? List.of()
+                : JSON.readValue(value, new TypeReference<List<OrderRegisterModels.SyncProtection>>() {});
+        return new OrderRegisterModels.SyncReview(rs.getString("sync_remark"), protections);
+    }
+
     private static String orderCollectionStatus() {
         return "CASE WHEN o.payable_amount=0 THEN 'NOT_REQUIRED' ELSE o.payment_status_code END";
     }
@@ -118,7 +131,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         where.args().toArray()));
         var items =
                 jdbc.query(
-                        "SELECT o.id,o.order_no,m.internal_order_no,m.state AS mapping_state,"
+                        "SELECT o.remark AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections,o.id,o.order_no,m.internal_order_no,m.state AS mapping_state,"
                                 + " o.source_system_code,o.source_order_no,"
                                 + " " + DHB_ORDER_NO_EXPRESSION + " AS dhb_order_no,"
                                 + " o.customer_id,"
@@ -184,7 +197,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         firstInstant(rs, "source_updated_at", "updated_time"),
                                         rs.getString("synced_by"),
                                         instant(rs, "synced_at"),
-                                        rs.getInt("revision"), instant(rs, "payment_time"), stringList(rs.getString("payment_owner_names")).stream().distinct().sorted().toList()),
+                                        rs.getInt("revision"), instant(rs, "payment_time"), stringList(rs.getString("payment_owner_names")).stream().distinct().sorted().toList(), syncReview(rs)),
                         append(where.args(), step, begin).toArray());
         if (invoiceLookup) return new OrderRegisterPage<>(items.size(),begin,step,items,Map.of(),null);
         Map<String, BigDecimal> totals = orderTotals(tenantId, criteria);
@@ -346,7 +359,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         where.args().toArray()));
         var items =
                 jdbc.query(
-                        "SELECT " + selectedPaymentAmount("p.paid_amount", criteria) + " AS allocated_payment_amount,p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
+                        "SELECT CONCAT_WS('\n',NULLIF(p.remark,''),IF(p.remark=o.remark,NULL,NULLIF(o.remark,''))) AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections," + selectedPaymentAmount("p.paid_amount", criteria) + " AS allocated_payment_amount,p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
                                 + " " + DHB_ORDER_NO_EXPRESSION + " AS dhb_order_no,"
                                 + " p.customer_id,p.customer_code_snapshot,p.customer_name_snapshot,"
                                 + " COALESCE(snap.region_code,o.region_code) AS region_code,"
@@ -1118,11 +1131,11 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 instant(rs, "checked_at"),
                 rs.getInt("revision")).withPaymentOwner(new OrderRegisterModels.PaymentOwner(
                     rs.getString("payment_owner_code"),rs.getString("payment_owner_name"),rs.getString("payment_owner_evidence"),
-                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code")));
+                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code"))).withSyncReview(syncReview(rs));
     }
 
     private static final String PAYMENT_ROW_SELECT =
-            "SELECT p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
+            "SELECT CONCAT_WS('\n',NULLIF(p.remark,''),IF(p.remark=o.remark,NULL,NULLIF(o.remark,''))) AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections,p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
                     + " " + DHB_ORDER_NO_EXPRESSION + " AS dhb_order_no,"
                     + " p.customer_id,p.customer_code_snapshot,p.customer_name_snapshot,"
                     + " COALESCE(snap.region_code,o.region_code) AS region_code,"

@@ -1,6 +1,4 @@
-# 日常开发选择 dev：基础设施统一使用台式机 192.168.12.7，不需要本机安装中间件。
-# DEV账号仅用于开发；COS/签名密钥沿用IDEA环境变量，不在Git保存云密钥。
-# 服务注册到 DEV 命名空间，网关与各服务间按服务名解析实例，不再维护静态地址表。
+# 北京开发机 152.136.112.170；容器内通过开发网络连接中间件。
 server:
   port: 26880
 spring:
@@ -8,14 +6,14 @@ spring:
     import: "optional:nacos:rigour-common.yml,optional:nacos:${spring.application.name}.yml"
   cloud:
     nacos:
-      server-addr: "192.168.12.7:18848"
+      server-addr: "${NACOS_SERVER_ADDR:scdp-nacos:8848}"
       config:
         enabled: true
-        namespace: "${NACOS_NAMESPACE:3aa03547-8948-4254-bd94-47c630db128b}"
-      username: "nacos"
-      password: "430baa72cea83cdd77b1627990f7fb2d6bfe0622"
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+      username: "${NACOS_USERNAME:scdp_dev_app}"
+      password: "${NACOS_PASSWORD}"
       discovery:
-        namespace: "${NACOS_NAMESPACE:3aa03547-8948-4254-bd94-47c630db128b}"
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
         register-enabled: true
   flyway:
     enabled: false
@@ -27,7 +25,7 @@ rigour:
       enabled: true
       allow-insecure-http: true
       # issuer 是令牌身份标识，必须与 IAM 的 rigour.iam.oidc.server.issuer 完全一致，不参与服务寻址。
-      issuer: "http://localhost:26881"
+      issuer: "${OIDC_ISSUER:http://localhost:5100}"
       # JWKS 与会话核验按服务名解析 IAM 实例（注册中心寻址）。
       jwk-set-uri: "http://rigour-tenant-iam-service/oauth2/jwks"
       iam-current-token-uri: "http://rigour-tenant-iam-service/api/v1/token/current"

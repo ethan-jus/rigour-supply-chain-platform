@@ -1,6 +1,6 @@
 # Sales Work Service
 
-Sales Work 是飞书销售 H5 和 Portal 销售管理的业务后端，Schema 为 `rigour_sales_work`。
+Sales Work 是飞书销售 H5 和 Portal 销售管理的业务后端，北京 DEV 和生产使用 `rigour_sales`，本地默认使用 `rigour_sales_work`。
 
 ## 数据主权
 

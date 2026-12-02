@@ -10,6 +10,12 @@ public interface HrEmployeeDirectoryClient {
                                                       String sourceTenantKey,
                                                       List<String> sourceStaffIds);
 
+    default java.util.Map<String, CityManager> cityManagers(CallerIdentity caller, List<String> cities) {
+        return java.util.Map.of();
+    }
+
+    record CityManager(String employeeCode, String employeeName, Long departmentId, String departmentName) {}
+
     record ResolvedEmployee(String sourceTenantKey, String sourceStaffId,
                             String employeeCode, String employeeName,
                             String employmentStatus) {

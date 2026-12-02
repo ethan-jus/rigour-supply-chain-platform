@@ -8,11 +8,7 @@ import org.springframework.context.annotation.Configuration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/**
- * 服务间寻址完全由 Nacos 注册中心承担：local/dev 都不再声明静态服务地址，
- * 只继承 dev 的注册配置。一旦有人重新引入 *_SERVICE_URL 静态表，这里会先失败，
- * 而不是等联调时才发现网关把请求发去了旧实例。
- */
+/** 本机和北京 DEV 各自通过所属环境的 Nacos 发现服务。 */
 class GatewayLocalProfileOverrideTest {
     /** 只用来看配置数据装载结果，不启用任何自动配置，也不参与其他测试的上下文搜索。 */
     @Configuration
@@ -20,7 +16,7 @@ class GatewayLocalProfileOverrideTest {
     }
 
     @Test
-    void localProfileInheritsRegistryAndKeepsNoStaticServiceUrls() {
+    void localProfileUsesLocalRegistryWithoutStaticServiceUrls() {
         try (ConfigurableApplicationContext context =
                 new SpringApplicationBuilder(BareConfiguration.class)
                         .profiles("local")
@@ -28,10 +24,9 @@ class GatewayLocalProfileOverrideTest {
                         .run()) {
             var environment = context.getEnvironment();
 
-            // 注册中心仍然继承 dev 的台式机地址，本机不装中间件；本机实例注册进个人/共享命名空间
             assertThat(environment.getProperty("spring.cloud.nacos.server-addr"))
-                    .isEqualTo("192.168.12.7:18848");
-            assertThat(environment.getProperty("spring.cloud.nacos.discovery.namespace")).isNotBlank();
+                    .isEqualTo("localhost:8848");
+            assertThat(environment.getProperty("spring.cloud.nacos.discovery.namespace")).isEqualTo("local");
             assertThat(environment.getProperty("spring.cloud.nacos.discovery.namespace"))
                     .isEqualTo(environment.getProperty("spring.cloud.nacos.config.namespace"));
             assertThat(environment.getProperty("spring.cloud.nacos.discovery.register-enabled"))

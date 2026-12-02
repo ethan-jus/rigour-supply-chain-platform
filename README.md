@@ -1,6 +1,6 @@
 # Rigour Supply Chain Digital Platform
 
-Java 21、Spring Boot 4.0.7、Spring Cloud 2025.1.2 的领域化服务骨架。
+Java 25、Spring Boot 4.2.0、Spring Cloud 2026.0.0 的领域化服务骨架。
 
 本仓库已实现 IAM OIDC、Gateway 资源服务器、配置化基础管理、Integration 连接器基础能力、订单中心本地投影、Sales Work V1 领域库表骨架；尚未进入业务实现的领域服务仍是可编译骨架。自动构建通过不表示共享 DEV、浏览器或生产环境已验收。
 
@@ -51,7 +51,7 @@ services/
 
 CI 执行同一命令。`verify` 会同时检查：
 
-- Java 21 与 Maven Wrapper 版本；
+- Java 25 与 Maven Wrapper 版本；
 - 全部 reactor 项目的编译和测试；
 - 所有 `pom.xml` 都属于根 reactor；
 - artifactId 唯一；
@@ -72,8 +72,13 @@ java -jar services/rg-scdp-iam/iam-server/target/iam-server.jar --spring.profile
 
 ## 开发基础设施
 
-日常开发统一使用台式机 `192.168.12.7`：MySQL `13306`、Redis `16379`、Nacos `18848`（控制台 `18080`）、RocketMQ NameServer `19876`。
-DEV YAML已填写连接信息；Nacos 配置读取关闭，本机不注册；有迁移的服务在启动时由 Flyway 校验并执行增量迁移。无需启动本机中间件。
+| Profile | 部署位置 | 基础设施 |
+|---|---|---|
+| `local` | 开发者本机 | MySQL `localhost:3306`、Redis `localhost:6379`、Nacos `localhost:8848`，使用独立的 `local` 命名空间 |
+| `dev` | 北京 `152.136.112.170` | 开发容器网络内使用 `scdp-beijing-business-mysql:3306`、`scdp-redis:6379`、`scdp-nacos:8848` 和 `scdp-beijing-dev` 命名空间 |
+| `prod` | 北京 `154.8.228.45` | 生产容器网络内使用 `mysql:3306`、`redis:6379`、`nacos:8848` 和 `scdp-beijing-prod` 命名空间 |
+
+MySQL 按领域分库授权。密码和签名密钥从所属环境注入；本地启动需准备 Nacos 和对应账号，可通过 `DB_URL`、`DB_USERNAME`、`DB_PASSWORD`、`NACOS_SERVER_ADDR`、`NACOS_USERNAME`、`NACOS_PASSWORD`、`REDIS_HOST`、`REDIS_PASSWORD` 覆盖连接。启动项目时显式指定 profile。生产 Flyway 关闭，数据库迁移独立执行。
 
 以下Compose仅在明确需要独立测试环境时使用，不是日常开发前置步骤。根据 `.env.example` 创建 `.env`，并替换占位凭据：
 

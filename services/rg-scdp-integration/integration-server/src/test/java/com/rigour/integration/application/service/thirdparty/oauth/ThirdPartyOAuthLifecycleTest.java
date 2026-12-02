@@ -39,14 +39,15 @@ class ThirdPartyOAuthLifecycleTest {
                 exchanges = new java.util.concurrent.atomic.AtomicInteger(),
                 refreshes = new java.util.concurrent.atomic.AtomicInteger();
         CountDownLatch entered, release;
+        final Instant received = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         OAuthToken response =
                 new OAuthToken(
                         " access+raw/ ",
                         " refresh+raw/ ",
-                        Instant.now().plusSeconds(3600),
+                        received.plusSeconds(3600),
                         "bearer",
                         null,
-                        Map.of("expires_in", 3600));
+                        Map.of("expires_in", 3600), received);
 
         Fake(String platform) {
             this.platform = platform;
@@ -344,7 +345,8 @@ class ThirdPartyOAuthLifecycleTest {
         assertThat(current().failureCount()).isEqualTo(1);
         first.refreshFailure = null;
         first.response =
-                new OAuthToken(" rotated ", " rotated-refresh ", Instant.now().plusSeconds(3600));
+                new OAuthToken(" rotated ", " rotated-refresh ", first.received.plusSeconds(3600),
+                        null, null, Map.of(), first.received);
         makeDue();
         assertThat(tokenService.valid(tenant, "HUOLALA", connector)).isEqualTo(first.response);
         assertThat(current().refreshLeaseId()).isNull();

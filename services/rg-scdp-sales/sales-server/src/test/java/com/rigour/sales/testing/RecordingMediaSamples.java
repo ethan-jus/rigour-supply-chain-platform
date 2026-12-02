@@ -63,6 +63,36 @@ public final class RecordingMediaSamples {
         return repeatM4a(alternateM4a(), repetitions);
     }
 
+    /** Keeps complete AAC packets while declaring shorter presentation time for the tail. */
+    public static byte[] m4aWithShortTail(int repetitions, int shortSamples) {
+        return m4aWithAdjustedTail(repetitions, shortSamples, false);
+    }
+
+    public static byte[] m4aWithAdjustedTail(int repetitions, int shortSamples, boolean extend) {
+        byte[] source = repeatM4a(repetitions);
+        int timing = boxTypeOffset(source, "stts");
+        int count = intAt(source, timing + 12);
+        int frameDuration = intAt(source, timing + 16);
+        int shortDuration = extend ? frameDuration + frameDuration / 2 : frameDuration / 2;
+        int end = timing + 20;
+        byte[] result = new byte[source.length + 8];
+        copy(source, 0, end, result, 0);
+        copy(source, end, source.length - end, result, end + 8);
+        putInt(result, timing + 8, 2);
+        putInt(result, timing + 12, count - shortSamples);
+        putInt(result, end, shortSamples);
+        putInt(result, end + 4, shortDuration);
+        for (String parent : new String[] {"stts", "stbl", "minf", "mdia", "trak", "moov"}) {
+            int offset = boxTypeOffset(result, parent) - 4;
+            putInt(result, offset, intAt(result, offset) + 8);
+        }
+        int duration = boxTypeOffset(result, "mdhd") + 20;
+        putInt(result, duration, intAt(result, duration) - shortSamples * (frameDuration - shortDuration));
+        int chunk = boxTypeOffset(result, "stco") + 12;
+        putInt(result, chunk, intAt(result, chunk) + 8);
+        return result;
+    }
+
     private static byte[] repeatM4a(byte[] source, int repetitions) {
         if (repetitions <= 0) throw new IllegalArgumentException("repetitions必须大于0");
         if (repetitions == 1) return source;

@@ -3,7 +3,7 @@ package com.rigour.integration.infrastructure.persistence.repository;
 import static org.assertj.core.api.Assertions.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.integration.api.v1.model.DhbApiModels.ExternalObjectMappingCommand;
 import com.rigour.integration.infrastructure.persistence.IntegrationUuidCodec;
 import com.rigour.integration.infrastructure.persistence.entity.ExternalObjectMappingEntity;

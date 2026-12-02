@@ -1,6 +1,4 @@
-# 日常开发选择 dev：基础设施统一使用台式机 192.168.12.7，不需要本机安装中间件。
-# DEV账号仅用于开发；COS/签名密钥沿用IDEA环境变量，不在Git保存云密钥。
-# 本机注册到 DEV 命名空间，服务间按服务名解析实例；Flyway 在 dev 启动时校验并执行本服务尚未应用的迁移。
+# 北京开发机 152.136.112.170；容器内通过开发网络连接中间件。
 server:
   port: 26881
   servlet:
@@ -9,23 +7,23 @@ server:
         secure: false
 spring:
   datasource:
-    url: "jdbc:mysql://192.168.12.7:13306/rigour_iam?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=DISABLED&allowPublicKeyRetrieval=true"
-    username: "root"
-    password: "281f54b19ac9a71025fca65e0654b23c504d3f98"
+    url: "${DB_URL:jdbc:mysql://scdp-beijing-business-mysql:3306/rigour_iam?useUnicode=true&characterEncoding=UTF-8&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=DISABLED&allowPublicKeyRetrieval=true}"
+    username: "${DB_USERNAME:scdp_dev_iam}"
+    password: "${DB_PASSWORD}"
     hikari:
       maximum-pool-size: 10
   config:
     import: "optional:nacos:rigour-common.yml,optional:nacos:${spring.application.name}.yml"
   cloud:
     nacos:
-      server-addr: "192.168.12.7:18848"
+      server-addr: "${NACOS_SERVER_ADDR:scdp-nacos:8848}"
       config:
         enabled: true
-        namespace: "${NACOS_NAMESPACE:3aa03547-8948-4254-bd94-47c630db128b}"
-      username: "nacos"
-      password: "430baa72cea83cdd77b1627990f7fb2d6bfe0622"
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
+      username: "${NACOS_USERNAME:scdp_dev_app}"
+      password: "${NACOS_PASSWORD}"
       discovery:
-        namespace: "${NACOS_NAMESPACE:3aa03547-8948-4254-bd94-47c630db128b}"
+        namespace: "${NACOS_NAMESPACE:scdp-beijing-dev}"
         register-enabled: true
   flyway:
     enabled: true
@@ -38,9 +36,9 @@ spring:
     name: "rigour-tenant-iam-service"
   data:
     redis:
-      host: "192.168.12.7"
-      port: 16379
-      password: "bf34d06b828c6a2045152916d7a151efff33bf7f"
+      host: "${REDIS_HOST:scdp-redis}"
+      port: ${REDIS_PORT:6379}
+      password: "${REDIS_PASSWORD}"
 rigour:
   iam:
     # 主工程 IDEA DEV 原生 App 登录；生产仍由默认关闭的开关控制。
@@ -56,8 +54,9 @@ rigour:
     oidc:
       server:
         enabled: true
-        issuer: "http://localhost:26881"
+        issuer: "${OIDC_ISSUER:http://localhost:5100}"
         allowed-origins:
+          - "http://152.136.112.170:5100"
           - "http://localhost:5100"
         allow-insecure-lan: true
         allow-insecure-loopback: true

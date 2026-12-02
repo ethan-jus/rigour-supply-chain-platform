@@ -128,10 +128,10 @@ class DhbSyncOrchestrationServiceTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
-    void dailyPaymentStatusScanUsesIndependentCursorAndDoesNotAdvanceOnFailure(boolean failed) {
+    void eachBusinessCycleScansPaymentStatusAndDoesNotAdvanceOnFailure(boolean failed) {
         service = serviceWithIncrementalWindow(null, Instant.parse("2026-11-17T07:00:00Z"));
         when(objectCheckpoints.successfulTo(any(), any(), any())).thenReturn(Instant.parse("2026-11-17T06:00:00Z"));
-        when(objectCheckpoints.successfulTo(any(), any(), eq("PAYMENT_STATUS_RECONCILIATION"))).thenReturn(null);
+        when(objectCheckpoints.successfulTo(any(), any(), eq("PAYMENT_STATUS_RECONCILIATION"))).thenReturn(Instant.parse("2026-11-17T06:30:00Z"));
         when(crmClient.syncLatestCustomersInBackground(any(),any(),any(),anyInt(),any(),any())).thenReturn(crmResult());
         when(orderSyncService.runOrderPull(any(), any(), any(), anyInt(), any())).thenAnswer(call -> {
             SyncRunCommand command = call.getArgument(2);
@@ -155,9 +155,9 @@ class DhbSyncOrchestrationServiceTest {
         when(orderSyncService.runOrderPull(any(), any(), any(), anyInt(), any())).thenReturn(orderResult());
         var result = service.runScheduledChain(TENANT_ID, CONNECTOR_ID, ignored -> {});
         var commands = org.mockito.ArgumentCaptor.forClass(SyncRunCommand.class);
-        verify(orderSyncService, org.mockito.Mockito.times(4)).runOrderPull(any(), eq(ORDER_TASK_ID), commands.capture(), anyInt(), any());
+        verify(orderSyncService, org.mockito.Mockito.times(5)).runOrderPull(any(), eq(ORDER_TASK_ID), commands.capture(), anyInt(), any());
         assertThat(commands.getAllValues()).extracting(SyncRunCommand::syncScope)
-                .containsExactly("SALES_ORDER", "RECEIPT", "PAYMENT", "SHIPMENT_LOGISTICS");
+                .containsExactly("SALES_ORDER", "RECEIPT", "PAYMENT", "PAYMENT", "SHIPMENT_LOGISTICS");
         assertThat(result.status()).isEqualTo("SUCCEEDED");
         verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), anyInt(), any());
         verify(objectCheckpoints, org.mockito.Mockito.never()).completed(any(), any(), eq("SHIPMENT"), any(), any());

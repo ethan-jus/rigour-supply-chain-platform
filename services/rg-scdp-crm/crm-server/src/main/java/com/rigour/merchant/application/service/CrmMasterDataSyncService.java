@@ -50,11 +50,12 @@ public final class CrmMasterDataSyncService {
     static final String MULTIPLE_ACTIVE_CONNECTORS = "MULTIPLE_ACTIVE_CONNECTORS";
     static final String MULTIPLE_ACTIVE_SYNC_TASKS = "MULTIPLE_ACTIVE_SYNC_TASKS";
     private static final Logger log = LoggerFactory.getLogger(CrmMasterDataSyncService.class);
+    public static final String DEFAULT_CITY_MANAGER = "_defaultCityManager";
     public static final String EMPLOYEE_BY_SOURCE_ID = "_employeeBySourceId";
     private static final UUID SERVICE_ID = UUID.nameUUIDFromBytes(
             "service:rigour-merchant-crm-service".getBytes(StandardCharsets.UTF_8));
     private static final Set<String> DISCOVERY_PERMISSIONS = Set.of("integration:dhb:sync-discovery");
-    private static final Set<String> DATA_PERMISSIONS = Set.of("integration:dhb:read", "hr:employee:read");
+    private static final Set<String> DATA_PERMISSIONS = Set.of("integration:dhb:read", "hr:employee:read", "hr:department:read", "hr:employee:identity-read");
 
     private final DhbCrmMasterDataClient client;
     private final DhbCrmSyncTargetDiscoveryClient discovery;
@@ -382,12 +383,34 @@ public final class CrmMasterDataSyncService {
         // 缓存仅限本次执行；每条来源载荷仍只包含当前批次用到的员工，避免污染校验和。
         Map<String, Map<String, Object>> bySourceId = new LinkedHashMap<>();
         sourceStaffIds.forEach(id -> { if(cache.containsKey(id)) bySourceId.put(id,cache.get(id)); });
+        var cities = records.stream().filter(record -> missingPrimaryStaff(record.sourceFields()))
+                .map(record -> defaultOwnerCity(record.sourceFields())).filter(java.util.Objects::nonNull).distinct().toList();
+        var managers = employeeDirectory.cityManagers(tenantServiceCaller(tenantId), cities);
         return records.stream().map(record -> {
             Map<String, Object> fields = new LinkedHashMap<>(record.sourceFields());
+            fields.remove(DEFAULT_CITY_MANAGER);
+            if (missingPrimaryStaff(fields)) {
+                String city = defaultOwnerCity(fields);
+                var manager = city == null ? null : managers.get(city);
+                if (manager != null) fields.put(DEFAULT_CITY_MANAGER, Map.of(
+                        "employeeCode", manager.employeeCode(), "employeeName", manager.employeeName(),
+                        "departmentId", manager.departmentId(), "departmentName", manager.departmentName(),
+                        "reason", "订货宝业务员未设置，按" + manager.departmentName() + "城市负责人默认归属"));
+            }
             fields.put(EMPLOYEE_BY_SOURCE_ID, bySourceId);
             return new SourceRecord(record.sourceId(), record.sourceCode(), record.sourceName(),
                     record.sourceStatus(), record.sourceCreatedAt(), record.sourceUpdatedAt(), fields);
         }).toList();
+    }
+
+    private static boolean missingPrimaryStaff(Map<String, Object> fields) {
+        return staffValues(fields, "staffID", "staffId", "staff_id").stream().noneMatch(v -> cleanStaffId(v) != null);
+    }
+
+    private static String defaultOwnerCity(Map<String, Object> fields) {
+        Object area = fields.get("clientAreaName");
+        if (area != null && !area.toString().isBlank()) return area.toString().strip();
+        return null;
     }
 
     private static void collectStaffSourceIds(Map<String, Object> fields, Set<String> result) {

@@ -16,6 +16,11 @@ public final class CustomerOrderAttributionController implements CustomerOrderAt
         this.service = service;
     }
 
+    @Override
+    public ApiResponse<com.rigour.merchant.api.v1.model.CustomerCityManagerView> cityManager(long id) {
+        return ApiResponse.success(service.cityManager(id));
+    }
+
     public ApiResponse<CustomerOrderAttributionView> attribution(long id) {
         return ApiResponse.success(service.read(id));
     }

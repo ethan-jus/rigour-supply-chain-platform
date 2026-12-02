@@ -67,6 +67,21 @@ class OrderRegisterContractJsonTest {
         assertThat(node.get("id").asString()).isEqualTo("2108016692525498370");
     }
 
+    @Test
+    void manualSyncReviewSurvivesPaymentEnrichmentAndExposesAuditEvidence() {
+        var payment = JSON.readValue("""
+            {"id":123,"syncReview":{"remark":"实际到账26元","protections":[
+              {"sourceNo":"DH.TEST","reason":"部分退货后用户确认","operationId":"audit-1",
+               "recordedBy":"operator","recordedAt":"2026-11-13T02:24:55Z"}]}}
+            """, com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPaymentView.class);
+        var enriched = payment.withAllocation(java.math.BigDecimal.TEN,List.of())
+                .withVoucherTransactionNos(List.of("bank-1")).withPaymentOwner(null);
+        assertThat(enriched.syncReview()).isEqualTo(payment.syncReview());
+        var json = JSON.readTree(JSON.writeValueAsString(enriched));
+        assertThat(json.get("syncReview").get("protections").get(0).get("operationId").asString()).isEqualTo("audit-1");
+        assertThat(json.get("syncReview").get("remark").asString()).isEqualTo("实际到账26元");
+    }
+
     private static List<String> names(JsonNode node) {
         return new ArrayList<>(node.propertyNames());
     }

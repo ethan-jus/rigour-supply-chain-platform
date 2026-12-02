@@ -116,6 +116,35 @@ class OrderAttributionAndScopeIntegrationTest {
     }
 
     @Test
+    void accountingReversalIsNotAnAdditionalCashReceiptAndDoesNotEraseOtherSources() {
+        String connector = UUID.randomUUID().toString();
+        String otherConnector = UUID.randomUUID().toString();
+        String otherTenant = UUID.randomUUID().toString();
+        jdbc.update("""
+            INSERT INTO order_sync_receipt(tenant_id,connector_id,receipt_no,amount,occurred_at,source_status,checksum,state)
+            VALUES (?,?,'FR.REVERSAL',583.20,'2026-09-10','CONFIRMED','r','BASELINE_COVERED'),
+                   (?,?,'FR.ORIGINAL',592.80,'2026-09-08','CONFIRMED','a','BASELINE_COVERED'),
+                   (?,?,'FR.SPLIT',583.20,'2026-09-08','CONFIRMED','b','BASELINE_COVERED'),
+                   (?,?,'FR.REVERSAL',10,'2026-09-10','CONFIRMED','c','BASELINE_COVERED'),
+                   (?,?,'FR.REVERSAL',20,'2026-09-10','CONFIRMED','d','BASELINE_COVERED')
+            """, tenant,connector,tenant,connector,tenant,connector,tenant,otherConnector,otherTenant,connector);
+        var before = jdbc.queryForList("SELECT * FROM order_sync_receipt WHERE tenant_id=?",tenant);
+        jdbc.update("""
+            INSERT INTO order_fund_document(tenant_id,document_no,connector_id,source_system_code,source_document_no,
+                direction_code,business_type_code,amount,document_status_code,occurred_time)
+            VALUES (?,'REVERSAL-TEST',?,'DINGHUOBAO','FR.REVERSAL','RECEIPT','REVERSAL',583.20,'CONFIRMED','2026-09-10')
+            """,tenant,connector);
+        assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM order_cash_receipt_v WHERE tenant_id=?",
+                java.math.BigDecimal.class,tenant)).isEqualByComparingTo("1186.00");
+        assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM order_cash_receipt_v WHERE tenant_id=?",
+                java.math.BigDecimal.class,otherTenant)).isEqualByComparingTo("20");
+        assertThat(jdbc.queryForList("SELECT * FROM order_sync_receipt WHERE tenant_id=?",tenant)).isEqualTo(before);
+        jdbc.update("UPDATE order_fund_document SET document_status_code='CANCELLED' WHERE tenant_id=?",tenant);
+        assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM order_cash_receipt_v WHERE tenant_id=?",
+                java.math.BigDecimal.class,tenant)).isEqualByComparingTo("1186.00");
+    }
+
+    @Test
     void receivableOpeningSubtractsOnlyVerifiedApplicationsThroughBaseline() {
         jdbc.update("""
             INSERT INTO order_sales_order(tenant_id,order_no,order_status_code,order_date,payable_amount)

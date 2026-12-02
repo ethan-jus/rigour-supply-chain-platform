@@ -3,7 +3,7 @@ package com.rigour.erp.infrastructure.persistence.repository;
 import static org.assertj.core.api.Assertions.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.erp.infrastructure.persistence.mapper.*;
 
 import org.junit.jupiter.api.*;

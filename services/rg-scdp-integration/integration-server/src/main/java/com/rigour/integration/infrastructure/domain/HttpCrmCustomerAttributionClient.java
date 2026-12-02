@@ -39,6 +39,23 @@ public final class HttpCrmCustomerAttributionClient implements CrmCustomerAttrib
     }
 
     @Override
+    public com.rigour.merchant.api.v1.model.CustomerCityManagerView cityManager(CallerIdentity caller, long customerId) {
+        if (caller == null || caller.tenantId() == null || customerId < 1) throw new IllegalArgumentException("客户归属查询缺少租户或客户");
+        var service = new CallerIdentity("SERVICE",SERVICE_PRINCIPAL_ID,caller.tenantId(),null,null,
+                UUID.randomUUID(),0,0,0,Set.of(),PERMISSIONS);
+        URI uri = UriComponentsBuilder.fromUri(baseUri).path("/internal/v1/crm/customers/"+customerId+"/city-manager").build().encode().toUri();
+        var response = restClient.get().uri(uri).accept(MediaType.APPLICATION_JSON)
+                .headers(headers -> SignedDomainRequest.signedHeaders(signer,"GET",uri,service).forEach(headers::set))
+                .header(RequestHeaders.REQUEST_ID,SignedDomainRequest.requestId())
+                .exchange((request,httpResponse) -> SignedDomainRequest.readResponse(httpResponse,
+                        new TypeReference<ApiResponse<com.rigour.merchant.api.v1.model.CustomerCityManagerView>>() {},"城市负责人"));
+        var value = SignedDomainRequest.required(response,"城市负责人");
+        if (!caller.tenantId().toString().equals(value.tenantId()) || value.customerId()!=customerId)
+            throw new IllegalStateException("城市负责人返回了不匹配的租户或客户");
+        return value;
+    }
+
+    @Override
     public String regionCode(CallerIdentity caller, long customerId) {
         if (caller == null || caller.tenantId() == null) {
             throw new IllegalArgumentException("CRM客户归属查询必须携带租户上下文");

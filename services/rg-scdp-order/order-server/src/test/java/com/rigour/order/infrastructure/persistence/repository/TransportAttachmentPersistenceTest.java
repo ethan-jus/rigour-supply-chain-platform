@@ -3,7 +3,7 @@ package com.rigour.order.infrastructure.persistence.repository;
 import static org.assertj.core.api.Assertions.*;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
+import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.order.api.v1.model.LogisticsCostAttachmentView;
 import com.rigour.order.infrastructure.persistence.mapper.*;
 

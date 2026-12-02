@@ -1432,6 +1432,7 @@ public final class DhbOrderSyncService {
                             current == null
                                     || current.regionCode() == null
                                     || current.regionCode().isBlank(),
+                            current == null || blank(current.ownerEmployeeCode()),
                             customerRegionCache);
             var intake =
                     orderProjectionClient.registerSourceOrder(
@@ -3964,6 +3965,7 @@ public final class DhbOrderSyncService {
                             detail,
                             employees,
                             true,
+                            true,
                             regions)
                     .command();
         };
@@ -4038,7 +4040,7 @@ public final class DhbOrderSyncService {
     }
 
     private record OrderPeople(
-            EmployeeProjection owner, EmployeeProjection creator, String creatorId) {}
+            EmployeeProjection owner, EmployeeProjection creator, String creatorId, boolean missingOwner) {}
 
     private OrderPeople orderPeople(
             UUID tenantId,
@@ -4193,7 +4195,7 @@ public final class DhbOrderSyncService {
         EmployeeProjection sourceCreator =
                 resolveEmployee(
                         tenantId, connectorId, sourceCreatorIds, sourceCreatorNames, employeeCache);
-        return new OrderPeople(owner, sourceCreator, firstClean(sourceCreatorIds));
+        return new OrderPeople(owner, sourceCreator, firstClean(sourceCreatorIds), ownerSourceStaffIds.stream().allMatch(id -> blank(id) || "0".equals(id)) && ownerSourceStaffNames.isEmpty());
     }
 
     private com.rigour.order.api.v1.model.HistorySyncModels.CancelledOrderAttribution
@@ -4247,6 +4249,7 @@ public final class DhbOrderSyncService {
             OrderDetail detail,
             Map<String, EmployeeProjection> employeeCache,
             boolean allowRegionFallback,
+            boolean allowOwnerFallback,
             Map<Long, Optional<String>> customerRegionCache) {
         Map<String, Object> list = map(summary == null ? null : summary.attributes());
         Map<String, Object> content = map(detail == null ? null : detail.attributes());
@@ -4366,6 +4369,14 @@ public final class DhbOrderSyncService {
         String regionCode = allowRegionFallback
                 ? customerRegionCode(tenantId, customer, customerRegionCache) : null;
         boolean regionFromCustomer = regionCode != null;
+        String ownerFallbackReason = null;
+        if (allowOwnerFallback && people.missingOwner() && !cancelled && crmCustomerAttributionClient != null) {
+            var manager = crmCustomerAttributionClient.cityManager(orderServiceCaller(tenantId), customer.internalObjectId());
+            if (manager != null) {
+                owner = new EmployeeProjection(manager.employeeCode(), manager.employeeName());
+                ownerFallbackReason = manager.reason();
+            }
+        }
         Instant orderDate =
                 sourceBusinessTime(
                         "DHB_ORDER_BUSINESS_TIME_MISSING",
@@ -4449,7 +4460,8 @@ public final class DhbOrderSyncService {
                         null,
                         null,
                         orderDiscount,
-                        first(content, list, "OrderRemark", "Remark", "remark"),
+                        ownerFallbackReason == null ? first(content, list, "OrderRemark", "Remark", "remark")
+                                : (Objects.toString(first(content, list, "OrderRemark", "Remark", "remark"), "") + "\n" + ownerFallbackReason).strip(),
                         lines,
                         !cancelled && shouldSubmit(internalStatusCode),
                         null,
@@ -7750,7 +7762,7 @@ public final class DhbOrderSyncService {
                 source.sourceUnpaidAmount(),
                 source.discountRate(),
                 source.discountAmount(),
-                source.remark(),
+                withCityDefaultExplanation(source.remark(), current.remark()),
                 source.lines(),
                 source.submit(),
                 source.revision(),
@@ -7761,6 +7773,18 @@ public final class DhbOrderSyncService {
                 source.sourceModifierName(),
                 source.syncedBy(),
                 source.syncedAt());
+    }
+
+    private static String withCityDefaultExplanation(String incoming, String existing) {
+        if (existing == null) return incoming;
+        // 来源备注可更新，首次默认归属的依据须继续留在订单上；不改变任何归属或同步保护规则。
+        var reasons = existing.lines().map(String::strip)
+                .filter(line -> line.startsWith("订货宝订单未设置业务员，按")).distinct().toList();
+        String result = Objects.toString(incoming, "").strip();
+        for (String reason : reasons) {
+            if (!result.contains(reason)) result = result.isEmpty() ? reason : result + "\n" + reason;
+        }
+        return reasons.isEmpty() ? incoming : result;
     }
 
     private static List<String> mergedVouchers(List<String> existing, List<String> incoming) {

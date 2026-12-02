@@ -90,6 +90,36 @@ class AacAdtsRecordingMediaVerifierTest {
     }
 
     @Test
+    void verifiesM4aWithOneShortFinalSampleWithoutCountingCodecPadding() {
+        var original = verifier.verify("audio/aac", RecordingMediaSamples.m4a());
+        var trimmed = verifier.verify("audio/aac", RecordingMediaSamples.m4aWithShortTail(1, 1));
+
+        assertThat(trimmed.status()).isEqualTo("VERIFIED");
+        assertThat(trimmed.detectedMediaType()).isEqualTo("audio/m4a");
+        assertThat(trimmed.observedDurationMs()).isEqualTo(81L);
+        assertThat(trimmed.decodedContentHash()).isEqualTo(original.decodedContentHash());
+    }
+
+    @Test
+    void acceptsBoundedMuxerClockDriftWithoutCreditingExtraAudio() {
+        var original = verifier.verify("audio/aac", RecordingMediaSamples.repeatM4a(60));
+        var longer = verifier.verify("audio/aac", RecordingMediaSamples.m4aWithAdjustedTail(60, 1, true));
+        assertThat(longer.status()).isEqualTo("VERIFIED");
+        assertThat(longer.observedDurationMs()).isEqualTo(original.observedDurationMs());
+        assertThat(longer.decodedContentHash()).isEqualTo(original.decodedContentHash());
+        assertThat(verifier.verify("audio/aac", RecordingMediaSamples.m4aWithAdjustedTail(60, 3, true)).status())
+                .isEqualTo("INVALID");
+    }
+
+    @Test
+    void rejectsDurationMismatchWhenMoreThanOneSampleIsShortened() {
+        var result = verifier.verify("audio/m4a", RecordingMediaSamples.m4aWithShortTail(1, 2));
+
+        assertThat(result.status()).isEqualTo("INVALID");
+        assertThat(result.reason()).isEqualTo("AAC_DECODE_DURATION_MISMATCH");
+    }
+
+    @Test
     void m4aMetadataChangesCannotChangeDecodedContentIdentity() throws Exception {
         byte[] original = RecordingMediaSamples.m4a();
         byte[] withFreeMetadata = concat(original, box("free", ascii("different-metadata")));

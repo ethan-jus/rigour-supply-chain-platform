@@ -58,6 +58,43 @@ public final class HttpHrEmployeeDirectoryClient implements HrEmployeeDirectoryC
                 .toList();
     }
 
+    @Override
+    public java.util.Map<String, CityManager> cityManagers(CallerIdentity caller, List<String> cities) {
+        if (cities.isEmpty()) return java.util.Map.of();
+        var departments = get(caller, "/api/v1/hr/departments",
+                new ParameterizedTypeReference<List<com.rigour.hr.api.v1.model.HrDepartmentView>>() {});
+        var result = new java.util.LinkedHashMap<String, CityManager>();
+        for (String city : cities.stream().distinct().toList()) {
+            var matches = departments.stream().filter(d -> "ACTIVE".equals(d.statusCode())
+                    && cityKey(city).equals(cityKey(d.departmentName()))).toList();
+            if (matches.size() != 1 || matches.getFirst().leaderEmployeeCode() == null) continue;
+            var department = matches.getFirst();
+            var owner = get(caller, "/api/v1/hr/employee-identities/" + department.leaderEmployeeCode(),
+                    new ParameterizedTypeReference<com.rigour.hr.api.v1.model.HrEmployeeIdentityView>() {});
+            if (!owner.usable() || !("城市总".equals(owner.positionName()) || "见习城市总".equals(owner.positionName()))
+                    || !department.leaderEmployeeCode().equals(owner.employeeCode())) continue;
+            result.put(city, new CityManager(owner.employeeCode(), owner.employeeName(), department.id(), department.departmentName()));
+        }
+        return result;
+    }
+
+    private static String cityKey(String value) {
+        return value == null ? "" : value.strip().replaceFirst("市$", "");
+    }
+
+    private <T> T get(CallerIdentity caller, String path, ParameterizedTypeReference<T> type) {
+        URI uri = UriComponentsBuilder.fromUri(baseUri).path(path).build().encode().toUri();
+        ApiResponse<T> response = client.get().uri(uri).accept(MediaType.APPLICATION_JSON)
+                .headers(headers -> SignedIntegrationRequest.signedHeaders(signer, "GET", uri, caller).forEach(headers::set))
+                .header(RequestHeaders.REQUEST_ID, SignedIntegrationRequest.requestId()).retrieve()
+                .body(ParameterizedTypeReference.forType(org.springframework.core.ResolvableType.forClassWithGenerics(
+                        ApiResponse.class, org.springframework.core.ResolvableType.forType(type.getType())).getType()));
+        // The nested generic must retain T for record deserialization.
+        if (response == null || !"OK".equals(response.code()) || response.data() == null)
+            throw new IllegalStateException("HR城市负责人核验返回空响应");
+        return response.data();
+    }
+
     private static URI baseUri(String value) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException("HR地址不能为空");
         URI uri = URI.create(value.strip().replaceAll("/+$", "") + "/");

@@ -3,7 +3,7 @@ package com.rigour.erp.infrastructure.persistence.repository;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.rigour.erp.api.v1.model.ExternalProductResolveRowCommand;
 import com.rigour.erp.api.v1.model.ExternalProductResolvedView;
 import com.rigour.erp.api.v1.model.ExternalProductRowCommand;

@@ -15,6 +15,15 @@ public final class CustomerOrderAttributionService {
         this.store = store;
     }
 
+    public com.rigour.merchant.api.v1.model.CustomerCityManagerView cityManager(long id) {
+        var c = AuthorizationContext.requireCurrent();
+        if (!"SERVICE".equals(c.principalScope()) || c.tenantId() == null)
+            throw new AuthorizationDeniedException("service-caller");
+        AuthorizationContext.requirePermission("crm:customer:attribution-read");
+        if (id < 1) throw new IllegalArgumentException("客户 ID 无效");
+        return store.cityManager(c.tenantId().toString(), id);
+    }
+
     public CustomerOrderAttributionView read(long id) {
         var c = AuthorizationContext.requireCurrent();
         if (!"SERVICE".equals(c.principalScope()) || c.tenantId() == null)

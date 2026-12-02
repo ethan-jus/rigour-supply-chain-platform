@@ -444,6 +444,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
     void cutoffStopsCaptureWithoutManufacturingCheckoutAndAdjustmentRespectsOriginalRule() {
         var location=new LocationEvidence(BigDecimal.TEN,BigDecimal.ONE,BigDecimal.ONE,"APP_NATIVE");
         var day=attendanceService.checkIn(new CheckInCommand("cutoff-in","client",Instant.now(),location,null,null));
+        jdbc.update("UPDATE sales_field_policy_version SET adjustment_deadline_hours=72 WHERE id=?", bin(policyVersionId));
         var previous=day.businessDate().minusDays(2);
         jdbc.update("UPDATE sales_work_day SET business_date=? WHERE id=?",previous,bin(day.id()));
         jdbc.update("UPDATE sales_work_day SET checked_in_at=DATE_SUB(checked_in_at,INTERVAL 2 DAY) WHERE id=?",bin(day.id()));

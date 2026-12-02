@@ -811,6 +811,40 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void acceptsOriginalMobileM4aAfterCheckoutAndDoesNotCountTailPaddingOrRetryTwice() {
+        var position = location("120.1000000", "30.2000000");
+        var day = attendanceService.checkIn(new CheckInCommand("padded-aac-day",
+                "client-1", Instant.now(), position, null, "ONLINE"));
+        jdbc.update("UPDATE sales_visit_policy_version SET recording_enabled=1, minimum_recording_seconds=60 WHERE id=?",
+                bin(visitPolicyVersionId));
+        var visit = visitService.createVisit(new CreateVisitCommand("padded-aac-visit",
+                day.id(), null, "MY_STORE", storeId, null, position, Instant.now(), "padded-aac-device"));
+        visitService.submitVisitResult(visit.id(),
+                new VisitResultCommand("CONTACTED", "测试联系人", "13800001234", "HIGH", null));
+        visitService.checkOutVisit(visit.id(), new CheckOutVisitCommand(
+                "padded-aac-checkout", Instant.now(), position, "padded-aac-device"));
+
+        byte[] original = RecordingMediaSamples.m4aWithShortTail(340, 1);
+        var file = new MockMultipartFile("file", "native-clip.aac", "audio/aac", original);
+        Instant end = Instant.now();
+        Instant start = end.minusSeconds(33);
+        var saved = recordingService.uploadClip(visit.id(), file,
+                "native-clip", null, start, end, "APP_RECORDER");
+        var retried = recordingService.uploadClip(visit.id(), file,
+                "native-clip", null, start, end, "APP_RECORDER");
+
+        assertThat(saved.uploadStatus()).isEqualTo("RECEIVED");
+        assertThat(retried.clipId()).isEqualTo(saved.clipId());
+        var session = recordingService.recordings(visit.id());
+        assertThat(session.clipCount()).isEqualTo(1);
+        assertThat(session.verifiedTotalDurationMs()).isEqualTo(31_568L);
+        assertThat(session.verifiedTotalDurationMs()).isLessThan(60_000L);
+        var played = managementService.reviewRecordingClip(visit.id(), saved.clipId());
+        assertThat(played.mediaType()).isEqualTo("audio/m4a");
+        assertThat(played.bytes()).isEqualTo(original);
+    }
+
+    @Test
     void storefrontPhotoRequiresCameraValidImageGeofenceAndIsIdempotent() {
         WorkDayView workDay = attendanceService.checkIn(new CheckInCommand("photo-check-in-day-1",
                 "client-photo-1", Instant.now(), location("120.1000000", "30.2000000"), null, "ONLINE"));

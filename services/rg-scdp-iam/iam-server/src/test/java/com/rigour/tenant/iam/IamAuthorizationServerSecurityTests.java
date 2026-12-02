@@ -455,7 +455,12 @@ class IamAuthorizationServerSecurityTests {
                 .andExpect(status().isOk()).andReturn();
         var json = tools.jackson.databind.json.JsonMapper.builder().build();
         String csrf = json.readTree(result.getResponse().getContentAsByteArray()).get("csrfToken").asString();
-        mockMvc.perform(post("/scdp/login").secure(true).session(session).param("_csrf", csrf)
+        mockMvc.perform(post("/scdp/login").secure(true).session(session)
+                        .with(request -> {
+                            request.setRequestedSessionId(oldSessionId);
+                            request.setRequestedSessionIdValid(true);
+                            return request;
+                        }).param("_csrf", csrf)
                         .param("username", USERNAME).param("password", PASSWORD))
                 .andExpect(status().isNoContent()).andExpect(header().doesNotExist("Location"));
         assertThat(session.getId()).isNotEqualTo(oldSessionId);

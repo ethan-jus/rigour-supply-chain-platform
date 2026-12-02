@@ -406,7 +406,7 @@ public class OrderRegisterService {
                             v.invoiceStatusCode(), v.invoiceStatusName(), v.originalAmount(),
                             v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                             v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames());
+                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview());
         }
         if (item instanceof OrderRegisterLineView v) {
             return (T)
@@ -434,7 +434,7 @@ public class OrderRegisterService {
                             v.attachments(), v.attachmentViews(), v.createdBy(), v.createdTime(),
                             v.updatedBy(),
                             v.updatedTime(), v.syncedBy(), v.syncedAt(), v.checkedBy(),
-                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations()).withPaymentOwner(v.paymentOwner());
+                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations()).withPaymentOwner(v.paymentOwner()).withSyncReview(v.syncReview());
         }
         return item;
     }
@@ -477,7 +477,7 @@ public class OrderRegisterService {
                         OrderInvoiceStatus.displayNameOf(status), v.originalAmount(),
                         v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                         v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames());
+                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview());
     }
 
     private static CallerIdentity hrServiceCaller(UUID tenantId) {
@@ -565,7 +565,7 @@ public class OrderRegisterService {
                 item.paidAmount(), item.paymentStatusCode(), item.paymentTime(), item.transactionNo(),
                 item.attachments(), views, item.createdBy(), item.createdTime(), item.updatedBy(),
                 item.updatedTime(), item.syncedBy(), item.syncedAt(), item.checkedBy(),
-                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations()).withPaymentOwner(item.paymentOwner());
+                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations()).withPaymentOwner(item.paymentOwner()).withSyncReview(item.syncReview());
     }
 
     private String temporaryFundAttachmentUrl(String tenantId, String objectKey) {

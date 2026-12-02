@@ -78,7 +78,7 @@ with log_path.open('w') as log:
     for command in [['pnpm','install','--frozen-lockfile'],['pnpm','lint'],['pnpm','typecheck'],['pnpm','test:run']]:
         run(command,cwd=WEB,stdout=log,stderr=subprocess.STDOUT)
     env = dict(os.environ,VITE_OIDC_ISSUER='http://192.168.12.7:26881',
-        VITE_OIDC_CLIENT_ID='rigour-scdp-desktop',VITE_OIDC_REDIRECT_URI='http://192.168.12.7:5100/oidc/callback',
+        VITE_OIDC_CLIENT_ID='rigour-scdp-desktop',
         VITE_API_BASE_URL='/api/v1',VITE_APP_ENV='development')
     run(['pnpm','exec','vite','build','--mode','desktop'],cwd=WEB,env=env,stdout=log,stderr=subprocess.STDOUT)
 

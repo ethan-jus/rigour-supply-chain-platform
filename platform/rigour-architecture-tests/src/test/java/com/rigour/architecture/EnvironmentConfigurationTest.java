@@ -26,7 +26,7 @@ class EnvironmentConfigurationTest {
         assertEquals(11, resources.size());
         for (Path resource : resources) {
             var env = load(resource, "dev");
-            assertEquals("192.168.12.7:18848", env.getProperty("spring.cloud.nacos.server-addr"));
+            assertEquals("scdp-nacos:8848", env.getProperty("spring.cloud.nacos.server-addr"));
             assertEquals("true", env.getProperty("spring.cloud.nacos.discovery.register-enabled"),
                     "DEV 统一注册到共享命名空间，服务间按服务名解析实例");
             assertEquals("true", env.getProperty("spring.cloud.nacos.config.enabled"),
@@ -51,32 +51,36 @@ class EnvironmentConfigurationTest {
                     "每服务可选 dataId 必须是 optional 导入");
             assertNotNull(env.getProperty("spring.application.name"));
             if (!resource.toString().contains("gateway-server")) {
-                assertTrue(env.getProperty("spring.datasource.url").startsWith("jdbc:mysql://192.168.12.7:13306/rigour_"));
-                assertEquals("root", env.getProperty("spring.datasource.username"));
-                assertFalse(env.getProperty("spring.datasource.password").isBlank());
+                assertTrue(env.getProperty("spring.datasource.url").startsWith("jdbc:mysql://scdp-beijing-business-mysql:3306/rigour_"));
+                assertEquals("scdp_dev_" + resource.getParent().getParent().getParent().getFileName()
+                        .toString().replace("-server", ""), env.getProperty("spring.datasource.username"));
+                assertThrows(IllegalArgumentException.class, () -> env.getProperty("spring.datasource.password"));
+                env.getPropertySources().addFirst(new MapPropertySource("dev-credentials", Map.of("DB_PASSWORD", "test-only")));
+                assertEquals("test-only", env.getProperty("spring.datasource.password"));
                 if (!migrations) assertNull(env.getProperty("spring.flyway.password"));
-                assertEquals("192.168.12.7", env.getProperty("spring.data.redis.host"));
-                assertEquals("16379", env.getProperty("spring.data.redis.port"));
+                assertEquals("scdp-redis", env.getProperty("spring.data.redis.host"));
+                assertEquals("6379", env.getProperty("spring.data.redis.port"));
             }
         }
     }
 
     @Test
-    void localInheritsDevAndPersonalOverridesTakePrecedence() throws Exception {
+    void localLoadsIndependentlyAndPersonalOverridesTakePrecedence() throws Exception {
         for (Path source : applicationResources()) {
             Path resource = Files.createDirectory(temporary.resolve(source.getParent().getParent().getParent().getFileName()));
-            for (String file : List.of("application.yml", "application-dev.yml", "application-local.yml")) {
+            for (String file : List.of("application.yml", "application-local.yml")) {
                 Files.copy(source.resolve(file), resource.resolve(file));
             }
             Path local = resource.resolve("application-local.yml");
             Files.writeString(local, Files.readString(local).replaceFirst("port: \\d+", "port: 28000")
-                    + "spring:\n  datasource:\n    url: jdbc:mysql://localhost:3306/personal_test\n");
+                    + "\n---\nspring:\n  datasource:\n    url: jdbc:mysql://localhost:3306/personal_test\n");
             var env = load(resource, "local");
             assertEquals("28000", env.getProperty("server.port"));
             assertEquals("jdbc:mysql://localhost:3306/personal_test", env.getProperty("spring.datasource.url"));
-            assertEquals("192.168.12.7:18848", env.getProperty("spring.cloud.nacos.server-addr"));
+            assertEquals("localhost:8848", env.getProperty("spring.cloud.nacos.server-addr"));
             assertEquals("true", env.getProperty("spring.cloud.nacos.discovery.register-enabled"),
-                    "local 继承 dev 的注册行为，本机实例进入共享命名空间");
+                    "local 在独立命名空间注册");
+            assertEquals("local", env.getProperty("spring.cloud.nacos.config.namespace"));
             assertEquals(env.getProperty("spring.cloud.nacos.config.namespace"),
                     env.getProperty("spring.cloud.nacos.discovery.namespace"),
                     "配置中心与注册中心必须使用同一命名空间，避免读到其他环境的动态参数");
@@ -95,7 +99,8 @@ class EnvironmentConfigurationTest {
             assertFalse(text.contains("192.168.12.7"));
             assertFalse(text.contains("82.157.4.176"));
             var env = load(resource, "prod");
-            assertThrows(IllegalArgumentException.class, () -> env.getProperty("spring.cloud.nacos.server-addr"));
+            assertEquals("nacos:8848", env.getProperty("spring.cloud.nacos.server-addr"));
+            assertThrows(IllegalArgumentException.class, () -> env.getProperty("spring.cloud.nacos.password"));
             if (!resource.toString().contains("gateway-server")) {
                 assertThrows(IllegalArgumentException.class, () -> env.getProperty("spring.datasource.url"));
             }

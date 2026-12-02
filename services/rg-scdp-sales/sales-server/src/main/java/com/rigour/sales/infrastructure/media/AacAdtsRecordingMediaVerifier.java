@@ -28,6 +28,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AacAdtsRecordingMediaVerifier.class);
     private static final int[] SAMPLE_RATES = {
             96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000,
             22_050, 16_000, 12_000, 11_025, 8_000, 7_350
@@ -163,14 +164,14 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             return Verification.invalid("AAC_ISO_BMFF_STRUCTURE_INVALID");
         }
         if (!hasNonZeroMediaData) return Verification.invalid("AAC_PAYLOAD_EMPTY");
-        Long durationMs = findAacAudioDuration(bytes, moov, mediaDataBytes);
-        if (durationMs == null || durationMs <= 0) {
+        IsoBmffTiming timing = findAacAudioTiming(bytes, moov, mediaDataBytes);
+        if (timing == null) {
             return Verification.invalid("AAC_ISO_BMFF_AUDIO_TRACK_INVALID");
         }
-        if (durationMs > MAX_DECODED_DURATION_MS) {
+        if (timing.durationMs() > MAX_DECODED_DURATION_MS) {
             return Verification.invalid("AAC_DECODE_LIMIT_EXCEEDED");
         }
-        return decodeIsoBmff(bytes, durationMs);
+        return decodeIsoBmff(bytes, timing);
     }
 
     private Verification decodeAdts(byte[] bytes, int offset, int expectedFrameCount,
@@ -222,12 +223,14 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             return Verification.invalid("AAC_DECODE_FRAME_COUNT_MISMATCH");
         }
         if (!durationMatches(structuralDurationMs, decoded.durationMs())) {
+            log.warn("ADTS duration mismatch: frames={}, containerMs={}, decodedMs={}", expectedFrameCount, structuralDurationMs, decoded.durationMs());
             return Verification.invalid("AAC_DECODE_DURATION_MISMATCH");
         }
         return Verification.verified(decoded.durationMs(), "audio/aac", decoded.contentHash());
     }
 
-    private Verification decodeIsoBmff(byte[] bytes, long structuralDurationMs) {
+    private Verification decodeIsoBmff(byte[] bytes, IsoBmffTiming timing) {
+        long structuralDurationMs = timing.durationMs();
         MP4Demuxer demuxer;
         try {
             demuxer = MP4Demuxer.createMP4Demuxer(
@@ -287,31 +290,49 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             if (decoded.frameCount() != declaredFrames) {
                 return Verification.invalid("AAC_DECODE_FRAME_COUNT_MISMATCH");
             }
-            if (!durationMatches(structuralDurationMs, decoded.durationMs())) {
-                return Verification.invalid("AAC_DECODE_DURATION_MISMATCH");
+            long decodedDurationMs = decoded.durationMs();
+            if (durationMatches(structuralDurationMs, decodedDurationMs)) {
+                return Verification.verified(decodedDurationMs, "audio/m4a", decoded.contentHash());
             }
-            return Verification.verified(decoded.durationMs(), "audio/m4a", decoded.contentHash());
+            // A short final stts sample changes presentation time, but the full AAC packet decodes.
+            if (timing.sampleCount() == declaredFrames && decodedDurationMs > structuralDurationMs
+                    && timing.untrimmedDurationMs() > structuralDurationMs
+                    && durationMatches(timing.untrimmedDurationMs(), decodedDurationMs)) {
+                return Verification.verified(structuralDurationMs, "audio/m4a", decoded.contentHash());
+            }
+            // Device muxers stamp presentation time independently from AAC's fixed packet clock.
+            // Require every declared packet, cap drift at one decoded packet and 1% of the clip,
+            // and credit only time confirmed by both clocks.
+            long clockDifference = Math.abs(decodedDurationMs - structuralDurationMs);
+            if (timing.sampleCount() == declaredFrames && clockDifference * declaredFrames <= decodedDurationMs
+                    && clockDifference * 100 <= Math.min(decodedDurationMs, structuralDurationMs)) {
+                return Verification.verified(Math.min(decodedDurationMs, structuralDurationMs), "audio/m4a",
+                        decoded.contentHash());
+            }
+            log.warn("M4A duration mismatch: frames={}, containerMs={}, untrimmedMs={}, decodedMs={}",
+                    declaredFrames, structuralDurationMs, timing.untrimmedDurationMs(), decodedDurationMs);
+            return Verification.invalid("AAC_DECODE_DURATION_MISMATCH");
         } catch (IOException error) {
             return Verification.structurallyValid(structuralDurationMs, "audio/m4a",
                     "AAC_DECODER_UNSUPPORTED");
         }
     }
 
-    private static Long findAacAudioDuration(byte[] bytes, Box moov, long mediaDataBytes) {
+    private static IsoBmffTiming findAacAudioTiming(byte[] bytes, Box moov, long mediaDataBytes) {
         int cursor = moov.contentStart();
         while (cursor < moov.end()) {
             Box child = readBox(bytes, cursor, moov.end());
             if (child == null) return null;
             if ("trak".equals(child.type())) {
-                Long duration = aacTrackDuration(bytes, child, mediaDataBytes);
-                if (duration != null) return duration;
+                IsoBmffTiming timing = aacTrackTiming(bytes, child, mediaDataBytes);
+                if (timing != null) return timing;
             }
             cursor = child.end();
         }
         return null;
     }
 
-    private static Long aacTrackDuration(byte[] bytes, Box trak, long mediaDataBytes) {
+    private static IsoBmffTiming aacTrackTiming(byte[] bytes, Box trak, long mediaDataBytes) {
         Box mdia = childBox(bytes, trak, "mdia");
         if (mdia == null) return null;
         Box handler = childBox(bytes, mdia, "hdlr");
@@ -340,7 +361,10 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
         if (durationDifference > durationTolerance) return null;
         double durationMs = timing.durationUnits() * 1_000d / mediaClock.timescale();
         if (!Double.isFinite(durationMs) || durationMs <= 0 || durationMs > Long.MAX_VALUE) return null;
-        return Math.max(1L, Math.round(durationMs));
+        double untrimmedMs = (timing.durationUnits() + (double) timing.trailingPaddingUnits())
+                * 1_000d / mediaClock.timescale();
+        return new IsoBmffTiming(timing.sampleCount(), Math.max(1L, Math.round(durationMs)),
+                Math.max(1L, Math.round(untrimmedMs)));
     }
 
     private static boolean containsMp4aSampleEntry(byte[] bytes, Box stsd) {
@@ -385,6 +409,9 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
         long sampleCount = 0;
         long durationUnits = 0;
         long maximumSampleDelta = 0;
+        long regularDelta = 0;
+        long trailingPaddingUnits = 0;
+        boolean uniform = true;
         for (long index = 0; index < entryCount; index++) {
             long count = unsignedInt(bytes, cursor);
             long delta = unsignedInt(bytes, cursor + 4);
@@ -392,12 +419,21 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             long entryDuration = count * delta;
             if (sampleCount > Long.MAX_VALUE - count
                     || durationUnits > Long.MAX_VALUE - entryDuration) return null;
+            if (index == 0) {
+                regularDelta = delta;
+            } else if (delta != regularDelta) {
+                if (uniform && index == entryCount - 1 && count == 1 && delta < regularDelta) {
+                    trailingPaddingUnits = regularDelta - delta;
+                }
+                uniform = false;
+            }
             sampleCount += count;
             durationUnits += entryDuration;
             maximumSampleDelta = Math.max(maximumSampleDelta, delta);
             cursor += 8;
         }
-        return sampleCount == 0 ? null : new SampleTiming(sampleCount, durationUnits, maximumSampleDelta);
+        return sampleCount == 0 ? null
+                : new SampleTiming(sampleCount, durationUnits, maximumSampleDelta, trailingPaddingUnits);
     }
 
     private static SampleSizes sampleSizes(byte[] bytes, Box stsz) {
@@ -535,7 +571,11 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
     private record MediaClock(long timescale, long durationUnits) {
     }
 
-    private record SampleTiming(long sampleCount, long durationUnits, long maximumSampleDelta) {
+    private record SampleTiming(long sampleCount, long durationUnits, long maximumSampleDelta,
+                                long trailingPaddingUnits) {
+    }
+
+    private record IsoBmffTiming(long sampleCount, long durationMs, long untrimmedDurationMs) {
     }
 
     private record SampleSizes(long sampleCount, long totalBytes) {

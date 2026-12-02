@@ -184,7 +184,7 @@ public class HrAttendancePersistenceTest {
                         HrAttendanceAuditMapper.class,
                         HrAttendanceMonthLockMapper.class,
                         HrAttendanceEmployeeMapper.class)) config.addMapper(mapper);
-        var factory = new com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean();
+        var factory = new com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean();
         factory.setConfiguration(config);
         factory.setDataSource(source);
         var session = new org.mybatis.spring.SqlSessionTemplate(factory.getObject());

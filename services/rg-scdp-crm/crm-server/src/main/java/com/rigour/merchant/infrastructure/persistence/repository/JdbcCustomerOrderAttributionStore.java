@@ -24,6 +24,25 @@ public class JdbcCustomerOrderAttributionStore implements CustomerOrderAttributi
         this.employees = employees;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private HrEmployeeDirectoryClient directory;
+
+    @Override
+    public com.rigour.merchant.api.v1.model.CustomerCityManagerView cityManager(String tenant, long id) {
+        var areas = jdbc.queryForList("SELECT a.area_name FROM crm_customer c JOIN crm_customer_area a"
+                + " ON a.tenant_id=UUID_TO_BIN(c.tenant_id) AND a.area_code COLLATE utf8mb4_general_ci=c.region_code"
+                + " WHERE c.tenant_id=? AND c.id=? AND c.deleted=0 AND c.status_code='ACTIVE'"
+                + " AND a.deleted=0 AND a.status='ACTIVE'", String.class, tenant,id);
+        if (areas.size()!=1) throw new BusinessException(ErrorCode.CONFLICT,"门店经营城市尚未确认，不能默认指定城市总",List.of());
+        var managers = directory.cityManagers(com.rigour.merchant.application.service.CrmMasterDataSyncService
+                .tenantServiceCaller(UUID.fromString(tenant)), areas);
+        var manager = managers.get(areas.getFirst());
+        if (manager == null) throw new BusinessException(ErrorCode.CONFLICT,"经营城市缺少唯一有效城市负责人，请维护组织架构",List.of());
+        return new com.rigour.merchant.api.v1.model.CustomerCityManagerView(tenant,id,manager.employeeCode(),
+                manager.employeeName(),manager.departmentId(),manager.departmentName(),
+                "订货宝订单未设置业务员，按"+manager.departmentName()+"城市负责人默认归属："+manager.employeeName());
+    }
+
     @Override
     public CustomerOrderAttributionView read(String tenant, long id) {
         var rows =

@@ -183,6 +183,29 @@ class IntegrationApplicationTests {
     }
 
     @Test
+    void analyticsRawVersionIgnoresProcessingRetriesButTracksProjectedFacts() {
+        UUID tenant = UUID.randomUUID();
+        var row = new IntegrationRawLandingEntity();
+        row.id=IntegrationUuidCodec.encode(UUID.randomUUID()); row.tenantId=IntegrationUuidCodec.encode(tenant);
+        row.connectorId=IntegrationUuidCodec.encode(UUID.randomUUID()); row.sourceSystem="DHB";
+        row.sourceObjectType="SALES_ORDER"; row.sourceId="DH.VERSION"; row.payloadJson="{}";
+        row.payloadChecksum="0".repeat(64); row.receivedAt=java.time.LocalDateTime.of(2026,12,1,0,0);
+        row.landingStatus="RECEIVED"; row.attempts=0; row.version=0L;
+        rawLandingMapper.insert(row);
+        String before=sourceSnapshot.version(tenant.toString(),"INTEGRATION_RAW_LANDING");
+        var initial=sourceSnapshot.page(tenant.toString(),"INTEGRATION_RAW_LANDING","").items();
+        row.processedAt=row.receivedAt.plusHours(1); row.lastAttemptAt=row.processedAt;
+        row.attempts=1; row.version=1L; rawLandingMapper.updateById(row);
+        assertThat(sourceSnapshot.version(tenant.toString(),"INTEGRATION_RAW_LANDING")).isEqualTo(before);
+        assertThat(sourceSnapshot.page(tenant.toString(),"INTEGRATION_RAW_LANDING","").items()).isEqualTo(initial);
+        row.sourceId="DH.VERSION-CHANGED"; rawLandingMapper.updateById(row);
+        assertThat(sourceSnapshot.version(tenant.toString(),"INTEGRATION_RAW_LANDING")).isNotEqualTo(before);
+        String changed=sourceSnapshot.version(tenant.toString(),"INTEGRATION_RAW_LANDING");
+        row.receivedAt=row.receivedAt.plusDays(1); rawLandingMapper.updateById(row);
+        assertThat(sourceSnapshot.version(tenant.toString(),"INTEGRATION_RAW_LANDING")).isNotEqualTo(changed);
+    }
+
+    @Test
     void contextLoadsAndMigratesIntegrationSchema() {
         assertThat(flyway.info().applied())
                 .extracting(info -> info.getVersion().getVersion())
@@ -646,6 +669,63 @@ class IntegrationApplicationTests {
         assertThat(repaired.status()).isEqualTo("SUCCEEDED");
         assertThat(orderProjection.salesOrder(caller, areaRow.id()).regionCode())
                 .isEqualTo("CUSAREA-FALLBACK");
+    }
+
+    @Test
+    void missingOrderSalespersonDefaultsToVerifiedCityManagerAndWritesReason() {
+        UUID tenant=UUID.randomUUID(),actor=UUID.randomUUID();
+        var connector=store.createConnector(tenant,actor,new ConnectorCommand("CITY_DEFAULT","城市默认归属","https://city.dhb.example","env://CITY_DEFAULT","ACTIVE",0));
+        seedOrderProjectionMappings(tenant,connector.id());
+        var attribution=mock(CrmCustomerAttributionClient.class);
+        when(attribution.regionCode(any(),org.mockito.ArgumentMatchers.anyLong())).thenReturn("CUSAREA-SHENYANG");
+        when(attribution.cityManager(any(),org.mockito.ArgumentMatchers.anyLong())).thenReturn(new com.rigour.merchant.api.v1.model.CustomerCityManagerView(
+                tenant.toString(),1L,"CITY-MANAGER","城市负责人",22L,"沈阳市","订单业务员未设置，按沈阳市城市负责人默认归属"));
+        var worker=new DhbOrderSyncService(syncStore,mock(DhbClient.class),new FakeOrderProjectionClient(),null,
+                new FakeHrDhbStaffSyncClient(),null,3,null,null,attribution);
+        var fields=new LinkedHashMap<String,Object>(orderDetail("DHB-CITY").attributes());
+        fields.put("SalesmanName",""); fields.put("SalesmanID","0");
+        var command=worker.orderReconciliationPreview(tenant,connector.id()).apply(order("DHB-CITY","12.50"),
+                new DhbClient.OrderDetail("DHB-CITY","pending",new BigDecimal("12.50"),fields));
+        assertThat(command.ownerEmployeeCode()).isEqualTo("CITY-MANAGER");
+        assertThat(command.remark()).contains("城市负责人默认归属").doesNotContain("null");
+        worker.orderReconciliationPreview(tenant,connector.id()).apply(order("DHB-ASSIGNED","12.50"),orderDetail("DHB-ASSIGNED"));
+        org.mockito.Mockito.verify(attribution,org.mockito.Mockito.times(1)).cityManager(any(),org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void changedOrderKeepsCityDefaultExplanationWithoutDuplicatingIt() {
+        UUID tenant=UUID.randomUUID(),actor=UUID.randomUUID();
+        var connector=store.createConnector(tenant,actor,new ConnectorCommand("CITY_RETRY","城市归属重试","https://city-retry.dhb.example","env://CITY_RETRY","ACTIVE",0));
+        var task=orderTaskFor(tenant,connector.id());
+        seedOrderProjectionMappings(tenant,connector.id());
+        var attribution=mock(CrmCustomerAttributionClient.class);
+        when(attribution.regionCode(any(),org.mockito.ArgumentMatchers.anyLong())).thenReturn("CUSAREA-SHENYANG");
+        String reason="订货宝订单未设置业务员，按沈阳市城市负责人默认归属：城市负责人";
+        when(attribution.cityManager(any(),org.mockito.ArgumentMatchers.anyLong())).thenReturn(new com.rigour.merchant.api.v1.model.CustomerCityManagerView(
+                tenant.toString(),1L,"CITY-MANAGER","城市负责人",22L,"沈阳市",reason));
+        var fields=new LinkedHashMap<String,Object>(orderDetail("DHB-CITY-RETRY").attributes());
+        fields.put("SalesmanName","");fields.put("SalesmanID","0");fields.put("OrderRemark","");
+        var client=mock(DhbClient.class);
+        when(client.getOrders(any(),any())).thenAnswer(invocation->{
+            DhbClient.OrderQuery q=invocation.getArgument(1);
+            return new DhbClient.Page<>(q.page(),1,q.page().begin()==0?List.of(order("DHB-CITY-RETRY","12.50")):List.of());
+        });
+        when(client.getOrderContent(any(),any())).thenAnswer(invocation->new DhbClient.OrderDetail("DHB-CITY-RETRY","pending",new BigDecimal("12.50"),new LinkedHashMap<>(fields)));
+        var projection=new FakeOrderProjectionClient();
+        var worker=new DhbOrderSyncService(syncStore,client,projection,null,new FakeHrDhbStaffSyncClient(),null,3,null,null,attribution);
+        var caller=new CallerIdentity("TENANT",actor,tenant,actor,null,UUID.randomUUID(),0,0,0,Set.of(),Set.of("integration:dhb:write"));
+        var command=new SyncRunCommand(Instant.parse("2026-08-04T00:00:00Z"),Instant.parse("2026-08-04T01:00:00Z"),null,null,null,"SALES_ORDER");
+        assertThat(worker.runOrderPull(caller,task.id(),command,10).rejectedCount()).isZero();
+        assertThat(projection.rows.values().iterator().next().remark()).contains(reason);
+        fields.put("OrderRemark","来源更新后的业务备注");
+        for(int retry=0;retry<2;retry++) {
+            assertThat(worker.runOrderPull(caller,task.id(),command,10).rejectedCount()).isZero();
+            var saved=projection.rows.values().iterator().next();
+            assertThat(saved.ownerEmployeeCode()).isEqualTo("CITY-MANAGER");
+            assertThat(saved.remark()).contains("来源更新后的业务备注",reason);
+            assertThat(saved.remark().indexOf(reason)).isEqualTo(saved.remark().lastIndexOf(reason));
+        }
+        org.mockito.Mockito.verify(attribution,org.mockito.Mockito.times(1)).cityManager(any(),org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test
