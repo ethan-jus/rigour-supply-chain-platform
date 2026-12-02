@@ -109,7 +109,7 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
             String visitId=latest.isEmpty()?null:latest.getFirst().get("id").toString();
             Instant visitAt=latest.isEmpty()?null:instant(latest.getFirst().get("qualified_at"));
             var orderAt=jdbc.queryForObject("SELECT last_valid_order_at FROM crm_store_ownership WHERE tenant_id=? AND id=?",Timestamp.class,tenant(s),cycle.id());
-            var window=OwnershipProtection.calculate(cycle.policy(),cycle.startedAt(),visitAt,orderAt==null?null:orderAt.toInstant());
+            var window=OwnershipProtection.calculate(cycle.policy(),cycle.startedAt(),lifecycle.protectionVisitAt(cycle,now),orderAt==null?null:orderAt.toInstant());
             jdbc.update("UPDATE crm_store_ownership SET phase=?,deadline_at=?,last_valid_visit_id=?,last_valid_visit_at=?,revision=revision+1,updated_at=?,next_check_at=? WHERE tenant_id=? AND id=?",window.phase(),ts(window.deadline()),visitId,ts(visitAt),ts(now),ts(now),tenant(s),cycle.id());
             jdbc.update("UPDATE crm_store_summary SET phase=?,deadline_at=?,ownership_revision=? WHERE tenant_id=? AND store_id=?",window.phase(),ts(window.deadline()),cycle.revision()+1,tenant(s),store);
         }

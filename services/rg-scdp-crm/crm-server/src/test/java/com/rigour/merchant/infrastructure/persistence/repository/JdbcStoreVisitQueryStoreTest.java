@@ -69,4 +69,22 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(workbench.list(scope(),from,to,"all","CANCELLED",null,1,20).items().getFirst().status()).isEqualTo("CANCELLED");
         assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).total()).isEqualTo(1);
     }
+    @Test void completedVisitsDisplayVisitedCommunicatedOrEffectiveWhileCountsStayObjective() {
+        String store=store();
+        long visited=visit(store,"2","INVALID",from.plusSeconds(10),true);
+        long contacted=visit(store,"2","INVALID",from.plusSeconds(20),true);
+        visit(store,"2","EFFECTIVE",from.plusSeconds(30),true);
+        var ownership=fixture.jdbc.queryForObject("SELECT ownership_id FROM crm_visit WHERE id=?",Long.class,contacted);
+        fixture.jdbc.update("INSERT INTO crm_visit_fieldwork(tenant_id,visit_id,store_id,ownership_id,accepted_json,sync_status,submitted_at) VALUES(?,?,?,?,?,'APPLIED',?)",fixture.tenant,contacted,store,ownership,"{\"draft\":{\"contactOutcome\":\"CONTACTED\"}}",Timestamp.from(from.plusSeconds(620)));
+        assertThat(workbench.list(scope(),from,to,"all","VISITED",null,1,20).items().getFirst().id()).isEqualTo(Long.toString(visited));
+        assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).items().getFirst().id()).isEqualTo(Long.toString(contacted));
+        var all=workbench.list(scope(),from,to,"all","ALL",null,1,20);
+        assertThat(all.items()).extracting(row->row.status()).containsExactly("EFFECTIVE","COMMUNICATED","VISITED");
+        assertThat(all.summary().totalVisitCount()).isEqualTo(3);
+        assertThat(all.summary().effectiveVisitCount()).isEqualTo(1);
+        var team=new FieldworkSourceQuery(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(fixture.jdbc));
+        var states=team.find(fixture.tenant,new com.rigour.merchant.api.v1.model.FieldworkSources.Query(java.time.LocalDate.of(2026,11,1),to,java.util.List.of(),java.util.List.of(visited,contacted))).visits();
+        assertThat(states.get(visited).state()).isEqualTo("VISITED");
+        assertThat(states.get(contacted).state()).isEqualTo("COMMUNICATED");
+    }
 }

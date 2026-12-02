@@ -90,8 +90,8 @@ GROUP BY r.employee_id,person ORDER BY added
             args.addValue("visits", query.visits());
             jdbc.query(
                     "SELECT"
-                        + " id,status_code,validation_policy_version,review_reason,CAST(JSON_UNQUOTE(JSON_EXTRACT(policy_snapshot,'$.minimumDwellMinutes'))"
-                        + " AS UNSIGNED) FROM crm_visit WHERE tenant_id=:tenant AND id IN"
+                        + " v.id," + StoreVisitDisplaySql.STATE + ",v.validation_policy_version,v.review_reason,CAST(JSON_UNQUOTE(JSON_EXTRACT(v.policy_snapshot,'$.minimumDwellMinutes'))"
+                        + " AS UNSIGNED) FROM crm_visit v WHERE v.tenant_id=:tenant AND v.id IN"
                         + " (:visits)",
                     args,
                     (org.springframework.jdbc.core.RowCallbackHandler)
@@ -99,6 +99,7 @@ GROUP BY r.employee_id,person ORDER BY added
                                 String state =
                                         switch (rs.getString(2)) {
                                             case "EFFECTIVE" -> "VALID";
+                                            case "VISITED", "COMMUNICATED", "CANCELLED" -> rs.getString(2);
                                             case "INVALID", "VOID" -> "INVALID";
                                             default -> "PENDING";
                                         };

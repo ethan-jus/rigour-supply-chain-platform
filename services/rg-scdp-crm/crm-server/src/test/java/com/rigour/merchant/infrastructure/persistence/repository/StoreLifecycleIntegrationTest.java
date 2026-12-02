@@ -76,7 +76,21 @@ class StoreLifecycleIntegrationTest {
     }
     @Test void firstAndRepeatVisitExtendSevenDaysAndHaveCompanySequence(){var first=visitAt(t.plusSeconds(3600));var second=visitAt(t.plusSeconds(2*86400));assertThat(first.visitType()).isEqualTo("INITIAL");assertThat(second.visitType()).isEqualTo("REVISIT");assertThat(second.storeVisitNo()).isEqualTo(2);assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(9*86400));assertThat(refresh(t.plusSeconds(9*86400),facts(t,false)).outcome()).isEqualTo("RELEASED");}
     @Test void currentOrderEnablesSixtyDaysAndVisitExtendsWithoutChangingOrderTime(){var order=new StoreOrderFacts.Fact("123",ownership,"1",t.plusSeconds(3600),1);assertThat(refresh(t.plusSeconds(7200),facts(t,false,order)).phase()).isEqualTo("COOPERATING");visitAt(t.plusSeconds(50*86400));assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(110*86400));assertThat(db.queryForObject("SELECT last_order_at FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Timestamp.class,tenant,store).toInstant()).isEqualTo(order.effectiveAt());assertThat(refresh(t.plusSeconds(110*86400),facts(t,false,order)).outcome()).isEqualTo("RELEASED");assertThat(pool.detail(scope("crm:store:manage","2"),store).cooperationStatus()).isEqualTo("COOPERATED");}
-    @Test void pendingReviewAndOrderPreventRecoveryButDraftDoesNot(){var s=scope("crm:store:visit-write","1");var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",null),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));submit(v,t.plusSeconds(7200));assertThat(refresh(t.plusSeconds(86400),facts(t,false)).holdReason()).isEqualTo("PENDING_REVIEW");}
+    @Test void submittedVisitProtectsWithoutWaitingForEffectiveReview(){var s=scope("crm:store:visit-write","1");var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",null),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));submit(v,t.plusSeconds(7200));assertThat(refresh(t.plusSeconds(86400),facts(t,false)).outcome()).isEqualTo("PROTECTED");}
+    @Test void shortCompletedVisitProtectsSevenDaysWithoutInflatingEffectiveMetrics(){
+        var s=scope("crm:store:visit-write","1");
+        var first=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));
+        submit(first,t.plusSeconds(3658));
+        db.update("UPDATE crm_visit SET status_code='INVALID',verification_state='FAILED',review_source='AUTOMATIC',review_reason='RECORDING_TOO_SHORT' WHERE tenant_id=? AND id=?",tenant,first.id());
+        assertThat(refresh(t.plusSeconds(86400),facts(t,false)).outcome()).isEqualTo("PROTECTED");
+        assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(first.visitedAt().plusSeconds(7*86400));
+        assertThat(db.queryForObject("SELECT last_valid_visit_at FROM crm_store_ownership WHERE tenant_id=? AND id=?",Timestamp.class,tenant,ownership)).isNull();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND status_code='EFFECTIVE'",Long.class,tenant,store)).isZero();
+        var next=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(2*86400)));
+        submit(next,t.plusSeconds(2*86400+58));
+        assertThat(refresh(t.plusSeconds(3*86400),facts(t,false)).deadline()).isEqualTo(t.plusSeconds(9*86400));
+        assertThat(refresh(t.plusSeconds(9*86400),facts(t,false)).outcome()).isEqualTo("RELEASED");
+    }
     @Test void sourceFailureHoldsAndRecoveryResumesAfterAuthorityReturns(){var c=lifecycle.current(tenant,store);assertThat(transaction(()->lifecycle.hold(c,t.plusSeconds(86400))).holdReason()).isEqualTo("SOURCE_UNAVAILABLE");assertThat(lifecycle.current(tenant,store)).isNotNull();assertThat(refresh(t.plusSeconds(86460),facts(t,false)).outcome()).isEqualTo("RELEASED");}
     @Test void authorizationRevisionInvalidatesPreviouslyReadRecoveryCandidate(){var before=lifecycle.current(tenant,store);var s=scope("crm:store:order-write","1");var c=new OrderAuthorization("55",ownership,UUID.randomUUID().toString());var permit=transaction(()->visits.authorize(s,store,c,t.plusSeconds(60)));assertThat(transaction(()->visits.authorize(s,store,c,t.plusSeconds(120)))).isEqualTo(permit);assertThat(transaction(()->lifecycle.reconcile(before,facts(t,false),t.plusSeconds(86400))).outcome()).isEqualTo("RETRY");}
     @Test void oldCycleOrderCannotProtectThisOwner(){var order=new StoreOrderFacts.Fact("123","999","2",t.plusSeconds(60),1);assertThat(refresh(t.plusSeconds(86400),facts(t,false,order)).outcome()).isEqualTo("RELEASED");assertThat(pool.detail(scope("crm:store:manage","2"),store).cooperationStatus()).isEqualTo("COOPERATED");}
@@ -96,7 +110,7 @@ class StoreLifecycleIntegrationTest {
         var current=lifecycle.current(tenant,store);
         transaction(()->{source.acceptEvidence(evidence,t.plusSeconds(86600));return null;});
         refresh(t.plusSeconds(86600),facts(t,false));
-        assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("INVALID");assertThat(lifecycle.current(tenant,store)).isNull();
+        assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("INVALID");assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(v.visitedAt().plusSeconds(7*86400));
     }
     @Test void objectivePassRiskInvalidationRetryAndAppealShareOneResult(){
         String capture=UUID.randomUUID().toString();var owner=scope("crm:store:visit-write","1");var reviewer=scope("crm:store:visit-review","2");
@@ -114,7 +128,7 @@ class StoreLifecycleIntegrationTest {
         assertThat(invalid.status()).isEqualTo("INVALID");assertThat(invalid.reviewSource()).isEqualTo("RISK");
         assertThat(transaction(()->visits.invalidate(reviewer,store,v.id(),command,t.plusSeconds(1401))).revision()).isEqualTo(invalid.revision());
         assertThat(db.queryForObject("SELECT phase FROM crm_store_summary WHERE tenant_id=? AND store_id=?",String.class,tenant,store)).isEqualTo("FIRST_VISIT");
-        assertThat(db.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Long.class,tenant,store)).isZero();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND status_code='EFFECTIVE'",Long.class,tenant,store)).isZero();
         var event=db.queryForMap("SELECT actor_user_id,reason,before_data,after_data FROM crm_store_event WHERE tenant_id=? AND object_id=? AND event_type='VISIT_INVALIDATED'",tenant,v.id());
         assertThat(event.get("actor_user_id")).isEqualTo("actor-2");assertThat(event.get("reason")).isEqualTo(command.reason());
         assertThat(event.get("before_data").toString()).contains("EFFECTIVE");assertThat(event.get("after_data").toString()).contains("RISK","INVALID");
