@@ -7,6 +7,8 @@ import com.rigour.merchant.api.v1.model.DictionaryView;
 import com.rigour.merchant.api.v1.model.PageView;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
+import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.sales.api.v1.model.SalesPayrollEvidenceView;
 import com.rigour.settings.client.EffectiveDictionaryClient;
@@ -304,6 +306,38 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
                                         ApiResponse<List<OrderPayrollSettlementView>>>() {});
         if (response == null || !"OK".equals(response.code()) || response.data() == null)
             throw new IllegalStateException("回款人整单付清来源暂不可用");
+        return response.data();
+    }
+
+    @Override
+    public Map<String, List<OrderPayrollLineView>> payrollLinesBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to, List<Long> historicalOrderIds) {
+        return orderPayrollBatch(tenant, "payroll-lines/batch",
+                new OrderPayrollBatchQuery(employees, from, to, historicalOrderIds),
+                new ParameterizedTypeReference<ApiResponse<Map<String, List<OrderPayrollLineView>>>>() {});
+    }
+
+    @Override
+    public Map<String, List<OrderPayrollSettlementView>> payrollSettlementsBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to) {
+        return orderPayrollBatch(tenant, "payroll-settlements/batch",
+                new OrderPayrollBatchQuery(employees, from, to, List.of()),
+                new ParameterizedTypeReference<ApiResponse<Map<String, List<OrderPayrollSettlementView>>>>() {});
+    }
+
+    private <T> Map<String, List<T>> orderPayrollBatch(
+            String tenant, String resource, OrderPayrollBatchQuery query,
+            ParameterizedTypeReference<ApiResponse<Map<String, List<T>>>> type) {
+        var uri = UriComponentsBuilder.fromUriString(order)
+                .path("/api/v1/orders/cost-sources/" + resource).build().encode().toUri();
+        var headers = OutboundContextHeaders.service(signer, "POST", uri, "rigour-hr-payroll-service",
+                tenant, "order:payroll:source-read");
+        var response = client.post().uri(uri).headers(h -> headers.forEach(h::set))
+                .body(query).retrieve().body(type);
+        if (response == null || !"OK".equals(response.code()) || response.data() == null
+                || !response.data().keySet().equals(Set.copyOf(query.employeeCodes()))
+                || response.data().values().stream().anyMatch(Objects::isNull))
+            throw new IllegalStateException("订单业绩批量来源未完整返回，无法导出");
         return response.data();
     }
 

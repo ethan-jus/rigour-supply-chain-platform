@@ -18,6 +18,7 @@ import com.rigour.hr.api.v1.model.PayrollQuery;
 import com.rigour.hr.api.v1.model.PayrollRuleCommand;
 import com.rigour.hr.api.v1.model.PayrollRuleView;
 import com.rigour.hr.api.v1.model.PayrollSummaryView;
+import com.rigour.hr.api.v1.model.PayrollWorkspaceView;
 import com.rigour.hr.application.port.out.HrPayrollSource;
 import com.rigour.hr.application.port.out.HrPayrollStore;
 import com.rigour.hr.domain.payroll.PayrollEmployment;
@@ -30,6 +31,7 @@ import com.rigour.shared.core.exception.BusinessException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -62,8 +64,8 @@ public class HrPayrollService {
 
     private PayrollDetailView withPaymentGate(String tenant, PayrollDetailView row) {
         if (attendanceGate == null) throw new IllegalStateException("考勤发薪校验未初始化");
-        return row.withPaymentBlockReason(
-                attendanceGate.blockReason(tenant, row, "hr:payroll:read"));
+        var reasons = attendanceGate.blockReasons(tenant, List.of(PayrollAttendanceGate.Probe.from(row)), "hr:payroll:read");
+        return row.withPaymentBlockReason(reasons.get(row.id()));
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -490,16 +492,37 @@ public class HrPayrollService {
                 p.categoryName());
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public HrPageView<PayrollDetailView> payroll(PayrollQuery q) {
         var a = actor("hr:payroll:read");
         if (q.month() != null && !q.month().isBlank()) month(q.month());
         String tenant = a.tenantId().toString();
         var page = store.payroll(tenant, q, "hr:payroll:read");
+        var reasons = attendanceGate.blockReasons(tenant,
+                page.items().stream().map(PayrollAttendanceGate.Probe::from).toList(), "hr:payroll:read");
         return new HrPageView<>(
                 page.total(),
                 page.begin(),
                 page.step(),
-                page.items().stream().map(row -> withPaymentGate(tenant, row)).toList());
+                page.items().stream().map(row -> row.withPaymentBlockReason(reasons.get(row.id()))).toList());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public PayrollWorkspaceView workspace(PayrollQuery query, boolean includeSummary) {
+        var a = actor("hr:payroll:read");
+        month(query.month());
+        String tenant = a.tenantId().toString();
+        var workspace = store.workspace(tenant, query, includeSummary, "hr:payroll:read");
+        var page = workspace.page();
+        var probes = page.items().stream().map(row -> {
+            var item = row.item();
+            return new PayrollAttendanceGate.Probe(item.id(), item.month(), item.employeeCode(), item.statusCode(),
+                    item.updatedTime(), row.exemptAttendance());
+        }).toList();
+        var reasons = attendanceGate.blockReasons(tenant, probes, "hr:payroll:read");
+        return new PayrollWorkspaceView(page.total(), page.begin(), page.step(),
+                page.items().stream().map(row -> row.item().withPaymentBlockReason(reasons.get(row.item().id()))).toList(),
+                workspace.summary());
     }
 
     public PayrollDetailView detail(String id) {

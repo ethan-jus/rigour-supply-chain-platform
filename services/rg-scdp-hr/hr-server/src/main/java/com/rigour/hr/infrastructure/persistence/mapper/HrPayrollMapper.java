@@ -99,6 +99,53 @@ reason=VALUES(reason),allowance_override=VALUES(allowance_override),department_o
             @Param("month") String month,
             @Param("collectionSourceIds") List<String> collectionSourceIds);
 
+    record LockedSettlementReference(String employeeCode, String sourceId) {}
+
+    @Select("""
+            SELECT DISTINCT requested.employee_code AS employeeCode, requested.source_id AS sourceId
+            FROM hr_payroll p
+            JOIN JSON_TABLE(
+                CASE WHEN JSON_TYPE(JSON_EXTRACT(p.calculation_json, '$.settledOrders'))='ARRAY'
+                     THEN JSON_EXTRACT(p.calculation_json, '$.settledOrders')
+                     ELSE COALESCE(JSON_EXTRACT(p.calculation_json, '$.performanceDetail.sources'), JSON_ARRAY())
+                END, '$[*]' COLUMNS (
+                source_id VARCHAR(80) PATH '$.sourceId',
+                evidence_kind VARCHAR(24) PATH '$.kind'
+            )) settlement ON settlement.evidence_kind='FULLY_PAID'
+            JOIN JSON_TABLE(#{requestedJson}, '$[*]' COLUMNS (
+                employee_code VARCHAR(64) PATH '$.employeeCode',
+                source_id VARCHAR(200) PATH '$.sourceId'
+            )) requested ON requested.source_id = settlement.source_id
+                AND (p.employee_code != CONVERT(requested.employee_code USING utf8mb4) COLLATE utf8mb4_general_ci
+                    OR p.payroll_month != #{month})
+            WHERE p.tenant_id=#{tenant} AND p.status_code IN ('CONFIRMED','PAID')
+              AND JSON_UNQUOTE(JSON_EXTRACT(p.calculation_json, '$.scheme.scheme.definition.role'))='SALES'
+            """)
+    List<LockedSettlementReference> lockedSalesSettlementBatch(
+            @Param("tenant") String tenant, @Param("month") String month,
+            @Param("requestedJson") String requestedJson);
+
+    @Select("""
+            SELECT DISTINCT requested.employee_code AS employeeCode,
+                            CONCAT(r.source_line_id,'|',r.recipient_role_code) AS sourceId
+            FROM JSON_TABLE(#{requestedJson}, '$[*]' COLUMNS (
+                employee_code VARCHAR(64) PATH '$.employeeCode',
+                source_id VARCHAR(200) PATH '$.sourceId'
+            )) requested
+            JOIN hr_payroll_commission_release r
+              ON r.tenant_id=#{tenant}
+              AND r.source_line_id = CONVERT(requested.source_id USING utf8mb4) COLLATE utf8mb4_general_ci
+            WHERE NOT EXISTS (
+                SELECT 1 FROM hr_payroll p
+                WHERE p.tenant_id=r.tenant_id AND p.id=r.payroll_id
+                  AND p.employee_code=CONVERT(requested.employee_code USING utf8mb4) COLLATE utf8mb4_general_ci
+                  AND p.payroll_month=#{month} AND p.status_code IN ('CONFIRMED','PAID')
+            )
+            """)
+    List<LockedSettlementReference> releasedForCalculationBatch(
+            @Param("tenant") String tenant, @Param("month") String month,
+            @Param("requestedJson") String requestedJson);
+
     @Insert(
             "INSERT INTO"
                 + " hr_payroll_commission_release(tenant_id,source_line_id,recipient_role_code,payroll_id,amount)"

@@ -15,11 +15,15 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 
 class PayrollSummaryTest {
     final HrPayrollMapper mapper = mock(HrPayrollMapper.class);
+    final HrPayrollPaymentMapper payments = mock(HrPayrollPaymentMapper.class);
+    final HrPayrollCorrectionMapper corrections = mock(HrPayrollCorrectionMapper.class);
     final HrDataScope scope = mock(HrDataScope.class);
     final MybatisPlusHrPayrollRepository repository =
             new MybatisPlusHrPayrollRepository(
@@ -29,8 +33,8 @@ class PayrollSummaryTest {
                     mock(HrPayrollPersistenceSupport.class),
                     JsonMapper.builder().build(),
                     scope,
-                    mock(HrPayrollPaymentMapper.class),
-                    mock(HrPayrollCorrectionMapper.class),
+                    payments,
+                    corrections,
                     mock(HrPayrollCommissionReleaseMapper.class));
 
     @Test
@@ -165,6 +169,45 @@ class PayrollSummaryTest {
         assertThat(result.completeCount()).isZero();
         assertThat(result.statusCounts()).isEmpty();
         assertThat(result.netPay()).isZero();
+    }
+
+    @Test
+    void workspaceAndExportUseBatchQueriesForNinetyEightPayrolls() {
+        fixture();
+        when(mapper.selectMaps(any())).thenReturn(List.of(group("PAID", 98, 98, "9800", "9702")));
+        var records = IntStream.range(0, 98).mapToObj(i -> {
+            var row = new HrPayrollEntity();
+            row.setId("P" + i);
+            row.setEmployeeCode("E" + i);
+            row.setPayrollMonth("2026-09");
+            row.setStatusCode("PAID");
+            row.setRevision(1);
+            row.setUpdatedTime(LocalDateTime.parse("2026-10-01T00:00:00"));
+            row.setCalculationJson("""
+                    {"calculation":{"netPay":99,"issues":[]},"payrollRole":"SALES"}
+                    """);
+            return row;
+        }).toList();
+        var query = new PayrollQuery(0, 100, "2026-09", null, null, null);
+        when(mapper.selectList(any())).thenReturn(records);
+        when(payments.selectMaps(any())).thenReturn(List.of());
+        var workspace = repository.workspace("tenant-a", query, true, "hr:payroll:read");
+        assertThat(workspace.page().items()).hasSize(98);
+        assertThat(workspace.page().total()).isEqualTo(98);
+        assertThat(workspace.summary().netPay()).isEqualByComparingTo("9702");
+        verify(mapper).selectMaps(any());
+        verify(mapper).selectList(any());
+        verify(mapper, never()).selectCount(any());
+        verify(payments).selectMaps(any());
+        verify(payments, never()).selectList(any());
+        verifyNoInteractions(corrections);
+
+        records.forEach(row -> row.setCalculationJson("{\"netPay\":99}"));
+        when(payments.selectList(any())).thenReturn(List.of());
+        when(corrections.selectList(any())).thenReturn(List.of());
+        assertThat(repository.export("tenant-a", query, "hr:payroll:read")).hasSize(98);
+        verify(payments).selectList(any());
+        verify(corrections).selectList(any());
     }
 
     private Map<String, Object> group(

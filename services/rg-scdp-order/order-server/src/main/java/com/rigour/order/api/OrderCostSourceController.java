@@ -4,6 +4,8 @@ import com.rigour.order.api.v1.OrderCostSourceApi;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderDeliveryCostSourceView;
+import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.order.application.service.OrderCostSourceService;
 import com.rigour.shared.core.api.ApiResponse;
@@ -12,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 public final class OrderCostSourceController implements OrderCostSourceApi {
@@ -55,5 +58,15 @@ public final class OrderCostSourceController implements OrderCostSourceApi {
     public ApiResponse<List<OrderPayrollSettlementView>> payrollSettlements(
             String employeeCode, LocalDate from, LocalDate to) {
         return ApiResponse.success(service.payrollSettlements(employeeCode, from, to));
+    }
+
+    @Override
+    public ApiResponse<Map<String, List<OrderPayrollLineView>>> payrollLinesBatch(OrderPayrollBatchQuery query) {
+        return ApiResponse.success(service.payrollLinesBatch(query));
+    }
+
+    @Override
+    public ApiResponse<Map<String, List<OrderPayrollSettlementView>>> payrollSettlementsBatch(OrderPayrollBatchQuery query) {
+        return ApiResponse.success(service.payrollSettlementsBatch(query));
     }
 }

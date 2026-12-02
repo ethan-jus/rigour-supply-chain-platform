@@ -2,6 +2,7 @@ package com.rigour.hr.infrastructure.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -20,6 +21,7 @@ import org.springframework.web.client.RestClient;
 
 import java.time.LocalDate;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -68,6 +70,51 @@ class HttpHrPayrollSourceTest {
                     assertThat(settlement.orderAmount()).isEqualByComparingTo("10000");
                     assertThat(settlement.fullyPaidDate()).isEqualTo(FROM.withDayOfMonth(4));
                 });
+        server.verify();
+    }
+
+    @Test
+    void signsBatchPostsAndRequiresAnExplicitResultForEveryEmployee() {
+        var tenant = UUID.randomUUID().toString();
+        var trust = new ContextTrustProperties();
+        trust.setKeysBase64(Map.of("v1", Base64.getEncoder().encodeToString(new byte[32])));
+        var signer = new TrustedContextSigner(trust);
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var source = new HttpHrPayrollSource(builder, signer, "https://sales.test", ORDER,
+                "https://erp.test", "https://settings.test", "https://crm.test");
+        var linesRoute = "/api/v1/orders/cost-sources/payroll-lines/batch";
+        server.expect(requestTo(ORDER + linesRoute))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(RequestHeaders.TENANT_ID, tenant))
+                .andExpect(header(RequestHeaders.PERMISSIONS, "order:payroll:source-read"))
+                .andExpect(content().json("""
+                        {"employeeCodes":["EMP-A","EMP-B"],"from":"2026-11-01","to":"2026-11-30",
+                         "historicalOrderIds":[42]}
+                        """))
+                .andExpect(request -> {
+                    var incoming = new MockHttpServletRequest("POST", linesRoute);
+                    request.getHeaders().forEach((name, values) ->
+                            values.forEach(value -> incoming.addHeader(name, value)));
+                    assertThat(signer.verify(incoming)).isTrue();
+                })
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":{"EMP-A":[{"orderId":"42","cityCode":"NINGBO"}],"EMP-B":[]}}
+                        """, MediaType.APPLICATION_JSON));
+        server.expect(requestTo(ORDER + ROUTE + "/batch"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":{"EMP-A":[]}}
+                        """, MediaType.APPLICATION_JSON));
+
+        var employees = List.of("EMP-A", "EMP-B");
+        var orderLines = source.payrollLinesBatch(tenant, employees, FROM, TO, List.of(42L));
+        assertThat(orderLines.get("EMP-A")).singleElement()
+                .satisfies(line -> assertThat(line.cityCode()).isEqualTo("NINGBO"));
+        assertThat(orderLines.get("EMP-B")).isEmpty();
+        assertThatThrownBy(() -> source.payrollSettlementsBatch(tenant, employees, FROM, TO))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("未完整返回");
         server.verify();
     }
 

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.Constants;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderDeliveryCostSourceView;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.infrastructure.persistence.entity.InternalSalesOrderEntity;
 
 import org.apache.ibatis.annotations.Mapper;
@@ -123,7 +124,13 @@ WITH scoped AS (
  LEFT JOIN order_attribution_snapshot scope_attr ON scope_attr.tenant_id=o.tenant_id AND scope_attr.order_id=o.id AND scope_attr.state='FROZEN'
  WHERE o.tenant_id=#{tenant} AND o.deleted=0 AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED')
  AND o.order_date&lt;#{until}
- AND <choose><when test="employee != null and employee != ''">COALESCE(scope_attr.employee_code,o.owner_employee_code)=#{employee}</when><otherwise>COALESCE(scope_attr.region_code,o.region_code)=#{city}</otherwise></choose>
+ AND <choose>
+  <when test="employees != null">COALESCE(scope_attr.employee_code,o.owner_employee_code) IN
+   <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
+  </when>
+  <when test="employee != null and employee != ''">COALESCE(scope_attr.employee_code,o.owner_employee_code)=#{employee}</when>
+  <otherwise>COALESCE(scope_attr.region_code,o.region_code)=#{city}</otherwise>
+ </choose>
 ), running AS (
  SELECT p.order_id,p.allocation_effective_at payment_time,p.id,
  SUM(p.paid_amount) OVER(PARTITION BY p.tenant_id,p.order_id ORDER BY p.allocation_effective_at,p.id ROWS UNBOUNDED PRECEDING) cumulative
@@ -158,45 +165,82 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
 FROM scoped o JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
 LEFT JOIN paid ON paid.order_id=o.id LEFT JOIN refunds ON refunds.order_id=o.id
-ORDER BY o.id,l.id LIMIT 20001
+<if test="from != null">
+ WHERE (o.order_date&gt;=#{from} OR paid.fully_paid_time&gt;=#{from}
+  <if test="historicalOrderIds != null and !historicalOrderIds.isEmpty()">OR o.id IN
+   <foreach collection="historicalOrderIds" item="id" open="(" separator="," close=")">#{id}</foreach>
+  </if>)
+</if>
+ORDER BY o.id,l.id LIMIT #{limit}
 </script>
 """)
-    List<com.rigour.order.api.v1.model.OrderPayrollLineView> payrollLines(
+    List<OrderPayrollLineView> queryPayrollLines(
             @Param("tenant") String tenant,
             @Param("employee") String employee,
             @Param("city") String city,
-            @Param("until") LocalDateTime until);
+            @Param("employees") List<String> employees,
+            @Param("historicalOrderIds") List<Long> historicalOrderIds,
+            @Param("from") LocalDateTime from,
+            @Param("until") LocalDateTime until,
+            @Param("limit") int limit);
+
+    default List<OrderPayrollLineView> payrollLines(String tenant, String employee, String city, LocalDateTime until) {
+        return queryPayrollLines(tenant, employee, city, null, null, null, until, 20001);
+    }
 
     // 候选范围允许纳入未经核销的回款记录，核销状态和到账时间统一由 payments 核对。
     // 保留候选订单的全部已核销回款，才能确定首次结清整单的回款。
     @Select(
 """
-WITH scoped AS (
+<script>
+WITH requested AS (
+    <foreach collection="employees" item="code" index="slot" separator=" UNION ALL ">
+        SELECT CAST(#{slot} AS DECIMAL(2,0)) AS slot,CAST(#{code} AS CHAR(50)) AS employee_code
+    </foreach>
+), candidate_orders AS (
+    SELECT o.id AS order_id
+    FROM order_sales_order o
+    WHERE o.tenant_id=#{tenant} AND o.deleted=0 AND o.order_date&lt;#{until}
+      AND o.owner_employee_code IN
+        <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
+    UNION
+    SELECT a.order_id
+    FROM order_attribution_snapshot a
+    WHERE a.tenant_id=#{tenant} AND a.state='FROZEN' AND a.employee_code IN
+        <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
+    UNION
+    SELECT p.order_id
+    FROM order_payment_record p
+    WHERE p.tenant_id=#{tenant} AND p.deleted=0 AND p.paid_amount&gt;0
+      AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_owner_code IN
+        <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
+), scoped AS (
     SELECT o.*,COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
            COALESCE(a.region_code,o.region_code) AS order_city_code
-    FROM order_sales_order o
+    FROM candidate_orders c
+    JOIN order_sales_order o ON o.id=c.order_id AND o.tenant_id=#{tenant}
     LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
-    WHERE o.tenant_id=#{tenant} AND o.deleted=0 AND o.order_date<#{until}
-      AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount>0
-      AND (COALESCE(a.employee_code,o.owner_employee_code)=#{employee} OR EXISTS (
-          SELECT 1 FROM order_payment_record p
-          WHERE p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.payment_owner_code=#{employee}
-            AND p.deleted=0 AND p.paid_amount>0 AND p.payment_status_code IN ('RECEIVED','CHECKED')
-      ))
+    WHERE o.deleted=0 AND o.order_date&lt;#{until}
+      AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount&gt;0
 ), payments AS (
     SELECT p.tenant_id,p.order_id,p.id,p.payment_no,p.paid_amount,p.actual_cash_at,
+           p.payment_owner_code AS raw_owner_code,
            NULLIF(TRIM(p.payment_owner_code),'') AS owner_code,
            NULLIF(TRIM(p.payment_owner_name),'') AS owner_name,
            NULLIF(TRIM(p.payment_owner_evidence),'') AS owner_evidence,
-           GREATEST(p.allocation_effective_at,p.actual_cash_at) AS payment_time
+           GREATEST(p.allocation_effective_at,p.actual_cash_at) AS payment_time,
+           MAX(GREATEST(p.allocation_effective_at,p.actual_cash_at)) OVER (
+               PARTITION BY p.tenant_id,p.order_id
+           ) AS last_payment_time
     FROM order_verified_payment_v p
     JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
-    WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at<#{until} AND p.actual_cash_at<#{until}
+    WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
 ), running AS (
     SELECT p.*,SUM(p.paid_amount) OVER (
         PARTITION BY p.tenant_id,p.order_id ORDER BY p.payment_time,p.id ROWS UNBOUNDED PRECEDING
     ) AS cumulative
     FROM payments p
+    WHERE p.last_payment_time&gt;=#{from}
 ), crossings AS (
     SELECT r.*,ROW_NUMBER() OVER (PARTITION BY r.tenant_id,r.order_id ORDER BY r.payment_time,r.id) AS settlement_rank
     FROM running r
@@ -205,8 +249,8 @@ WITH scoped AS (
         SELECT SUM(f.refund_amount)
         FROM order_refund_record f
         WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
-          AND f.refund_status_code='CONFIRMED' AND f.refund_time<=r.payment_time
-    ),0)>=o.payable_amount
+          AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;=r.payment_time
+    ),0)&gt;=o.payable_amount
 )
 SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS originalEmployeeCode,
        CAST(p.id AS CHAR) AS paymentId,p.payment_no AS paymentNo,
@@ -220,7 +264,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
            SELECT SUM(f.refund_amount)
            FROM order_refund_record f
            WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
-             AND f.refund_status_code='CONFIRMED' AND f.refund_time<#{until}
+             AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;#{until}
        ),0) AS refundedAmount,
        CASE
            WHEN p.owner_code IS NULL OR p.owner_evidence IS NULL THEN 'PAYMENT_OWNER_PENDING'
@@ -231,7 +275,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
            WHEN EXISTS (
                SELECT 1 FROM order_financial_event e
                WHERE e.tenant_id=o.tenant_id AND e.order_id=o.id AND e.deleted=0
-                 AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND e.effective_at<#{until}
+                 AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND e.effective_at&lt;#{until}
            ) THEN 'NON_CASH_SETTLEMENT'
            WHEN EXISTS (
                  SELECT 1 FROM order_attribution_snapshot a
@@ -239,28 +283,38 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
            ) THEN 'ATTRIBUTION_PENDING'
            ELSE o.data_quality_status_code
        END AS qualityStatus,
-       o.order_city_code AS orderCityCode
+       o.order_city_code AS orderCityCode,TRIM(e.employee_code) AS requestedEmployeeCode
 FROM scoped o
 JOIN crossings p ON p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.settlement_rank=1
-WHERE p.payment_time>=#{from}
-  AND (
-      p.owner_code=#{employee}
-      OR (
-          (p.owner_code IS NULL OR p.owner_evidence IS NULL)
-          AND (o.original_employee_code=#{employee} OR EXISTS (
-              SELECT 1 FROM payments own
-              WHERE own.tenant_id=p.tenant_id AND own.order_id=p.order_id AND own.owner_code=#{employee}
-                AND (own.payment_time<p.payment_time OR (own.payment_time=p.payment_time AND own.id<p.id))
-          ))
-      )
-  )
-ORDER BY p.payment_time,p.id,o.id LIMIT 20001
+JOIN requested e ON
+<foreach collection="employees" item="code" index="slot" separator=" OR ">
+  (e.slot=#{slot} AND (o.original_employee_code=#{code} OR EXISTS (
+       SELECT 1 FROM payments verified_owner
+       WHERE verified_owner.tenant_id=p.tenant_id AND verified_owner.order_id=p.order_id
+         AND verified_owner.raw_owner_code=#{code}
+   )) AND (p.owner_code=#{code}
+    OR ((p.owner_code IS NULL OR p.owner_evidence IS NULL)
+        AND (o.original_employee_code=#{code} OR EXISTS (
+            SELECT 1 FROM payments own
+            WHERE own.tenant_id=p.tenant_id AND own.order_id=p.order_id AND own.owner_code=#{code}
+              AND (own.payment_time&lt;p.payment_time OR (own.payment_time=p.payment_time AND own.id&lt;p.id))
+        )))))
+</foreach>
+WHERE p.payment_time&gt;=#{from}
+ORDER BY p.payment_time,p.id,o.id,e.slot LIMIT #{limit}
+</script>
 """)
-    List<PayrollSettlement> payrollSettlements(
+    List<PayrollSettlement> queryPayrollSettlements(
             @Param("tenant") String tenant,
-            @Param("employee") String employee,
+            @Param("employees") List<String> employees,
             @Param("from") LocalDateTime from,
-            @Param("until") LocalDateTime until);
+            @Param("until") LocalDateTime until,
+            @Param("limit") int limit);
+
+    default List<PayrollSettlement> payrollSettlements(
+            String tenant, String employee, LocalDateTime from, LocalDateTime until) {
+        return queryPayrollSettlements(tenant, List.of(employee), from, until, 20001);
+    }
 
     @Select(
 """
@@ -271,11 +325,11 @@ SELECT l.order_id AS orderId,CAST(l.id AS CHAR) AS lineId,l.product_id AS produc
 FROM order_sales_order_line l
 WHERE l.tenant_id=#{tenant} AND l.deleted=0
   AND l.order_id IN <foreach collection="orderIds" item="id" open="(" separator="," close=")">#{id}</foreach>
-ORDER BY l.order_id,l.id LIMIT 20001
+ORDER BY l.order_id,l.id LIMIT #{limit}
 </script>
 """)
     List<PayrollProductLine> payrollProductLines(
-            @Param("tenant") String tenant, @Param("orderIds") List<Long> orderIds);
+            @Param("tenant") String tenant, @Param("orderIds") List<Long> orderIds, @Param("limit") int limit);
 
     record PayrollSettlement(
             long orderId,
@@ -291,7 +345,8 @@ ORDER BY l.order_id,l.id LIMIT 20001
             BigDecimal orderAmount,
             BigDecimal refundedAmount,
             String qualityStatus,
-            String orderCityCode) {}
+            String orderCityCode,
+            String requestedEmployeeCode) {}
 
     record PayrollProductLine(
             long orderId,

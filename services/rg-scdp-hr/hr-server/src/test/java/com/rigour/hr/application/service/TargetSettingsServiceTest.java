@@ -350,7 +350,8 @@ class TargetSettingsServiceTest {
         assertThat(changed.salesTargetAmount()).isZero();
         assertThat(changed.receiptTargetAmount()).isEqualByComparingTo("25000");
         authorize(Set.of(TargetSettingsService.READ));
-        var settings = new TargetSettingsService(store, Clock.systemUTC()).settings("2026-11").targets();
+        var november = Clock.fixed(Instant.parse("2026-11-15T08:00:00Z"), ZoneOffset.UTC);
+        var settings = new TargetSettingsService(store, november).settings("2026-11").targets();
         assertThat(settings).anySatisfy(t -> { assertThat(t.code()).isEqualTo("E1"); assertThat(t.metric()).isEqualTo("RECEIPT_AMOUNT"); assertThat(t.value()).isEqualTo(changed.receiptTargetAmount()); });
     }
 

@@ -11,6 +11,8 @@ public interface PayrollPaymentAttachmentStore {
     List<PayrollPaymentAttachmentView> listForUpdate(String tenant, String payrollId, String paymentId);
     List<PayrollPaymentAttachmentView> list(String tenant, String payrollId, String paymentId);
     Map<String, List<PayrollPaymentAttachmentView>> listByPayroll(String tenant, String payrollId);
+
+    Map<String, List<PayrollPaymentAttachmentView>> listByPayrolls(String tenant, List<String> payrollIds);
     Stored file(String tenant, String payrollId, String paymentId, String attachmentId);
     void add(String tenant, String payrollId, String paymentId, PayrollPaymentAttachmentView metadata, String fileKey);
 }

@@ -4,6 +4,7 @@ import com.rigour.hr.api.v1.model.*;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,6 +16,16 @@ public interface HrPayrollStore {
     void lock(String tenant);
 
     List<PayrollDetailView> export(String tenant, PayrollQuery query, String action);
+
+    List<PayrollDetailView> exportSources(String tenant, PayrollQuery query, String action);
+
+    List<PayrollExportSelectionView> exportSelection(String tenant, PayrollQuery query, String action);
+
+    record WorkspaceRow(PayrollListItemView item, boolean exemptAttendance) {}
+
+    record Workspace(HrPageView<WorkspaceRow> page, PayrollSummaryView summary) {}
+
+    Workspace workspace(String tenant, PayrollQuery query, boolean includeSummary, String action);
 
     List<PayrollDetailView> monthRecords(String tenant, String month, String action);
 
@@ -36,6 +47,8 @@ public interface HrPayrollStore {
 
     List<PayrollEmployeeView> employees(String tenant, String action);
 
+    Map<String, PayrollEmployeeView> employees(String tenant, Collection<String> codes, String action);
+
     /** 报销城市人员引用：本城市员工和费用发生日有效的城市管辖人，仍受调用者人员范围限制。 */
     List<PayrollEmployeeView> expenseEmployees(
             String tenant, String action, String cityCode, String cityName, LocalDate at);
@@ -47,6 +60,10 @@ public interface HrPayrollStore {
     record SalaryTemplateAssignment(
             String employeeCode, Long departmentId, String positionName,
             LocalDateTime payrollFromUtc, LocalDateTime untilUtc) {}
+
+    record DepartmentDate(String employeeCode, LocalDate date) {}
+
+    Map<DepartmentDate, Long> payrollDepartmentsAt(String tenant, Collection<DepartmentDate> dates);
 
     /** Employee codes must already have passed the caller's data scope. */
     List<SalaryTemplateAssignment> salaryTemplateAssignments(
@@ -103,12 +120,18 @@ public interface HrPayrollStore {
     /** 已保存工资的只读重算须保留本单提成，其他工资的已计提行仍不能重复计入。 */
     Set<String> releasedForCalculation(String tenant, String employee, String month);
 
+    Map<String, Set<String>> releasedForCalculation(
+            String tenant, Map<String, List<String>> lineIdsByEmployee, String month);
+
     Map<String, PayrollCommissionDetailView> confirmedSalesCommissions(
             String tenant, Set<String> employees, Set<String> lineIds, String throughMonth);
 
     /** 已锁定销售工资中的整单结清依据，排除正在核算或预览的员工当月工资单。 */
     Set<String> lockedSalesSettlementIds(
             String tenant, String employee, String month, List<String> collectionSourceIds);
+
+    Map<String, Set<String>> lockedSalesSettlementIds(
+            String tenant, String month, Map<String, List<String>> sourcesByEmployee);
 
     Optional<PayrollDetailView> byMonth(String tenant, String employee, String month);
 

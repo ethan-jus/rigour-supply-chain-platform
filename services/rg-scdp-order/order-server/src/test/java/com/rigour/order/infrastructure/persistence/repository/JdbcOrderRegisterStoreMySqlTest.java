@@ -239,6 +239,17 @@ class JdbcOrderRegisterStoreMySqlTest {
                 .isEmpty();
         assertThat(repository.payrollSettlements(tenant, "A", october, octoberEnd)).isEmpty();
         assertThat(repository.payrollSettlements(TENANT, "B", october, octoberEnd)).isEmpty();
+        var employees = List.of("A", "B", "C");
+        var settlementBatch = repository.payrollSettlementsBatch(tenant, employees, october, octoberEnd);
+        assertThat(settlementBatch).containsEntry("A", List.of()).containsEntry("C", List.of())
+                .containsEntry("B", repository.payrollSettlements(tenant, "B", october, octoberEnd));
+        var lineBatch = repository.payrollLinesBatch(tenant, employees, october, octoberEnd, List.of());
+        assertThat(lineBatch).containsEntry("B", List.of()).containsEntry("C", List.of())
+                .containsEntry("A", repository.payrollLines(tenant, "A", null, octoberEnd));
+        assertThat(lineBatch.get("A")).singleElement().satisfies(line -> {
+            assertThat(line.orderId()).isEqualTo(Long.toString(orderId));
+            assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+        });
         assertThat(repository.payrollSettlements(tenant, "B", october, octoberEnd))
                 .singleElement()
                 .satisfies(

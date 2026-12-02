@@ -8,6 +8,8 @@ import java.time.YearMonth;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static com.rigour.hr.application.port.out.HrPayrollSource.EXPORT_BATCH_SIZE;
+
 /** 读权限核验后复用真正的提成计算器；不调用保存、状态转换或发放接口。 */
 @Service
 public final class HrPayrollCommissionReviewService {
@@ -24,24 +26,32 @@ public final class HrPayrollCommissionReviewService {
 
     public List<PayrollCommissionReviewView> preview(PayrollQuery query) {
         var actor = HrPayrollService.actor("hr:payroll:calculate");
-        var rows = workflow.export(query);
+        var rows = workflow.exportSources(query);
         if (rows.isEmpty()) return List.of();
-        String tenant = actor.tenantId().toString();
-        var versions = schemes.versions(tenant);
-        var assignments = payroll.rules(tenant).stream().filter(r -> "CITY_MANAGER".equals(r.data().kindCode()) && r.data().enabled()).toList();
-        var result = new ArrayList<PayrollCommissionReviewView>();
         for (var row : rows) {
             var snapshot = row.calculation().scheme();
             if (snapshot == null) throw HrPayrollService.bad("工资单缺少原核算规则快照，请先核对工资依据");
-            var employee = payroll.employee(tenant, row.employeeCode(), "hr:payroll:calculate");
-            var month = YearMonth.parse(row.month());
-            var lines = source.payrollLines(tenant, row.employeeCode(), null, month.atEndOfMonth());
-            if (lines.size() >= 20001) throw HrPayrollService.bad("订单来源超过完整读取上限，请缩小试算范围");
             // 本次只授权销售存量订单补算；城市总政策涉及任期，不以本人销售替代团队事实。
             if (!"SALES".equals(snapshot.scheme().definition().role()))
                 throw HrPayrollService.bad("历史提成试算暂仅适用于销售人员，请单独选择销售工资单");
-            var computed = commission.calculate(tenant, employee, month, snapshot.scheme(), versions, lines, assignments);
-            result.add(compare(row, computed));
+        }
+        String tenant = actor.tenantId().toString();
+        var month = YearMonth.parse(query.month());
+        var versions = schemes.versions(tenant);
+        var assignments = payroll.rules(tenant).stream()
+                .filter(r -> "CITY_MANAGER".equals(r.data().kindCode()) && r.data().enabled()).toList();
+        var result = new ArrayList<PayrollCommissionReviewView>();
+        for (int offset = 0; offset < rows.size(); offset += EXPORT_BATCH_SIZE) {
+            var batch = rows.subList(offset, Math.min(offset + EXPORT_BATCH_SIZE, rows.size()));
+            var codes = batch.stream().map(PayrollDetailView::employeeCode).distinct().toList();
+            var employees = payroll.employees(tenant, codes, "hr:payroll:calculate");
+            var lines = source.payrollLinesBatch(tenant, codes, month.atDay(1), month.atEndOfMonth(), List.of());
+            var evidence = commission.exportEvidence(tenant, month, lines, assignments);
+            for (var row : batch) {
+                var computed = commission.calculate(tenant, employees.get(row.employeeCode()), month,
+                        row.calculation().scheme().scheme(), versions, lines.get(row.employeeCode()), assignments, evidence);
+                result.add(compare(row, computed));
+            }
         }
         return List.copyOf(result);
     }

@@ -13,6 +13,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -122,6 +123,31 @@ WHERE e.tenant_id=#{tenant} AND e.employee_code=#{employee} AND e.deleted=0
             @Param("employee") String employee,
             @Param("from") LocalDateTime from,
             @Param("until") LocalDateTime until);
+
+    record DepartmentOnDate(String employeeCode, LocalDate businessDate, Long departmentId) {}
+
+    @Select("""
+            SELECT requested.employee_code AS employeeCode, requested.business_date AS businessDate,
+                   MAX(a.department_id) AS departmentId
+            FROM JSON_TABLE(#{requestedJson}, '$[*]' COLUMNS (
+                employee_code VARCHAR(64) PATH '$.employeeCode',
+                business_date DATE PATH '$.date'
+            )) requested
+            JOIN hr_employee e ON e.tenant_id=#{tenant} AND e.deleted=0
+              AND e.employee_code=CONVERT(requested.employee_code USING utf8mb4) COLLATE utf8mb4_general_ci
+            JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
+              AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
+            WHERE (a.effective_to IS NULL OR a.effective_to > TIMESTAMPADD(HOUR,-8,requested.business_date))
+              AND (TIMESTAMPADD(HOUR,16,requested.business_date) > a.effective_from
+                OR (TIMESTAMPADD(HOUR,16,requested.business_date) > e.entry_date
+                  AND TIMESTAMPADD(HOUR,16,requested.business_date) >
+            """ + PAYROLL_ASSIGNMENT_START + """
+                ))
+            GROUP BY requested.employee_code, requested.business_date
+            HAVING COUNT(DISTINCT a.department_id)=1
+            """)
+    List<DepartmentOnDate> payrollDepartmentsOnDates(
+            @Param("tenant") String tenant, @Param("requestedJson") String requestedJson);
 
     @Select(
             """

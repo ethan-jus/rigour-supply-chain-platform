@@ -67,6 +67,10 @@ public interface HrPayrollApi {
     @GetMapping(BASE_PATH)
     ApiResponse<HrPageView<PayrollDetailView>> payroll(@ModelAttribute PayrollQuery query);
 
+    @GetMapping(BASE_PATH + "/workspace")
+    ApiResponse<PayrollWorkspaceView> workspace(
+            @ModelAttribute PayrollQuery query, @RequestParam(defaultValue = "true") boolean includeSummary);
+
     @GetMapping(BASE_PATH + "/summary")
     ApiResponse<PayrollSummaryView> summary(@ModelAttribute PayrollQuery query);
 
@@ -108,6 +112,9 @@ public interface HrPayrollApi {
 
     @GetMapping(BASE_PATH + "/export")
     ApiResponse<List<PayrollDetailView>> export(@ModelAttribute PayrollQuery query);
+
+    @GetMapping(BASE_PATH + "/export-selection")
+    ApiResponse<List<PayrollExportSelectionView>> exportSelection(@ModelAttribute PayrollQuery query);
 
     /** Read-only export query; selected IDs belong in the body to avoid URL length limits. */
     @PostMapping(BASE_PATH + "/export")

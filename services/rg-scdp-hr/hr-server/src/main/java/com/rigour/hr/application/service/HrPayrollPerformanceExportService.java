@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static java.math.BigDecimal.ZERO;
+import static com.rigour.hr.application.port.out.HrPayrollSource.EXPORT_BATCH_SIZE;
 
 /** 业绩报表读取领域 API，不用提成明细替代销售或整单付清业绩，不保存、重算工资。 */
 @Service
@@ -43,40 +44,52 @@ public final class HrPayrollPerformanceExportService {
 
     public List<PayrollPerformanceExportView> export(PayrollQuery query) {
         var actor = HrPayrollService.actor("hr:payroll:read");
-        var rows = workflow.export(query); // Includes tenant/data-scope and exact selected-ID checks.
+        var rows = workflow.exportSources(query); // Includes tenant/data-scope and exact selected-ID checks.
         if (rows.isEmpty()) return List.of();
         var tenant = actor.tenantId().toString();
+        var month = YearMonth.parse(query.month());
         var cityNames = orderCityNames(tenant);
         var categories = source.productCategories(tenant).stream()
                 .collect(Collectors.toMap(ErpPayrollCategoryView::id, Function.identity()));
         var products = new HashMap<Long, ErpPayrollProductView>();
+        var queriedVariants = new HashSet<Long>();
         var allTargets = targets.targets(tenant, query.month(), query.month());
-        var subjects = targets.subjects(tenant);
+        var subjects = targets.subjects(tenant).stream().filter(s -> "SALES_OWNER".equals(s.dimensionType()))
+                .collect(Collectors.groupingBy(TargetSettingsModels.Subject::code));
+        var targetsByEmployee = allTargets.stream().filter(t -> "SALES_OWNER".equals(t.dimensionType()))
+                .collect(Collectors.groupingBy(TargetSettingsModels.Target::code));
         var monthlyTargets = allTargets.stream()
                 .filter(t -> "SALES_OWNER".equals(t.dimensionType()))
                 .collect(Collectors.toMap(t -> t.code() + ":" + t.metric(), TargetSettingsModels.Target::value));
         var result = new ArrayList<PayrollPerformanceExportView>();
-        for (var row : rows) {
-            var month = YearMonth.parse(row.month());
-            var employee = payroll.employee(tenant, row.employeeCode(), "hr:payroll:read");
-            var lines = source.payrollLines(tenant, row.employeeCode(), null, month.atEndOfMonth());
-            if (lines.size() >= 20001) throw HrPayrollService.bad("订单来源超过完整读取上限，请缩小导出范围");
-            var receipts = receiptFacts(tenant, month, row, employee, lines);
-            var receiptVariants = receipts == null ? Stream.<Long>empty() : receipts.orders().stream()
+        for (int offset = 0; offset < rows.size(); offset += EXPORT_BATCH_SIZE) {
+            var batch = rows.subList(offset, Math.min(offset + EXPORT_BATCH_SIZE, rows.size()));
+            var codes = batch.stream().map(PayrollDetailView::employeeCode).distinct().toList();
+            var employees = payroll.employees(tenant, codes, "hr:payroll:read");
+            var confirmations = attendance.confirmationsInScope(tenant, month, codes, "hr:payroll:read").confirmations();
+            var lines = source.payrollLinesBatch(tenant, codes, month.atDay(1), month.atEndOfMonth(),
+                    historicalOrderIds(month, batch));
+            var receipts = receiptFactsBatch(tenant, month, batch, employees, lines);
+            var lineVariants = lines.values().stream().flatMap(List::stream).map(OrderPayrollLineView::productVariantId);
+            var receiptVariants = receipts.values().stream().flatMap(facts -> facts.orders().stream())
                     .flatMap(order -> Stream.ofNullable(order.productLines()).flatMap(List::stream))
                     .map(PayrollCollectionEvidenceView.ProductLine::productVariantId);
-            var missing = Stream.concat(lines.stream().map(OrderPayrollLineView::productVariantId), receiptVariants)
-                    .filter(Objects::nonNull).filter(id -> !products.containsKey(id)).distinct().toList();
+            var missing = Stream.concat(lineVariants, receiptVariants)
+                    .filter(Objects::nonNull).filter(queriedVariants::add).toList();
             for (int begin = 0; begin < missing.size(); begin += 100)
                 source.productsByVariants(tenant, missing.subList(begin, Math.min(begin + 100, missing.size())))
                         .forEach(p -> products.put(p.productVariantId(), p));
-            var report = summarize(row, lines, receipts, products, categories,
-                    row.calculation().performanceDetail() != null && row.calculation().performanceDetail().collectionTarget() != null
-                            ? row.calculation().performanceDetail().collectionTarget()
-                            : monthlyTargets.get(row.employeeCode() + ":FULLY_PAID_RECEIPT_BASIS"),
-                    monthlyTargets.get(row.employeeCode() + ":SALES_AMOUNT"), cityNames);
-            var confirmed = attendance.employee(tenant, month, row.employeeCode(), "hr:payroll:read").confirmation();
-            result.add(PayrollPerformanceReportFacts.enrich(row, report, employee, confirmed, allTargets, subjects));
+            for (var row : batch) {
+                String code = row.employeeCode();
+                var performance = row.calculation().performanceDetail();
+                var report = summarize(row, lines.get(code), receipts.get(code), products, categories,
+                        performance != null && performance.collectionTarget() != null ? performance.collectionTarget()
+                                : monthlyTargets.get(code + ":FULLY_PAID_RECEIPT_BASIS"),
+                        monthlyTargets.get(code + ":SALES_AMOUNT"), cityNames);
+                result.add(PayrollPerformanceReportFacts.enrich(row, report, employees.get(code),
+                        confirmations.get(code), targetsByEmployee.getOrDefault(code, List.of()),
+                        subjects.getOrDefault(code, List.of())));
+            }
         }
         return List.copyOf(result);
     }
@@ -90,44 +103,99 @@ public final class HrPayrollPerformanceExportService {
         }
     }
 
-    private ReceiptFacts receiptFacts(
-            String tenant, YearMonth month, PayrollDetailView row, PayrollEmployeeView employee,
-            List<OrderPayrollLineView> lines) {
-        if (!"SALES".equals(SalesPayrollBoardService.payrollRole(row, employee.payrollCategory())))
-            return null;
-        if (Set.of("CONFIRMED", "PAID").contains(row.statusCode())) {
-            var archived = archivedReceipts(month, row, lines);
-            var lineOrderIds = lines.stream().map(OrderPayrollLineView::orderId).collect(Collectors.toSet());
-            if (archived.orders().stream().anyMatch(order -> !lineOrderIds.contains(orderId(order)))
-                    && settlementAttribution.applies(month)) {
-                try {
-                    var settlements = source.payrollSettlements(
-                            tenant, row.employeeCode(), month.atDay(1), month.atEndOfMonth());
-                    return new ReceiptFacts(archived.amount(), archived.orders(), archived.issues(), settlements);
-                } catch (RuntimeException unavailable) {
-                    log.warn("Order cities for archived payroll receipts are unavailable for month {}", month, unavailable);
-                }
+    private Map<String, ReceiptFacts> receiptFactsBatch(String tenant, YearMonth month, List<PayrollDetailView> rows,
+            Map<String, PayrollEmployeeView> employees, Map<String, List<OrderPayrollLineView>> lines) {
+        var results = new HashMap<String, ReceiptFacts>();
+        var needCities = new ArrayList<String>();
+        var needLive = new ArrayList<String>();
+        boolean applies = settlementAttribution.applies(month);
+        for (var row : rows) {
+            var code = row.employeeCode();
+            if (!"SALES".equals(SalesPayrollBoardService.payrollRole(row, employees.get(code).payrollCategory())))
+                continue;
+            if (locked(row)) {
+                var archived = archivedReceipts(month, row, lines.get(code));
+                results.put(code, archived);
+                var lineOrderIds = lines.get(code).stream().map(OrderPayrollLineView::orderId).collect(Collectors.toSet());
+                if (applies && archived.orders().stream().anyMatch(order -> !lineOrderIds.contains(orderId(order))))
+                    needCities.add(code);
+            } else if (applies) {
+                needLive.add(code);
             }
-            return archived;
         }
-        if (!settlementAttribution.applies(month)) return null;
-        var result = settlementAttribution.calculate(tenant, row.employeeCode(), month);
+        var queryCodes = Stream.concat(needCities.stream(), needLive.stream()).distinct().toList();
+        if (queryCodes.isEmpty()) return results;
+        Map<String, List<OrderPayrollSettlementView>> settlements;
+        try {
+            settlements = source.payrollSettlementsBatch(tenant, queryCodes, month.atDay(1), month.atEndOfMonth());
+        } catch (RuntimeException unavailable) {
+            log.warn("Payroll settlement source unavailable for export month {}", month, unavailable);
+            needLive.forEach(code -> results.put(code, receiptFacts(PayrollSettlementAttribution.unavailable())));
+            return results;
+        }
+        needCities.forEach(code -> {
+            var archived = results.get(code);
+            results.put(code, new ReceiptFacts(archived.amount(), archived.orders(), archived.issues(), settlements.get(code)));
+        });
+        if (!needLive.isEmpty()) {
+            var live = needLive.stream().collect(Collectors.toMap(Function.identity(), settlements::get));
+            settlementAttribution.calculateBatch(tenant, month, live)
+                    .forEach((code, result) -> results.put(code, receiptFacts(result)));
+        }
+        return results;
+    }
+
+    private static ReceiptFacts receiptFacts(PayrollSettlementAttribution.Result result) {
         return new ReceiptFacts(result.amount(), result.evidence(), result.issues(), result.rows());
+    }
+
+    private static boolean locked(PayrollDetailView row) {
+        return "CONFIRMED".equals(row.statusCode()) || "PAID".equals(row.statusCode());
+    }
+
+    static List<Long> historicalOrderIds(YearMonth month, List<PayrollDetailView> rows) {
+        var result = new LinkedHashSet<Long>();
+        for (var row : rows) {
+            if (locked(row)) archivedReceiptEvidence(month, row).stream()
+                    .filter(order -> "FULLY_PAID".equals(order.kind()) && order.date() != null
+                            && month.equals(YearMonth.from(order.date())))
+                    .forEach(order -> addHistoricalOrderId(result, orderId(order)));
+            var details = row.calculation().details();
+            if (details != null) details.forEach(detail -> {
+                if (detail.trace() != null) addHistoricalOrderId(result, detail.trace().orderId());
+            });
+        }
+        return List.copyOf(result);
+    }
+
+    private static void addHistoricalOrderId(Set<Long> ids, String id) {
+        if (id == null) return;
+        try {
+            long orderId = Long.parseLong(id);
+            if (orderId > 0) ids.add(orderId);
+        } catch (NumberFormatException legacyIdentifier) {
+            // Old evidence may use a source key which cannot reference a formal numeric Order ID.
+        }
+    }
+
+    private static List<PayrollCollectionEvidenceView> archivedReceiptEvidence(YearMonth month, PayrollDetailView row) {
+        var calculation = row.calculation();
+        var performance = calculation.performanceDetail();
+        var evidence = calculation.settledOrders();
+        if (evidence != null) return evidence;
+        if (performance != null && performance.sources() != null
+                && performance.sources().stream().anyMatch(s -> "FULLY_PAID".equals(s.kind())))
+            return performance.sources();
+        return SalesPayrollBoardService.employee(month, row, null, List.of()).orders().stream()
+                .map(o -> new PayrollCollectionEvidenceView(o.id(), o.orderNo(), o.settledOn(), o.basis(), "FULLY_PAID"))
+                .toList();
     }
 
     static ReceiptFacts archivedReceipts(
             YearMonth month, PayrollDetailView row, List<OrderPayrollLineView> lines) {
         var calculation = row.calculation();
         var performance = calculation.performanceDetail();
-        var evidence = calculation.settledOrders();
-        if (evidence == null && performance != null && performance.sources() != null
-                && performance.sources().stream().anyMatch(s -> "FULLY_PAID".equals(s.kind())))
-            evidence = performance.sources();
-        if (evidence == null)
-            evidence = SalesPayrollBoardService.employee(month, row, null, List.of()).orders().stream()
-                    .map(o -> new PayrollCollectionEvidenceView(
-                            o.id(), o.orderNo(), o.settledOn(), o.basis(), "FULLY_PAID"))
-                    .toList();
+        var evidence = archivedReceiptEvidence(month, row);
         var salesOrders = lines.stream()
                 .collect(Collectors.groupingBy(OrderPayrollLineView::orderId));
         var issues = new LinkedHashSet<String>();

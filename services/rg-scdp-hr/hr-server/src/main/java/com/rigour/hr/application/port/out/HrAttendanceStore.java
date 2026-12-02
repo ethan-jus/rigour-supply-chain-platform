@@ -78,7 +78,14 @@ public interface HrAttendanceStore {
 
     Employee employee(String tenant, YearMonth month, String employeeCode, String action);
 
+    record ScopedConfirmations(Set<String> authorizedEmployeeCodes, Map<String, AttendanceRow> confirmations) {}
+
+    /** Read-only projection for an already authorized payroll selection. Only visible roster entries are returned. */
+    ScopedConfirmations confirmationsInScope(String tenant, YearMonth month, List<String> codes, String action);
+
     boolean reopenedSince(String tenant, YearMonth month, String employeeCode, Instant since);
+
+    Set<String> reopenedSince(String tenant, YearMonth month, Map<String, Instant> payrollUpdates);
 
     void reopenRecord(
             String tenant,

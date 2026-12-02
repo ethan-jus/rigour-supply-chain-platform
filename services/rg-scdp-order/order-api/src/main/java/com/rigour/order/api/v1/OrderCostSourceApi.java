@@ -3,14 +3,19 @@ package com.rigour.order.api.v1;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderDeliveryCostSourceView;
+import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.shared.core.api.ApiResponse;
 
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 public interface OrderCostSourceApi {
     @GetMapping("/api/v1/orders/cost-sources/city-collections")
@@ -50,4 +55,12 @@ public interface OrderCostSourceApi {
             @RequestParam String employeeCode,
             @RequestParam LocalDate from,
             @RequestParam LocalDate to);
+
+    @PostMapping("/api/v1/orders/cost-sources/payroll-lines/batch")
+    ApiResponse<Map<String, List<OrderPayrollLineView>>> payrollLinesBatch(
+            @RequestBody OrderPayrollBatchQuery query);
+
+    @PostMapping("/api/v1/orders/cost-sources/payroll-settlements/batch")
+    ApiResponse<Map<String, List<OrderPayrollSettlementView>>> payrollSettlementsBatch(
+            @RequestBody OrderPayrollBatchQuery query);
 }

@@ -3,6 +3,8 @@ package com.rigour.order.application.service;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderDeliveryCostSourceView;
+import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.order.application.port.out.OrderCostSourceStore;
 import com.rigour.shared.context.AuthorizationContext;
@@ -15,6 +17,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public final class OrderCostSourceService {
@@ -97,6 +100,33 @@ public final class OrderCostSourceService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "员工或回款核算期间无效", List.of());
         }
         return store.payrollSettlements(tenant, employeeCode.trim(), from, to);
+    }
+
+    public Map<String, List<OrderPayrollLineView>> payrollLinesBatch(OrderPayrollBatchQuery query) {
+        String tenant = tenant("order:payroll:source-read");
+        var employees = payrollBatchEmployees(query);
+        var historical = query.historicalOrderIds() == null ? List.<Long>of() : query.historicalOrderIds();
+        if (historical.size() > 10000 || historical.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "历史订单编号或数量无效", List.of());
+        }
+        return store.payrollLinesBatch(tenant, employees, query.from(), query.to(),
+                historical.stream().distinct().toList());
+    }
+
+    public Map<String, List<OrderPayrollSettlementView>> payrollSettlementsBatch(OrderPayrollBatchQuery query) {
+        String tenant = tenant("order:payroll:source-read");
+        return store.payrollSettlementsBatch(tenant, payrollBatchEmployees(query), query.from(), query.to());
+    }
+
+    private static List<String> payrollBatchEmployees(OrderPayrollBatchQuery query) {
+        if (query == null || query.employeeCodes() == null || query.employeeCodes().isEmpty()
+                || query.employeeCodes().size() > 50
+                || query.employeeCodes().stream().anyMatch(code -> code == null || code.isBlank() || code.length() > 50)
+                || query.from() == null || query.to() == null || query.to().isBefore(query.from())
+                || ChronoUnit.DAYS.between(query.from(), query.to()) > 31) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "批量核算人员或期间无效", List.of());
+        }
+        return query.employeeCodes().stream().map(String::trim).distinct().toList();
     }
 
     public List<OrderDeliveryCostSourceView> deliveries(

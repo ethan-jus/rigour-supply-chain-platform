@@ -41,11 +41,20 @@ public class JdbcPayrollPaymentAttachmentStore implements PayrollPaymentAttachme
     }
 
     public Map<String, List<PayrollPaymentAttachmentView>> listByPayroll(String tenant, String payrollId) {
+        return listByPayrolls(tenant, List.of(payrollId));
+    }
+
+    @Override
+    public Map<String, List<PayrollPaymentAttachmentView>> listByPayrolls(String tenant, List<String> payrollIds) {
+        if (payrollIds.isEmpty()) return Map.of();
         Map<String, List<PayrollPaymentAttachmentView>> result = new LinkedHashMap<>();
-        jdbc.query("SELECT * FROM hr_payroll_payment_attachment WHERE tenant_id=? AND payroll_id=?"
-                + " ORDER BY created_time,id", rs -> {
+        var arguments = new ArrayList<>(payrollIds);
+        arguments.addFirst(tenant);
+        var placeholders = String.join(",", Collections.nCopies(payrollIds.size(), "?"));
+        jdbc.query("SELECT * FROM hr_payroll_payment_attachment WHERE tenant_id=? AND payroll_id IN ("
+                + placeholders + ") ORDER BY created_time,id", rs -> {
                     result.computeIfAbsent(rs.getString("payment_id"), key -> new ArrayList<>()).add(metadata(rs));
-                }, tenant, payrollId);
+                }, arguments.toArray());
         return result;
     }
 
