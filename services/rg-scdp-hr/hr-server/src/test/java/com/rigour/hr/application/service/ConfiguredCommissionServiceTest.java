@@ -118,6 +118,31 @@ class ConfiguredCommissionServiceTest {
     }
 
     @Test
+    void closingPayerAlsoReceivesIndependentManagementCommissionAndCannotBePaidTwice() {
+        var month = YearMonth.of(2026, 10);
+        var sold = line("manager", 1, "C", true);
+        var manager = new PayrollEmployeeView("B", "城市总", 2L, "其他部门", null,
+                employee.entryDate(), null, "CITY_MANAGER");
+        var settlementSales = new ConfiguredCommissionService.SettlementSales(List.of(sold), List.of());
+        var assignments = List.of(assignment("C", "B", LocalDate.of(2026, 9, 1), LocalDate.MAX));
+        var both = service.calculate("t", manager, month, scheme, List.of(scheme), List.of(sold),
+                assignments, null, settlementSales);
+        assertThat(both.issues()).isEmpty();
+        assertThat(both.released()).isEqualByComparingTo("50");
+        assertThat(both.details()).extracting(PayrollCommissionDetailView::recipientRoleCode)
+                .containsExactly("SALES", "CITY_MANAGER");
+        verify(store, never()).payrollDepartmentAt("t", "B", sold.fullyPaidDate());
+
+        when(store.releasedForCalculation("t", "B", month.toString())).thenReturn(Set.of(sold.lineId() + "|SALES"));
+        var locked = service.calculate("t", manager, month, scheme, List.of(scheme), List.of(sold),
+                assignments, null, settlementSales);
+        assertThat(locked.released()).isEqualByComparingTo("10");
+        assertThat(locked.issues()).containsExactly(sold.orderNo() + "：销售提成已在其他工资计提，请核对原工资单");
+        assertThat(locked.details()).filteredOn(d -> "SALES".equals(d.recipientRoleCode()))
+                .singleElement().satisfies(d -> assertThat(d.released()).isNull());
+    }
+
+    @Test
     void unrelatedCityManagerAssignmentProblemsDoNotBlockConfiguredSalesCommission() {
         var result = calculate(List.of(line("sales", 1, "C", true)), List.of(
                 assignment("C", "B", LocalDate.of(2026, 9, 1), LocalDate.MAX),

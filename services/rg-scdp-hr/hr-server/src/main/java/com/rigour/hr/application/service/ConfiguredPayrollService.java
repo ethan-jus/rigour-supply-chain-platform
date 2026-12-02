@@ -270,29 +270,21 @@ public class ConfiguredPayrollService {
                         .sorted(Comparator.comparing(OrderPayrollLineView::lineId))
                         .toList();
         var own = facts.stream().filter(f -> e.employeeCode().equals(f.employeeCode())).toList();
-        boolean usesSettlementOwner = !formerSettlement && "SALES".equals(definition.role())
-                && settlementAttribution != null && settlementAttribution.applies(month);
-        var settlement = usesSettlementOwner
+        var settlement = ordersRequired && settlementAttribution != null && settlementAttribution.applies(month)
                 ? settlementAttribution.calculate(tenant, e.employeeCode(), month) : null;
+        boolean usesSettlementOwner = settlement != null && "SALES".equals(definition.role());
+        var collectionSources = settlement != null ? settlement.evidence()
+                : formerSettlement ? List.<PayrollCollectionEvidenceView>of() : collectionEvidence(own, month);
         BigDecimal achievement;
-        List<PayrollCollectionEvidenceView> collectionSources;
-        if (formerSettlement) {
-            achievement = null;
-            collectionSources = List.of();
-        } else if (settlement != null) {
-            achievement = settlement.amount();
-            collectionSources = settlement.evidence();
-            issues.addAll(settlement.issues());
-        } else {
-            achievement = ordersRequired && ordersAvailable
-                    ? achievement(own, month.atDay(1), month.atEndOfMonth(), issues) : null;
-            collectionSources = collectionEvidence(own, month);
-        }
+        if (formerSettlement) achievement = null;
+        else if (usesSettlementOwner) achievement = settlement.amount();
+        else achievement = ordersRequired && ordersAvailable
+                ? achievement(own, month.atDay(1), month.atEndOfMonth(), issues) : null;
         if (!formerSettlement && ordersRequired
                 && (input.baseOverride() == null || input.performanceOverride() == null)) {
             Set<String> historyEmployees = new LinkedHashSet<>();
             historyEmployees.add(e.employeeCode());
-            if (settlement != null)
+            if (usesSettlementOwner)
                 settlement.rows().stream()
                         .map(row -> row.originalEmployeeCode())
                         .filter(code -> code != null && !code.isBlank())
@@ -307,7 +299,7 @@ public class ConfiguredPayrollService {
                             .flatMap(c -> c.performanceDetail().sources().stream())
                             .map(PayrollCollectionEvidenceView::orderNo)
                             .collect(java.util.stream.Collectors.toSet());
-            boolean previouslyAssessed = settlement != null
+            boolean previouslyAssessed = usesSettlementOwner
                     ? collectionSources.stream().anyMatch(f -> legacyOrders.contains(f.orderNo()))
                     : own.stream().anyMatch(f -> f.fullyPaidDate() != null
                             && YearMonth.from(f.fullyPaidDate()).equals(month)
@@ -944,9 +936,10 @@ public class ConfiguredPayrollService {
         boolean commissionAvailable = true;
         if (ordersRequired) {
             try {
-                commission =
-                        commissions.calculate(
-                                tenant, e, month, selected, versions, facts, allAssignments);
+                commission = settlement == null
+                        ? commissions.calculate(tenant, e, month, selected, versions, facts, allAssignments)
+                        : commissions.calculate(tenant, e, month, selected, versions, facts, allAssignments,
+                                null, ConfiguredCommissionService.settlementSales(settlement, facts));
                 issues.addAll(commission.issues());
             } catch (RuntimeException unavailable) {
                 org.slf4j.LoggerFactory.getLogger(getClass())
@@ -995,7 +988,9 @@ public class ConfiguredPayrollService {
                         assessedDays,
                         List.of(
                                 "按员工薪资档案与当月独立规则计算；人工调整单独留痕",
-                                "销售回款业绩与提成按首次整单付清归月；城市回款指标按全部有效到账归月",
+                                settlement == null
+                                        ? "销售回款业绩与提成按首次整单付清归月；城市回款指标按全部有效到账归月"
+                                        : "个人回款业绩与销售提成归首次整单付清的回款人；城市回款指标按全部有效到账归月",
                                 "SALES".equals(definition.role())
                                         ? "销售补贴按月补贴标准÷部门整月应出勤天数×员工实际出勤天数计算；入职当月也使用部门整月分母。"
                                                 + "本次部门整月应出勤："

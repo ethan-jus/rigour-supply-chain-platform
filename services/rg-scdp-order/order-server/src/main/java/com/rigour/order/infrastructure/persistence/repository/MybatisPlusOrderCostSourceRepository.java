@@ -210,7 +210,8 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
                 settlement.paymentOwnerName(), settlement.paymentOwnerEvidence(),
                 settlement.fullyPaidDate(), settlement.actualCashDate(), settlement.orderAmount(),
                 settlement.refundedAmount(), settlement.qualityStatus(),
-                linesByOrder.getOrDefault(settlement.orderId(), List.of()), settlement.orderCityCode());
+                linesByOrder.getOrDefault(settlement.orderId(), List.of()), settlement.orderCityCode(),
+                settlement.orderDate(), settlement.originalDepartmentId(), settlement.verifiedPaidAmount());
     }
 
     private static void requireSourceLimit(int count, int limit, String message) {

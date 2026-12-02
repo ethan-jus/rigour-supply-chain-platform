@@ -20,7 +20,31 @@ public record OrderPayrollSettlementView(
         BigDecimal refundedAmount,
         String qualityStatus,
         List<ProductLine> lines,
-        String orderCityCode) {
+        String orderCityCode,
+        LocalDate orderDate,
+        Long originalDepartmentId,
+        BigDecimal verifiedPaidAmount) {
+
+    public OrderPayrollSettlementView(
+            String orderId,
+            String orderNo,
+            String originalEmployeeCode,
+            String paymentId,
+            String paymentNo,
+            String paymentOwnerCode,
+            String paymentOwnerName,
+            String paymentOwnerEvidence,
+            LocalDate fullyPaidDate,
+            LocalDate actualCashDate,
+            BigDecimal orderAmount,
+            BigDecimal refundedAmount,
+            String qualityStatus,
+            List<ProductLine> lines,
+            String orderCityCode) {
+        this(orderId, orderNo, originalEmployeeCode, paymentId, paymentNo, paymentOwnerCode,
+                paymentOwnerName, paymentOwnerEvidence, fullyPaidDate, actualCashDate, orderAmount,
+                refundedAmount, qualityStatus, lines, orderCityCode, null, null, null);
+    }
 
     public OrderPayrollSettlementView(
             String orderId,
