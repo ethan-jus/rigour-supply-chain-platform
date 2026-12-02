@@ -3,6 +3,7 @@ package com.rigour.hr.application.service;
 import com.rigour.erp.api.v1.model.*;
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.*;
+import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentDate;
 import com.rigour.hr.domain.payroll.SalarySchemeCalculator;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 
@@ -37,42 +38,92 @@ public class ConfiguredCommissionService {
             List<PayrollSchemeVersionView> versions,
             List<OrderPayrollLineView> facts,
             List<PayrollRuleView> assignments) {
+        return calculate(tenant, employee, month, selected, versions, facts, assignments, null);
+    }
+
+    record ExportEvidence(Map<Long, ErpPayrollProductView> products, Map<Long, ErpPayrollCategoryView> categories,
+            Map<String, Set<String>> released, PayrollRuleResolver.CommissionCatalog catalog,
+            Map<DepartmentDate, Long> departments) {}
+
+    ExportEvidence exportEvidence(String tenant, YearMonth month, Map<String, List<OrderPayrollLineView>> lines,
+            List<PayrollRuleView> assignments) {
+        var paid = lines.values().stream().flatMap(List::stream).filter(fact -> paidInMonth(month, fact)).toList();
+        var lineIds = new HashMap<String, List<String>>();
+        lines.forEach((code, facts) -> {
+            var ids = facts.stream().filter(fact -> paidInMonth(month, fact)).map(OrderPayrollLineView::lineId)
+                    .filter(Objects::nonNull).distinct().toList();
+            if (!ids.isEmpty()) lineIds.put(code, ids);
+        });
+        var released = lineIds.isEmpty() ? Map.<String, Set<String>>of()
+                : payroll.releasedForCalculation(tenant, lineIds, month.toString());
+        var managersByCity = new HashMap<String, List<PayrollRuleView>>();
+        assignments.forEach(assignment -> managersByCity
+                .computeIfAbsent(assignment.data().cityCode(), code -> new ArrayList<>()).add(assignment));
+        var dates = new HashSet<DepartmentDate>();
+        for (var fact : paid) {
+            addDepartmentDates(dates, fact.employeeCode(), fact);
+            if (fact.orderDate() == null) continue;
+            var managers = assignmentsAt(managersByCity.getOrDefault(fact.cityCode(), List.of()),
+                    fact.cityCode(), fact.orderDate());
+            if (managers.size() == 1) addDepartmentDates(dates, managers.getFirst().data().employeeCode(), fact);
+        }
+        var departments = dates.isEmpty() ? Map.<DepartmentDate, Long>of()
+                : payroll.payrollDepartmentsAt(tenant, dates);
+        return new ExportEvidence(products(tenant, paid), paid.isEmpty() ? Map.of() : categories(tenant), released,
+                paid.isEmpty() || rules == null ? null : rules.commissionCatalog(tenant), departments);
+    }
+
+    private static void addDepartmentDates(Set<DepartmentDate> dates, String employee, OrderPayrollLineView line) {
+        if (employee == null) return;
+        if (line.orderDate() != null) dates.add(new DepartmentDate(employee, line.orderDate()));
+        dates.add(new DepartmentDate(employee, line.fullyPaidDate()));
+    }
+
+    private static boolean paidInMonth(YearMonth month, OrderPayrollLineView fact) {
+        return fact.fullyPaidDate() != null && month.equals(YearMonth.from(fact.fullyPaidDate()));
+    }
+
+    private Map<Long, ErpPayrollProductView> products(String tenant, List<OrderPayrollLineView> facts) {
+        var variants = facts.stream().map(OrderPayrollLineView::productVariantId)
+                .filter(Objects::nonNull).distinct().toList();
+        var products = new HashMap<Long, ErpPayrollProductView>();
+        for (int i = 0; i < variants.size(); i += 100)
+            source.productsByVariants(tenant, variants.subList(i, Math.min(i + 100, variants.size())))
+                    .forEach(p -> products.put(p.productVariantId(), p));
+        return products;
+    }
+
+    private Map<Long, ErpPayrollCategoryView> categories(String tenant) {
+        return source.productCategories(tenant).stream()
+                .collect(Collectors.toMap(ErpPayrollCategoryView::id, c -> c));
+    }
+
+    private Long departmentAt(String tenant, String employee, LocalDate date, ExportEvidence evidence) {
+        if (evidence == null) return payroll.payrollDepartmentAt(tenant, employee, date);
+        return evidence.departments().get(new DepartmentDate(employee, date));
+    }
+
+    ConfiguredCommissionResult calculate(String tenant, PayrollEmployeeView employee, YearMonth month,
+            PayrollSchemeVersionView selected, List<PayrollSchemeVersionView> versions,
+            List<OrderPayrollLineView> facts, List<PayrollRuleView> assignments, ExportEvidence evidence) {
         List<String> issues = new ArrayList<>();
         List<PayrollCommissionDetailView> details = new ArrayList<>();
         Map<String, String> historical = new HashMap<>();
-        var released =
-                payroll.releasedForCalculation(tenant, employee.employeeCode(), month.toString());
         // 只有已整单付清的订单进入计提，未付清商品也不要求提前匹配经济标准。
-        facts =
-                facts.stream()
-                        .filter(
-                                f ->
-                                        f.fullyPaidDate() != null
-                                                && YearMonth.from(f.fullyPaidDate()).equals(month))
-                        .toList();
+        facts = facts.stream().filter(fact -> paidInMonth(month, fact)).toList();
         if (facts.isEmpty())
             return new ConfiguredCommissionResult(
                     BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of());
-        var variants =
-                facts.stream()
-                        .map(OrderPayrollLineView::productVariantId)
-                        .filter(Objects::nonNull)
-                        .distinct()
-                        .toList();
-        Map<Long, ErpPayrollProductView> products = new HashMap<>();
-        for (int i = 0; i < variants.size(); i += 100)
-            source.productsByVariants(
-                            tenant, variants.subList(i, Math.min(i + 100, variants.size())))
-                    .forEach(p -> products.put(p.productVariantId(), p));
-        var categories =
-                source.productCategories(tenant).stream()
-                        .collect(Collectors.toMap(ErpPayrollCategoryView::id, c -> c));
+        var released = evidence == null ? payroll.releasedForCalculation(tenant, employee.employeeCode(), month.toString())
+                : evidence.released().getOrDefault(employee.employeeCode(), Set.of());
+        var products = evidence == null ? products(tenant, facts) : evidence.products();
+        var categories = evidence == null ? categories(tenant) : evidence.categories();
         for (var fact : facts) {
             if (Objects.equals(employee.employeeCode(), fact.employeeCode())) {
                 int issueCount = issues.size();
                 Long orderDepartment = fact.departmentId() != null
                         ? fact.departmentId()
-                        : payroll.payrollDepartmentAt(tenant, employee.employeeCode(), fact.orderDate());
+                        : departmentAt(tenant, employee.employeeCode(), fact.orderDate(), evidence);
                 var execution =
                         execution(
                                 tenant,
@@ -82,7 +133,7 @@ public class ConfiguredCommissionService {
                                 selected,
                                 versions,
                                 issues,
-                                fact.orderNo());
+                                fact.orderNo(), evidence);
                 // 已确认的存量销售订单口径：只有订单日确实没有政策时，才允许使用
                 // 付清日生效且明确按付清日期取值的政策。停用、冲突不能视为未配置。
                 boolean missingOnly = issues.size() > issueCount
@@ -90,8 +141,8 @@ public class ConfiguredCommissionService {
                         .allMatch(i -> i.equals(fact.orderNo() + "：提成规则未配置"));
                 if (execution == null && missingOnly) {
                     var paidPolicy = execution(tenant, employee.employeeCode(),
-                            payroll.payrollDepartmentAt(tenant, employee.employeeCode(), fact.fullyPaidDate()),
-                            fact.fullyPaidDate(), selected, versions, issues, fact.orderNo());
+                            departmentAt(tenant, employee.employeeCode(), fact.fullyPaidDate(), evidence),
+                            fact.fullyPaidDate(), selected, versions, issues, fact.orderNo(), evidence);
                     if (paidPolicy != null && "FULLY_PAID_DATE".equals(paidPolicy.definition().commission().standardDate())
                             && (orderDepartment == null
                                     || fact.orderDate().isBefore(paidPolicy.definition().effectiveFrom()))) {
@@ -113,7 +164,7 @@ public class ConfiguredCommissionService {
                         categories,
                         released,
                         details,
-                        issues);
+                        issues, evidence);
             }
             // Only this employee's possible managerial entitlement can block their payroll.
             // Other managers' assignment conflicts must not invalidate earned sales commission.
@@ -133,12 +184,12 @@ public class ConfiguredCommissionService {
                     execution(
                             tenant,
                             original,
-                            payroll.payrollDepartmentAt(tenant, original, fact.orderDate()),
+                            departmentAt(tenant, original, fact.orderDate(), evidence),
                             fact.orderDate(),
                             selected,
                             versions,
                             issues,
-                            fact.orderNo());
+                            fact.orderNo(), evidence);
             if (execution == null) {
                 if (original.equals(employee.employeeCode())) {
                     issues.add(fact.orderNo() + "：订单发生时城市总提成规则未配置，需核定存量订单政策");
@@ -176,10 +227,10 @@ public class ConfiguredCommissionService {
                         categories,
                         released,
                         details,
-                        issues);
+                        issues, evidence);
         }
-        var metadata =
-                rules == null ? Map.<String, PayrollAppliedRuleView>of() : rules.metadata(tenant);
+        var metadata = rules == null ? Map.<String, PayrollAppliedRuleView>of()
+                : evidence == null ? rules.metadata(tenant) : evidence.catalog().metadata();
         var byLine =
                 facts.stream()
                         .collect(
@@ -266,11 +317,12 @@ public class ConfiguredCommissionService {
             PayrollSchemeVersionView template,
             List<PayrollSchemeVersionView> versions,
             List<String> issues,
-            String orderNo) {
+            String orderNo, ExportEvidence evidence) {
         if (rules == null || !"RESOLVED".equals(template.status()))
             return PayrollSchemeSelector.select(versions, employee, department, date).orElse(null);
         try {
-            var row = rules.commission(tenant, department, date).orElse(null);
+            var row = (evidence == null ? rules.commission(tenant, department, date)
+                    : evidence.catalog().commission(department, date)).orElse(null);
             if (row == null) return null;
             var d = template.definition();
             var c = row.definition();
@@ -323,7 +375,7 @@ public class ConfiguredCommissionService {
             Map<Long, ErpPayrollCategoryView> categories,
             Set<String> released,
             List<PayrollCommissionDetailView> details,
-            List<String> issues) {
+            List<String> issues, ExportEvidence evidence) {
         int before = details.size(), issueCount = issues.size();
         addResolved(
                 tenant,
@@ -337,7 +389,7 @@ public class ConfiguredCommissionService {
                 categories,
                 released,
                 details,
-                issues);
+                issues, evidence);
         if (details.size() == before && issues.size() > issueCount)
             pending(f, role, String.join("；", issues.subList(issueCount, issues.size())), details);
     }
@@ -400,7 +452,7 @@ public class ConfiguredCommissionService {
             Map<Long, ErpPayrollCategoryView> categories,
             Set<String> released,
             List<PayrollCommissionDetailView> details,
-            List<String> issues) {
+            List<String> issues, ExportEvidence evidence) {
         if (released.contains(f.lineId() + "|" + role)) return;
         if (execution == null) {
             issues.add(f.orderNo() + "：历史提成规则待配置");
@@ -425,15 +477,15 @@ public class ConfiguredCommissionService {
                                                 && standardDate.equals(f.orderDate())
                                                 && f.departmentId() != null
                                         ? f.departmentId()
-                                        : payroll.payrollDepartmentAt(
+                                        : departmentAt(
                                                 tenant,
                                                 execution.definition().employeeCodes().getFirst(),
-                                                standardDate),
+                                                standardDate, evidence),
                                 standardDate,
                                 execution,
                                 versions,
                                 issues,
-                                f.orderNo())
+                                f.orderNo(), evidence)
                         : PayrollSchemeSelector.standard(versions, execution, standardDate);
         if (standard == null) {
             issues.add(f.orderNo() + "：标准日期未匹配提成规则");

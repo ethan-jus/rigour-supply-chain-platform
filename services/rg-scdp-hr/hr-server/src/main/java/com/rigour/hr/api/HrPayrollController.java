@@ -98,6 +98,11 @@ public final class HrPayrollController implements HrPayrollApi {
     }
 
     @Override
+    public ApiResponse<PayrollWorkspaceView> workspace(PayrollQuery query, boolean includeSummary) {
+        return ApiResponse.success(service.workspace(query, includeSummary));
+    }
+
+    @Override
     public ApiResponse<List<PayrollDetailView>> calculate(PayrollCalculateCommand command) {
         return ApiResponse.success(service.calculate(command));
     }
@@ -147,6 +152,11 @@ public final class HrPayrollController implements HrPayrollApi {
     @Override
     public ApiResponse<List<PayrollDetailView>> export(PayrollQuery query) {
         return ApiResponse.success(workflow.export(query));
+    }
+
+    @Override
+    public ApiResponse<List<PayrollExportSelectionView>> exportSelection(PayrollQuery query) {
+        return ApiResponse.success(workflow.exportSelection(query));
     }
 
     @Override

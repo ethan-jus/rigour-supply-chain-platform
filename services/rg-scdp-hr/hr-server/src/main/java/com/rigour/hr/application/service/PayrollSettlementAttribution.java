@@ -15,7 +15,9 @@ import java.math.BigDecimal;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -44,24 +46,49 @@ public class PayrollSettlementAttribution {
     public Result calculate(String tenant, String employee, YearMonth month) {
         List<OrderPayrollSettlementView> rows;
         try {
-            rows = source.payrollSettlements(tenant, employee, month.atDay(1), month.atEndOfMonth())
-                    .stream()
-                    .sorted(Comparator.comparing(
-                            OrderPayrollSettlementView::orderId,
-                            Comparator.nullsLast(Comparator.naturalOrder())))
-                    .toList();
+            rows = source.payrollSettlements(tenant, employee, month.atDay(1), month.atEndOfMonth());
         } catch (RuntimeException unavailable) {
             log.warn("Payroll settlement source unavailable for month {}", month, unavailable);
-            return new Result(null, List.of(),
-                    List.of("回款人整单付清来源暂不可用，不能按零业绩确认工资"), List.of());
+            return unavailable();
         }
-        var orderCounts = rows.stream().filter(row -> hasText(row.orderId()))
-                .collect(Collectors.groupingBy(OrderPayrollSettlementView::orderId, Collectors.counting()));
-        var sourceIds = rows.stream()
-                .filter(row -> hasText(row.orderId()) && employee.equals(row.paymentOwnerCode()))
-                .map(row -> "FULL:" + row.orderId()).distinct().toList();
+        var sourceIds = sourceIds(employee, rows);
         var lockedSources = sourceIds.isEmpty() ? Set.<String>of()
                 : payroll.lockedSalesSettlementIds(tenant, employee, month.toString(), sourceIds);
+        return evaluate(employee, month, rows, lockedSources);
+    }
+
+    Map<String, Result> calculateBatch(String tenant, YearMonth month,
+            Map<String, List<OrderPayrollSettlementView>> rowsByEmployee) {
+        var idsByEmployee = new HashMap<String, List<String>>();
+        rowsByEmployee.forEach((employee, rows) -> {
+            var ids = sourceIds(employee, rows);
+            if (!ids.isEmpty()) idsByEmployee.put(employee, ids);
+        });
+        var locked = idsByEmployee.isEmpty() ? Map.<String, Set<String>>of()
+                : payroll.lockedSalesSettlementIds(tenant, month.toString(), idsByEmployee);
+        var results = new HashMap<String, Result>();
+        rowsByEmployee.forEach((employee, rows) -> results.put(employee,
+                evaluate(employee, month, rows, locked.getOrDefault(employee, Set.of()))));
+        return Map.copyOf(results);
+    }
+
+    static Result unavailable() {
+        return new Result(null, List.of(),
+                List.of("回款人整单付清来源暂不可用，不能按零业绩确认工资"), List.of());
+    }
+
+    private static List<String> sourceIds(String employee, List<OrderPayrollSettlementView> rows) {
+        return rows.stream()
+                .filter(row -> hasText(row.orderId()) && employee.equals(row.paymentOwnerCode()))
+                .map(row -> "FULL:" + row.orderId()).distinct().toList();
+    }
+
+    private static Result evaluate(String employee, YearMonth month, List<OrderPayrollSettlementView> sourceRows,
+            Set<String> lockedSources) {
+        var rows = sourceRows.stream().sorted(Comparator.comparing(
+                OrderPayrollSettlementView::orderId, Comparator.nullsLast(Comparator.naturalOrder()))).toList();
+        var orderCounts = rows.stream().filter(row -> hasText(row.orderId()))
+                .collect(Collectors.groupingBy(OrderPayrollSettlementView::orderId, Collectors.counting()));
         List<String> issues = new ArrayList<>();
         List<PayrollCollectionEvidenceView> evidence = new ArrayList<>();
         boolean complete = true;

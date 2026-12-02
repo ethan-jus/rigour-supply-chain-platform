@@ -8,6 +8,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.order.api.OrderCostSourceController;
+import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.order.application.port.out.OrderCostSourceStore;
 import com.rigour.order.application.service.OrderCostSourceService;
@@ -413,6 +415,52 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
+    void batchLinesIncludeMonthSalesOldOrdersPaidThisMonthAndSelectedArchiveOrders() {
+        jdbc.update("""
+                INSERT INTO order_sales_order VALUES
+                 (2,'t','CURRENT','B','CITY-B','CONFIRMED','2026-10-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
+                 (3,'t','ARCHIVE','B','CITY-B','CONFIRMED','2026-08-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
+                 (4,'t','OLD-IRRELEVANT','B','CITY-B','CONFIRMED','2026-08-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
+                 (5,'other','OUTSIDE','B','CITY-B','CONFIRMED','2026-10-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO')
+                """);
+        jdbc.update("""
+                INSERT INTO order_sales_order_line VALUES
+                 (3,'t',2,1,1,'当月订单','BOX',1,1000,0),
+                 (4,'t',3,1,1,'历史订单','BOX',1,1000,0),
+                 (5,'t',4,1,1,'无关历史订单','BOX',1,1000,0),
+                 (6,'other',5,1,1,'其他租户订单','BOX',1,1000,0)
+                """);
+        var from = LocalDate.of(2026, 10, 1);
+        var through = from.withDayOfMonth(31);
+        var batch = repository.payrollLinesBatch("t", List.of("ORIGINAL", "NEW", "B"), from, through, List.of(3L, 5L));
+        assertThat(batch.get("ORIGINAL")).isEqualTo(repository.payrollLines("t", "ORIGINAL", null, through));
+        assertThat(batch.get("NEW")).isEmpty();
+        assertThat(batch.get("B")).extracting(OrderPayrollLineView::orderNo).containsExactly("CURRENT", "ARCHIVE");
+    }
+
+    @Test
+    void pendingClosingEvidenceIsReturnedToEachApplicableEmployeeAndNoUnrelatedOwner() {
+        paymentOwner(1, "OPENING", "CONFIRMED");
+        paymentOwner(2, "CLOSING", null);
+        var from = LocalDate.of(2026, 10, 1);
+        var to = from.withDayOfMonth(31);
+        var employees = List.of("ORIGINAL", "OPENING", "CLOSING", "UNRELATED");
+        var batch = repository.payrollSettlementsBatch("t", employees, from, to);
+        assertThat(batch.keySet()).containsExactlyElementsOf(employees);
+        for (var employee : employees) {
+            assertThat(batch.get(employee)).isEqualTo(repository.payrollSettlements("t", employee, from, to));
+        }
+        assertThat(batch.get("ORIGINAL")).singleElement().satisfies(settlement -> {
+            assertThat(settlement.qualityStatus()).isEqualTo("PAYMENT_OWNER_PENDING");
+            assertThat(settlement.paymentOwnerCode()).isNull();
+            assertThat(settlement.lines()).hasSize(2);
+        });
+        assertThat(batch.get("OPENING")).isEqualTo(batch.get("ORIGINAL"));
+        assertThat(batch.get("CLOSING")).isEqualTo(batch.get("ORIGINAL"));
+        assertThat(batch.get("UNRELATED")).isEmpty();
+    }
+
+    @Test
     void exposesSettlementSourceOnlyUnderTheSignedTenantServicePermission() throws Exception {
         var tenant = UUID.randomUUID();
         var user = UUID.randomUUID();
@@ -428,6 +476,8 @@ public class OrderPayrollSourceContractTest {
                     Set.of(), Set.of(scope)));
             assertThatThrownBy(() -> service.payrollSettlements("EMP-B", from, to))
                     .isInstanceOf(AuthorizationDeniedException.class);
+            assertThatThrownBy(() -> service.payrollLinesBatch(new OrderPayrollBatchQuery(List.of("EMP-B"), from, to, List.of())))
+                    .isInstanceOf(AuthorizationDeniedException.class);
             TestAuthorizationContext.set(new CallerIdentity(
                     "SERVICE", user, tenant, null, null, UUID.randomUUID(), 0, 0, 0,
                     Set.of(), Set.of()));
@@ -437,6 +487,8 @@ public class OrderPayrollSourceContractTest {
                     "SERVICE", user, tenant, null, null, UUID.randomUUID(), 0, 0, 0,
                     Set.of(), Set.of(scope)));
             assertThatThrownBy(() -> service.payrollSettlements("EMP-B", to, from))
+                    .isInstanceOf(BusinessException.class);
+            assertThatThrownBy(() -> service.payrollSettlementsBatch(new OrderPayrollBatchQuery(List.of("EMP-B"), to, from, List.of())))
                     .isInstanceOf(BusinessException.class);
             verifyNoInteractions(store);
 

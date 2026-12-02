@@ -443,6 +443,16 @@ public class MybatisPlusHrPayrollComponentLifecycleRepository
         return rows.stream().map(this::reviewView).toList();
     }
 
+    @Override
+    public Set<String> pendingReviewEmployees(String tenant, String subject, String month, List<String> employeeCodes) {
+        if (employeeCodes.isEmpty()) return Set.of();
+        var rows = reviews.selectObjs(new QueryWrapper<HrPayrollComponentReviewEntity>()
+                .select("DISTINCT employee_code")
+                .eq("tenant_id", tenant).eq("subject", subject).eq("review_month", month)
+                .eq("state", "PENDING").in("employee_code", employeeCodes));
+        return rows.stream().map(String.class::cast).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+
     public Optional<PayrollRuleReviewView> review(String tenant, String id) {
         return Optional.ofNullable(
                         reviews.selectOne(

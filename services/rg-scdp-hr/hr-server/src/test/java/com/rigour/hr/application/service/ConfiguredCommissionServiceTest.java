@@ -7,6 +7,7 @@ import static org.mockito.Mockito.*;
 import com.rigour.erp.api.v1.model.*;
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.*;
+import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentDate;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 
 import org.junit.jupiter.api.*;
@@ -133,6 +134,29 @@ class ConfiguredCommissionServiceTest {
                 assignment("C", "A", LocalDate.of(2026, 9, 1), LocalDate.MAX),
                 assignment("C", "D", LocalDate.of(2026, 9, 1), LocalDate.MAX)));
         assertThat(result.issues()).contains("NOmanager：订单日城市总任职重叠");
+    }
+
+    @Test
+    void exportPrefetchesSalesAndOriginalManagerDatesAndMatchesSingleEmployeeCalculation() {
+        var month = YearMonth.of(2026, 10);
+        var first = line("one", 1, "C", true);
+        var second = line("two", 2, "C", true);
+        var facts = List.of(first, second);
+        var assignments = List.of(
+                assignment("C", "B", LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 30)),
+                assignment("C", "A", LocalDate.of(2026, 10, 1), LocalDate.MAX));
+        var baseline = calculate(facts, assignments);
+        clearInvocations(store);
+        var dates = Set.of(new DepartmentDate("A", first.orderDate()),
+                new DepartmentDate("A", first.fullyPaidDate()), new DepartmentDate("B", first.orderDate()),
+                new DepartmentDate("B", first.fullyPaidDate()));
+        when(store.payrollDepartmentsAt("t", dates)).thenReturn(Map.of(
+                new DepartmentDate("B", first.orderDate()), 1L));
+        var evidence = service.exportEvidence("t", month, Map.of("A", facts), assignments);
+        assertThat(service.calculate("t", employee, month, scheme, List.of(scheme), facts, assignments, evidence))
+                .isEqualTo(baseline);
+        verify(store).payrollDepartmentsAt("t", dates);
+        verify(store, never()).payrollDepartmentAt(anyString(), anyString(), any());
     }
 
     @Test

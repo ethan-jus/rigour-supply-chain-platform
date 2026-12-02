@@ -4,6 +4,7 @@ import com.rigour.erp.api.v1.model.ErpPayrollCategoryView;
 import com.rigour.erp.api.v1.model.ErpPayrollProductView;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.sales.api.v1.model.SalesPayrollEvidenceView;
 
@@ -13,6 +14,8 @@ import java.util.Map;
 import java.util.Set;
 
 public interface HrPayrollSource {
+    int EXPORT_BATCH_SIZE = 20;
+
     default Map<String, String> orderCityNames(String tenant) {
         return Map.of();
     }
@@ -59,4 +62,10 @@ public interface HrPayrollSource {
             String tenant, String employee, LocalDate from, LocalDate to) {
         throw new UnsupportedOperationException("回款人整单付清来源尚未接入");
     }
+
+    Map<String, List<OrderPayrollLineView>> payrollLinesBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to, List<Long> historicalOrderIds);
+
+    Map<String, List<OrderPayrollSettlementView>> payrollSettlementsBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to);
 }

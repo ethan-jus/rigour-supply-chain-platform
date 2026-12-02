@@ -1,26 +1,32 @@
 package com.rigour.hr;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.rigour.hr.api.HrPayrollComponentController;
+import com.rigour.hr.api.HrPayrollController;
 import com.rigour.hr.api.HrPayrollSalaryTemplateController;
 import com.rigour.hr.api.v1.model.PayrollAllowanceStandard;
 import com.rigour.hr.api.v1.model.PayrollComponentActionCommand;
 import com.rigour.hr.api.v1.model.PayrollComponentDefinition;
 import com.rigour.hr.api.v1.model.PayrollComponentSaveCommand;
+import com.rigour.hr.api.v1.model.PayrollPaymentCommand;
 import com.rigour.hr.api.v1.model.PayrollPerformanceStandard;
 import com.rigour.hr.api.v1.model.PayrollPersonalPolicy;
+import com.rigour.hr.api.v1.model.PayrollQuery;
 import com.rigour.hr.api.v1.model.PayrollSalaryStandard;
 import com.rigour.hr.api.v1.model.PayrollSchemeAllowance;
 import com.rigour.hr.api.v1.model.PayrollSchemeBaseSalary;
+import com.rigour.hr.application.port.out.HrAttendanceStore;
 import com.rigour.hr.application.port.out.HrPayrollComponentStore;
 import com.rigour.hr.application.port.out.HrPayrollStore;
 import com.rigour.hr.application.service.HrPayrollWorkflowService;
 import com.rigour.hr.application.service.PayrollSchemeTestFixture;
+import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.context.TestAuthorizationContext;
@@ -93,9 +99,13 @@ class HrApplicationTests {
 
     @Autowired private HrPayrollStore payroll;
 
+    @Autowired private HrAttendanceStore attendance;
+
     @Autowired private HrPayrollComponentStore payrollComponents;
 
     @Autowired private HrPayrollWorkflowService payrollWorkflow;
+
+    @Autowired private HrPayrollController payrollController;
 
     @Autowired private HrPayrollSalaryTemplateController salaryTemplates;
 
@@ -376,9 +386,12 @@ class HrApplicationTests {
     }
 
     private void authorizeSalaryTemplates(String tenant, Long department) {
+        authorizePayrollScope(tenant, department, Set.of("hr:payroll-rule:read", "hr:payroll-rule:write", "hr:payroll:read"));
+    }
+
+    private void authorizePayrollScope(String tenant, Long department, Set<String> permissions) {
         var tenantId = UUID.fromString(tenant);
         var user = UUID.randomUUID();
-        var permissions = Set.of("hr:payroll-rule:read", "hr:payroll-rule:write", "hr:payroll:read");
         var caller = new CallerIdentity("TENANT", user, tenantId, user, null, UUID.randomUUID(),
                 1, 1, 1, Set.of(), permissions);
         var none = new SupplyAuthorizationView.Limit("NONE", List.of());
@@ -392,6 +405,63 @@ class HrApplicationTests {
                             permission, true, List.of(scope), none, none));
         }
         TestAuthorizationContext.set(caller);
+    }
+
+    @Test
+    void historicalPayrollRemainsVisibleWhenItsEmployeeIsOutsideTheCurrentAttendanceRoster() {
+        var fixture = latePayrollAssignment();
+        var tenant = fixture.tenant();
+        var month = YearMonth.of(2026, 10);
+        var first = fixture.first();
+        addTemplateEmployee(tenant, "ACTIVE", first, LocalDate.of(2026, 1, 1), "SALES");
+        addTemplateEmployee(tenant, "LEFT", first, LocalDate.of(2026, 1, 1), "SALES");
+        addTemplateEmployee(tenant, "TRANSFERRED", fixture.next(), LocalDate.of(2026, 1, 1), "SALES");
+        jdbcTemplate.update("""
+                UPDATE hr_employee SET leave_date=?,employment_status='LEFT'
+                WHERE tenant_id=? AND employee_code='LEFT'
+                """, payrollTestTime(month.atDay(1).minusDays(1)), tenant);
+        var employees = List.of("ACTIVE", "LEFT", "TRANSFERRED");
+        for (var code : employees) {
+            insertPayrollEvidence(tenant, code, month.toString(), "CONFIRMED", "SALES", "FULLY_PAID", code);
+            jdbcTemplate.update("""
+                    INSERT INTO hr_attendance_note(tenant_id,attendance_month,employee_code,updated_by,
+                        attendance_status,confirmed_snapshot_json)
+                    VALUES(?,?,?,'HR','CONFIRMED',JSON_OBJECT('attendanceStatus','CONFIRMED','revision',1))
+                    """, tenant, month.toString(), code);
+        }
+        jdbcTemplate.update("UPDATE hr_payroll SET department_id=? WHERE tenant_id=?", first, tenant);
+        var before = templateTestPayroll(tenant);
+
+        authorizePayrollScope(tenant, first, Set.of("hr:payroll:read", "hr:payroll:paid"));
+        try {
+            var filters = new PayrollQuery(0, 20, month.toString(), null, null, null);
+            var workspace = payrollController.workspace(filters, true).data();
+            assertThat(workspace.total()).isEqualTo(3);
+            assertThat(workspace.summary().statusCounts()).containsEntry("CONFIRMED", 3L);
+            assertThat(workspace.items()).extracting(item -> item.employeeCode()).containsExactlyElementsOf(employees);
+            assertThat(workspace.items().getFirst().paymentBlockReason()).isNull();
+            assertThat(workspace.items().subList(1, 3)).allSatisfy(item -> {
+                assertThat(item.paymentBlockReason()).contains("考勤无法核验");
+                assertThat(payrollController.detail(item.id()).data().paymentBlockReason())
+                        .isEqualTo(item.paymentBlockReason());
+                var payment = new PayrollPaymentCommand(UUID.randomUUID().toString(), item.revision(),
+                        month.atEndOfMonth(), BigDecimal.ONE, "P", "处理历史薪酬");
+                assertThatThrownBy(() -> payrollController.paid(item.id(), payment))
+                        .isInstanceOf(AuthorizationDeniedException.class);
+            });
+            assertThat(payrollController.payroll(filters).data().items())
+                    .extracting(row -> row.employeeCode()).containsExactlyElementsOf(employees);
+            var attendanceSelection = attendance.confirmationsInScope(tenant, month, employees, "hr:payroll:read");
+            assertThat(attendanceSelection.authorizedEmployeeCodes()).containsExactly("ACTIVE");
+            assertThat(attendanceSelection.confirmations()).containsOnlyKeys("ACTIVE");
+            assertThatThrownBy(() -> attendance.employee(tenant, month, "LEFT", "hr:payroll:read"))
+                    .isInstanceOf(AuthorizationDeniedException.class);
+        } finally {
+            TestAuthorizationContext.clear();
+        }
+        assertThat(templateTestPayroll(tenant)).isEqualTo(before);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM hr_payroll_payment WHERE tenant_id=?", Long.class, tenant)).isZero();
     }
 
     @Test
@@ -419,6 +489,137 @@ class HrApplicationTests {
         assertThat(payroll.lockedSalesSettlementIds(tenant, "B", "2026-11", List.of("FULL:2")))
                 .isEmpty();
         assertThat(payroll.lockedSalesSettlementIds(tenant, "B", "2026-11", List.of())).isEmpty();
+        assertThat(payroll.lockedSalesSettlementIds(tenant, "2026-11", Map.of(
+                "A", List.of("FULL:1", "FULL:2", "FULL:3", "FULL:4", "FULL:5", "FULL:6", "FULL:7"),
+                "B", List.of("FULL:2"), "E", List.of("FULL:7"), "X", List.of("FULL:2", "FULL:2"))))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        "A", Set.of("FULL:1", "FULL:2", "FULL:7"), "X", Set.of("FULL:2")));
+
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_commission_release(tenant_id,source_line_id,recipient_role_code,payroll_id,amount)
+                SELECT tenant_id, CONCAT('LINE:',employee_code), 'SALES', id, 2.00
+                  FROM hr_payroll WHERE tenant_id=? AND payroll_month='2026-11' AND employee_code IN ('B','E')
+                """, tenant);
+        assertThat(payroll.releasedForCalculation(tenant, Map.of(
+                "B", List.of("LINE:B"), "X", List.of("LINE:B", "LINE:MISSING"),
+                "E", List.of("LINE:E", "LINE:B")), "2026-11"))
+                .containsExactlyInAnyOrderEntriesOf(Map.of("X", Set.of("LINE:B|SALES"), "E", Set.of("LINE:B|SALES")));
+    }
+
+    @Test
+    void payrollWorkspaceKeepsScopedSnapshotAmountsPaymentGatesAndExportSelection() throws Exception {
+        var fixture = latePayrollAssignment();
+        var tenant = fixture.tenant();
+        var department = fixture.first();
+        var month = "2026-11";
+        for (var code : List.of("B-REVIEW", "C-REOPENED", "D-PARTIAL", "E-LEGACY")) {
+            addTemplateEmployee(tenant, code, department, LocalDate.of(2026, 1, 1), "SALES");
+        }
+        insertPayrollEvidence(tenant, "A-FORMER", month, "CONFIRMED", "SALES", "FULLY_PAID", "FORMER");
+        insertPayrollEvidence(tenant, "B-REVIEW", month, "READY", "SALES", "FULLY_PAID", "REVIEW");
+        insertPayrollEvidence(tenant, "C-REOPENED", month, "READY", "SALES", "FULLY_PAID", "REOPENED");
+        insertPayrollEvidence(tenant, "D-PARTIAL", month, "CONFIRMED", "SALES", "FULLY_PAID", "PARTIAL");
+        insertPayrollEvidence(tenant, "E-LEGACY", month, "PAID", "SALES", "FULLY_PAID", "LEGACY");
+        insertPayrollEvidence(tenant, "F-HIDDEN", month, "PAID", "SALES", "FULLY_PAID", "HIDDEN");
+        insertPayrollEvidence(tenant, "G-OLDER", "2026-10", "PAID", "SALES", "FULLY_PAID", "OLDER");
+        insertPayrollEvidence(UUID.randomUUID().toString(), "H-TENANT", month, "PAID", "SALES", "FULLY_PAID", "OTHER");
+        jdbcTemplate.update("""
+                UPDATE hr_payroll SET department_id=IF(employee_code='F-HIDDEN',?,?), city_name='历史城市',
+                    calculation_json=JSON_SET(calculation_json,'$.baseSalary',45.00,'$.grossPay',100.50,
+                        '$.netPay',90.30,'$.issues',JSON_ARRAY('核对项'),'$.sourceFingerprint','original')
+                WHERE tenant_id=?
+                """, fixture.next(), department, tenant);
+        jdbcTemplate.update("""
+                UPDATE hr_payroll SET calculation_json=JSON_SET(calculation_json,'$.formerSettlement',CAST('true' AS JSON),
+                    '$.corrections',JSON_ARRAY(JSON_OBJECT('amount',-4.5,'statusCode','ACTIVE')))
+                WHERE tenant_id=? AND employee_code='A-FORMER'
+                """, tenant);
+        jdbcTemplate.update("""
+                INSERT INTO hr_attendance_note(tenant_id,attendance_month,employee_code,updated_by,
+                    attendance_status,confirmed_snapshot_json)
+                VALUES(?,?,'B-REVIEW','HR','CONFIRMED',JSON_OBJECT('attendanceStatus','CONFIRMED','revision',1)),
+                      (?,?,'C-REOPENED','HR','CONFIRMED',JSON_OBJECT('attendanceStatus','CONFIRMED','revision',1))
+                """, tenant, month, tenant, month);
+        jdbcTemplate.update("""
+                INSERT INTO hr_attendance_audit(tenant_id,attendance_month,employee_code,action_code,revision,actor_id)
+                VALUES(?,?,'C-REOPENED','REOPEN',1,'HR')
+                """, tenant, month);
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_component_review(id,tenant_id,operation_id,rule_id,rule_name,action_code,
+                    subject,subject_id,employee_code,review_month,reason,created_time)
+                VALUES(UUID(),?,1,'RULE','考勤规则','DISABLE','ATTENDANCE','B-REVIEW','B-REVIEW',?,'复核',UTC_TIMESTAMP())
+                """, tenant, month);
+        var partialId = jdbcTemplate.queryForObject("""
+                SELECT id FROM hr_payroll WHERE tenant_id=? AND employee_code='D-PARTIAL'
+                """, String.class, tenant);
+        var paymentId = UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_payment(id,tenant_id,payroll_id,request_id,paid_date,amount,reference_no,reason,created_by)
+                VALUES(?,?,?,UUID(),'2026-11-30',20.25,'PAY-1','Part','HR'),
+                      (UUID(),?,?,UUID(),'2026-11-30',30.35,'PAY-2','Part','HR')
+                """, paymentId, tenant, partialId, tenant, partialId);
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_payment_attachment(id,tenant_id,payroll_id,payment_id,file_key,file_name,
+                    content_type,file_size,created_by,created_time)
+                VALUES(UUID(),?,?,?,'fixture','凭证.pdf','application/pdf',100,'HR',UTC_TIMESTAMP())
+                """, tenant, partialId, paymentId);
+        jdbcTemplate.update("""
+                INSERT INTO hr_payroll_correction(id,tenant_id,source_payroll_id,source_month,employee_code,
+                    target_month,request_id,amount,reason,created_by)
+                VALUES(UUID(),?,?,'2026-11','D-PARTIAL','2026-12',UUID(),5.00,'补差','HR')
+                """, tenant, partialId);
+        var before = templateTestPayroll(tenant);
+
+        authorizeSalaryTemplates(tenant, department);
+        try {
+            var fullQuery = new PayrollQuery(0, 20, month, null, null, null, "SALES", null, null);
+            var workspace = payrollController.workspace(fullQuery, true).data();
+            assertThat(workspace.total()).isEqualTo(5);
+            assertThat(workspace.summary().statusCounts())
+                    .containsExactlyInAnyOrderEntriesOf(Map.of("CONFIRMED", 2L, "READY", 2L, "PAID", 1L));
+            assertThat(workspace.summary().netPay()).isEqualByComparingTo("451.50");
+            assertThat(workspace.items()).extracting(item -> item.employeeCode())
+                    .containsExactly("A-FORMER", "B-REVIEW", "C-REOPENED", "D-PARTIAL", "E-LEGACY");
+            var rows = workspace.items();
+            assertThat(rows.get(0).paymentBlockReason()).isNull();
+            assertThat(rows.get(1).paymentBlockReason()).contains("待复核");
+            assertThat(rows.get(2).paymentBlockReason()).contains("已撤销重核");
+            assertThat(rows.get(3).paymentBlockReason()).contains("尚未确认");
+            assertThat(rows.get(4).paymentBlockReason()).isNull();
+            assertThat(rows.get(3).hasPayments()).isTrue();
+            assertThat(rows.get(3).actualPaid()).isEqualByComparingTo("50.60");
+            assertThat(rows.get(4).hasPayments()).isFalse();
+            assertThat(rows.get(4).actualPaid()).isEqualByComparingTo("90.30");
+            assertThat(rows.get(0).calculation().issues()).containsExactly("核对项");
+            assertThat(rows.get(0).calculation().performance()).isNull();
+            assertThat(rows.get(0).payrollRole()).isEqualTo("SALES");
+            assertThat(rows.get(0).cityName()).isEqualTo("历史城市");
+
+            var paid = new PayrollQuery(0, 1, month, null, null, "PAID", null);
+            var paidWorkspace = payrollController.workspace(paid, true).data();
+            assertThat(paidWorkspace.total()).isEqualTo(1);
+            assertThat(paidWorkspace.summary().statusCounts()).isEqualTo(workspace.summary().statusCounts());
+            assertThat(payrollController.workspace(paid, false).data().summary()).isNull();
+            assertThat(payrollWorkflow.exportSelection(fullQuery)).extracting(ref -> ref.id())
+                    .containsExactlyElementsOf(rows.stream().map(row -> row.id()).toList());
+            var selected = new PayrollQuery(0, 1, month, null, null, null, null, null, null, List.of(partialId));
+            assertThat(payrollWorkflow.export(selected)).singleElement().satisfies(record -> {
+                assertThat(record.payments()).hasSize(2);
+                assertThat(record.payments()).filteredOn(payment -> paymentId.equals(payment.id()))
+                        .singleElement().satisfies(payment -> assertThat(payment.attachments()).singleElement()
+                                .satisfies(file -> assertThat(file.fileName()).isEqualTo("凭证.pdf")));
+                assertThat(record.correctionsIssued()).hasSize(1);
+                assertThat(record.calculation().sourceFingerprint()).isEqualTo("original");
+            });
+            assertThat(payrollWorkflow.exportSources(selected)).singleElement().satisfies(record -> {
+                assertThat(record.payments()).isEmpty();
+                assertThat(record.correctionsIssued()).isEmpty();
+                assertThat(record.calculation().sourceFingerprint()).isEqualTo("original");
+            });
+        } finally {
+            TestAuthorizationContext.clear();
+        }
+        assertThat(templateTestPayroll(tenant)).isEqualTo(before);
     }
 
     private void insertPayrollEvidence(String tenant, String employee, String month, String status,
@@ -1240,6 +1441,20 @@ class HrApplicationTests {
                 """, tenant, fixture.first());
         assertThat(payroll.preparationDepartments(tenant, List.of("E1"), "2026-12", transferDay))
                 .containsEntry("E1", fixture.first());
+
+        var beforeEntry = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 10, 23));
+        var entry = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 10, 24));
+        var beforeTransfer = new HrPayrollStore.DepartmentDate("E1", transferDay.minusDays(1));
+        var onTransfer = new HrPayrollStore.DepartmentDate("E1", transferDay);
+        var missing = new HrPayrollStore.DepartmentDate("UNKNOWN", transferDay);
+        var dates = List.of(beforeEntry, entry, beforeTransfer, onTransfer, missing, onTransfer);
+        assertThat(payroll.payrollDepartmentsAt(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                entry, fixture.first(), beforeTransfer, fixture.first(), onTransfer, fixture.next()));
+        assertThat(payroll.payrollDepartmentsAt(UUID.randomUUID().toString(), dates)).isEmpty();
+        addPayrollAssignment(tenant, fixture.first(), nextStart.plusHours(2), nextStart.plusHours(4), "overlapping-record");
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", transferDay)).isNull();
+        assertThat(payroll.payrollDepartmentsAt(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                entry, fixture.first(), beforeTransfer, fixture.first()));
     }
 
     @Test

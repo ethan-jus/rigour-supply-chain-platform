@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.rigour.order.api.v1.model.OrderCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderCommissionSourceLineView;
 import com.rigour.order.api.v1.model.OrderDeliveryCostSourceView;
+import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.order.application.port.out.OrderCostSourceStore;
 import com.rigour.order.infrastructure.persistence.entity.InternalSalesOrderEntity;
@@ -17,11 +18,17 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Function;
 
 @Repository
 public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStore {
+    private static final int PAYROLL_SOURCE_LIMIT = 20000;
+    private static final int PAYROLL_BATCH_SOURCE_LIMIT = 60000;
+    private static final int ORDER_PRODUCT_BATCH_SIZE = 1000;
     private final OrderCostSourceMapper mapper;
     private final LogisticsWarehouseDataScope scope;
 
@@ -124,32 +131,89 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
                 mapper.payrollSettlements(
                         tenant, employee, from.atStartOfDay().minusHours(8),
                         to.plusDays(1).atStartOfDay().minusHours(8));
-        if (settlements.isEmpty()) return List.of();
-        requireSettlementLimit(settlements.size());
-        var products = mapper.payrollProductLines(
-                tenant, settlements.stream().map(OrderCostSourceMapper.PayrollSettlement::orderId).toList());
-        requireSettlementLimit(products.size());
-        Map<Long, List<OrderPayrollSettlementView.ProductLine>> linesByOrder = new HashMap<>();
-        for (var product : products) {
-            linesByOrder.computeIfAbsent(product.orderId(), ignored -> new ArrayList<>())
-                    .add(new OrderPayrollSettlementView.ProductLine(
-                            product.lineId(), product.productId(), product.productVariantId(),
-                            product.productName(), product.unit(), product.quantity(), product.lineAmount()));
-        }
-        return settlements.stream()
-                .map(settlement -> new OrderPayrollSettlementView(
-                        Long.toString(settlement.orderId()), settlement.orderNo(), settlement.originalEmployeeCode(),
-                        settlement.paymentId(), settlement.paymentNo(), settlement.paymentOwnerCode(),
-                        settlement.paymentOwnerName(), settlement.paymentOwnerEvidence(),
-                        settlement.fullyPaidDate(), settlement.actualCashDate(), settlement.orderAmount(),
-                        settlement.refundedAmount(), settlement.qualityStatus(),
-                        List.copyOf(linesByOrder.getOrDefault(settlement.orderId(), List.of())),
-                        settlement.orderCityCode()))
-                .toList();
+        requireSourceLimit(settlements.size(), PAYROLL_SOURCE_LIMIT, "回款核算来源超过上限，请分期核对");
+        var products = settlementProducts(tenant, settlements, PAYROLL_SOURCE_LIMIT);
+        return settlements.stream().map(row -> settlementView(row, products)).toList();
     }
 
-    private static void requireSettlementLimit(int count) {
-        if (count > 20000)
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "回款核算来源超过上限，请分期核对", List.of());
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, List<OrderPayrollLineView>> payrollLinesBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to, List<Long> historicalOrderIds) {
+        var rows = mapper.queryPayrollLines(tenant, null, null, employees, historicalOrderIds,
+                from.atStartOfDay().minusHours(8), to.plusDays(1).atStartOfDay().minusHours(8),
+                PAYROLL_BATCH_SOURCE_LIMIT + 1);
+        return groupedPayrollRows(employees, rows, OrderPayrollLineView::employeeCode,
+                "付清订单来源超过上限，请缩小导出范围");
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<String, List<OrderPayrollSettlementView>> payrollSettlementsBatch(
+            String tenant, List<String> employees, LocalDate from, LocalDate to) {
+        var rows = mapper.queryPayrollSettlements(tenant, employees,
+                from.atStartOfDay().minusHours(8), to.plusDays(1).atStartOfDay().minusHours(8),
+                PAYROLL_BATCH_SOURCE_LIMIT + 1);
+        var grouped = groupedPayrollRows(employees, rows, OrderCostSourceMapper.PayrollSettlement::requestedEmployeeCode,
+                "回款核算来源超过上限，请缩小导出范围");
+        var products = settlementProducts(tenant, rows, PAYROLL_BATCH_SOURCE_LIMIT);
+        Map<String, List<OrderPayrollSettlementView>> result = new LinkedHashMap<>();
+        grouped.forEach((employee, settlements) -> {
+            var views = settlements.stream().map(row -> settlementView(row, products)).toList();
+            requireSourceLimit(views.stream().mapToInt(view -> view.lines().size()).sum(),
+                    PAYROLL_SOURCE_LIMIT, "回款核算来源超过上限，请缩小导出范围");
+            result.put(employee, views);
+        });
+        return result;
+    }
+
+    private static <T> Map<String, List<T>> groupedPayrollRows(
+            List<String> employees, List<T> rows, Function<T, String> employeeOf, String limitMessage) {
+        requireSourceLimit(rows.size(), PAYROLL_BATCH_SOURCE_LIMIT, limitMessage);
+        Map<String, List<T>> grouped = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (var row : rows) grouped.computeIfAbsent(employeeOf.apply(row), ignored -> new ArrayList<>()).add(row);
+        Map<String, List<T>> result = new LinkedHashMap<>();
+        for (var employee : employees) {
+            var selected = grouped.getOrDefault(employee, List.of());
+            requireSourceLimit(selected.size(), PAYROLL_SOURCE_LIMIT, limitMessage);
+            result.put(employee, List.copyOf(selected));
+        }
+        return result;
+    }
+
+    private Map<Long, List<OrderPayrollSettlementView.ProductLine>> settlementProducts(
+            String tenant, List<OrderCostSourceMapper.PayrollSettlement> settlements, int limit) {
+        var ids = settlements.stream().map(OrderCostSourceMapper.PayrollSettlement::orderId).distinct().toList();
+        Map<Long, List<OrderPayrollSettlementView.ProductLine>> linesByOrder = new HashMap<>();
+        int total = 0;
+        for (int begin = 0; begin < ids.size(); begin += ORDER_PRODUCT_BATCH_SIZE) {
+            var products = mapper.payrollProductLines(tenant,
+                    ids.subList(begin, Math.min(begin + ORDER_PRODUCT_BATCH_SIZE, ids.size())), limit - total + 1);
+            total += products.size();
+            requireSourceLimit(total, limit, "回款核算商品来源超过上限，请缩小导出范围");
+            for (var product : products) {
+                linesByOrder.computeIfAbsent(product.orderId(), ignored -> new ArrayList<>())
+                        .add(new OrderPayrollSettlementView.ProductLine(
+                                product.lineId(), product.productId(), product.productVariantId(),
+                                product.productName(), product.unit(), product.quantity(), product.lineAmount()));
+            }
+        }
+        linesByOrder.replaceAll((id, rows) -> List.copyOf(rows));
+        return linesByOrder;
+    }
+
+    private static OrderPayrollSettlementView settlementView(OrderCostSourceMapper.PayrollSettlement settlement,
+            Map<Long, List<OrderPayrollSettlementView.ProductLine>> linesByOrder) {
+        return new OrderPayrollSettlementView(
+                Long.toString(settlement.orderId()), settlement.orderNo(), settlement.originalEmployeeCode(),
+                settlement.paymentId(), settlement.paymentNo(), settlement.paymentOwnerCode(),
+                settlement.paymentOwnerName(), settlement.paymentOwnerEvidence(),
+                settlement.fullyPaidDate(), settlement.actualCashDate(), settlement.orderAmount(),
+                settlement.refundedAmount(), settlement.qualityStatus(),
+                linesByOrder.getOrDefault(settlement.orderId(), List.of()), settlement.orderCityCode());
+    }
+
+    private static void requireSourceLimit(int count, int limit, String message) {
+        if (count > limit) throw new BusinessException(ErrorCode.BAD_REQUEST, message, List.of());
     }
 }

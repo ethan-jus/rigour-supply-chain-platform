@@ -269,6 +269,31 @@ public class HrPayrollWorkflowService {
             readOnly = true,
             isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public List<PayrollDetailView> export(PayrollQuery q) {
+        return export(q, true);
+    }
+
+    @Transactional(
+            readOnly = true,
+            isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<PayrollDetailView> exportSources(PayrollQuery q) {
+        return export(q, false);
+    }
+
+    private List<PayrollDetailView> export(PayrollQuery q, boolean includeRecords) {
+        var tenant = exportTenant(q);
+        var rows = includeRecords ? store.export(tenant, q, "hr:payroll:read")
+                : store.exportSources(tenant, q, "hr:payroll:read");
+        requireExportSelection(q, rows, PayrollDetailView::id);
+        return rows;
+    }
+
+    public List<PayrollExportSelectionView> exportSelection(PayrollQuery q) {
+        var rows = store.exportSelection(exportTenant(q), q, "hr:payroll:read");
+        requireExportSelection(q, rows, PayrollExportSelectionView::id);
+        return rows;
+    }
+
+    private static String exportTenant(PayrollQuery q) {
         var a = actor("hr:payroll:read");
         month(q.month());
         var ids = q.payrollIds();
@@ -277,13 +302,16 @@ public class HrPayrollWorkflowService {
             for (var id : ids) required(id, 64, "工资单ID");
             if (new HashSet<>(ids).size() != ids.size()) throw bad("勾选工资单不能重复");
         }
-        var rows = store.export(a.tenantId().toString(), q, "hr:payroll:read");
-        if (ids != null && !rows.stream().map(PayrollDetailView::id)
+        return a.tenantId().toString();
+    }
+
+    private static <T> void requireExportSelection(PayrollQuery q, List<T> rows, Function<T, String> id) {
+        var ids = q.payrollIds();
+        if (ids != null && !rows.stream().map(id)
                 .collect(Collectors.toSet()).equals(new HashSet<>(ids)))
             throw new com.rigour.shared.core.exception.BusinessException(
                     com.rigour.shared.core.api.ErrorCode.NOT_FOUND,
                     "部分勾选工资单已变更或无访问权限，请刷新列表后重新选择", List.of());
-        return rows;
     }
 
     public PayrollDetailView reopen(String id, PayrollActionCommand c) {

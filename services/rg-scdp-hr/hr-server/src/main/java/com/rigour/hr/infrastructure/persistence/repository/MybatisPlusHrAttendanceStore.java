@@ -261,6 +261,21 @@ public class MybatisPlusHrAttendanceStore implements HrAttendanceStore {
                 .orElseThrow(() -> new AuthorizationDeniedException(action));
     }
 
+    @Override
+    public ScopedConfirmations confirmationsInScope(
+            String tenant, YearMonth month, List<String> codes, String action) {
+        if (codes.isEmpty()) return new ScopedConfirmations(Set.of(), Map.of());
+        var authorized = employees.employees(employeeScope(tenant, month, action).in("e.employee_code", codes))
+                .stream().map(HrAttendanceEmployeeMapper.EmployeeFact::code).collect(Collectors.toUnmodifiableSet());
+        if (authorized.isEmpty()) return new ScopedConfirmations(Set.of(), Map.of());
+        var confirmed = notes.selectList(MybatisPlusHrAttendanceStore.<HrAttendanceNoteEntity>monthQuery(tenant, month.toString())
+                        .select("employee_code", "confirmed_snapshot_json")
+                        .in("employee_code", authorized).isNotNull("confirmed_snapshot_json"))
+                .stream().collect(Collectors.toUnmodifiableMap(n -> n.employeeCode,
+                        n -> json.readValue(n.confirmedSnapshotJson, AttendanceRow.class)));
+        return new ScopedConfirmations(authorized, confirmed);
+    }
+
     public boolean reopenedSince(
             String tenant, YearMonth month, String employeeCode, Instant since) {
         var query =
@@ -273,14 +288,21 @@ public class MybatisPlusHrAttendanceStore implements HrAttendanceStore {
         return audits.selectCount(query) > 0;
     }
 
-    private HrPageView<Employee> employeePage(
-            String tenant,
-            YearMonth month,
-            EmployeeFilter filter,
-            int begin,
-            int step,
-            String action,
-            boolean exactCode) {
+    @Override
+    public Set<String> reopenedSince(String tenant, YearMonth month, Map<String, Instant> payrollUpdates) {
+        if (payrollUpdates.isEmpty()) return Set.of();
+        var query = new QueryWrapper<HrAttendanceAuditEntity>()
+                .select("employee_code", "MAX(created_time) AS created_time")
+                .eq("tenant_id", tenant).eq("attendance_month", month.toString())
+                .eq("action_code", "REOPEN").in("employee_code", payrollUpdates.keySet())
+                .groupBy("employee_code");
+        return audits.selectList(query).stream().filter(row -> {
+            var since = payrollUpdates.get(row.employeeCode);
+            return since == null || !row.createdTime.toInstant(ZoneOffset.UTC).isBefore(since);
+        }).map(row -> row.employeeCode).collect(Collectors.toUnmodifiableSet());
+    }
+
+    private QueryWrapper<HrEmployeeEntity> employeeScope(String tenant, YearMonth month, String action) {
         var query =
                 new QueryWrapper<HrEmployeeEntity>()
                         .eq("e.tenant_id", tenant)
@@ -298,6 +320,13 @@ public class MybatisPlusHrAttendanceStore implements HrAttendanceStore {
             else sql.append(c);
         }
         query.apply(sql.toString(), predicate.args().toArray());
+        return query;
+    }
+
+    private HrPageView<Employee> employeePage(
+            String tenant, YearMonth month, EmployeeFilter filter, int begin, int step, String action,
+            boolean exactCode) {
+        var query = employeeScope(tenant, month, action);
         if (!filter.name().isEmpty()) query.apply("LOCATE({0},e.employee_name)>0", filter.name());
         if (!filter.code().isEmpty()) {
             if (exactCode) query.eq("e.employee_code", filter.code());

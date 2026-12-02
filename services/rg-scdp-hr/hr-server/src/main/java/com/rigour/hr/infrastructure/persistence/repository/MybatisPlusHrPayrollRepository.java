@@ -20,6 +20,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -28,10 +30,48 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /** 工资规则及月度核算仓储；所有更新均带租户和版本条件。 */
 @Repository
 public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
+    private static final int PAYROLL_READ_BATCH_SIZE = 200;
+    private static final String WORKSPACE_CALCULATION = """
+            JSON_OBJECT(
+                'calculation', JSON_OBJECT(
+                    'baseSalary', JSON_EXTRACT(calculation_json, '$.baseSalary'),
+                    'performance', JSON_EXTRACT(calculation_json, '$.performance'),
+                    'commission', JSON_EXTRACT(calculation_json, '$.commission'),
+                    'allowance', JSON_EXTRACT(calculation_json, '$.allowance'),
+                    'deduction', JSON_EXTRACT(calculation_json, '$.deduction'),
+                    'grossPay', JSON_EXTRACT(calculation_json, '$.grossPay'),
+                    'netPay', JSON_EXTRACT(calculation_json, '$.netPay'),
+                    'correctionAmount', JSON_EXTRACT(calculation_json, '$.correctionAmount'),
+                    'issues', JSON_EXTRACT(calculation_json, '$.issues')
+                ),
+                'payrollRole', JSON_EXTRACT(calculation_json, '$.scheme.scheme.definition.role'),
+                'formerSettlement', JSON_EXTRACT(calculation_json, '$.formerSettlement'),
+                'released', IF(JSON_EXTRACT(calculation_json, '$.formerSettlement') = CAST('true' AS JSON),
+                    JSON_EXTRACT(calculation_json, '$.details[*].released'), NULL),
+                'corrections', IF(JSON_EXTRACT(calculation_json, '$.formerSettlement') = CAST('true' AS JSON),
+                    JSON_EXTRACT(calculation_json, '$.corrections'), NULL)
+            ) AS calculation_json
+            """;
+
+    private record WorkspaceCalculation(
+            PayrollListItemView.Calculation calculation, String payrollRole, Boolean formerSettlement,
+            List<BigDecimal> released, List<WorkspaceCorrection> corrections) {
+        private boolean exemptAttendance() {
+            return Boolean.TRUE.equals(formerSettlement)
+                    && ((released != null && released.stream().anyMatch(amount -> amount != null && amount.signum() != 0))
+                    || (corrections != null && corrections.stream().anyMatch(c -> "ACTIVE".equals(c.statusCode())
+                            && c.amount() != null && c.amount().signum() != 0)));
+        }
+    }
+
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    private record WorkspaceCorrection(String statusCode, BigDecimal amount) {}
+
     @org.springframework.beans.factory.annotation.Autowired
     private com.rigour.hr.application.port.out.HrAuditActorNameResolver auditNames;
     private String creationActorName(String tenant, String actor) {
@@ -147,6 +187,17 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     }
 
     @Override
+    public Map<String, PayrollEmployeeView> employees(
+            String tenant, Collection<String> codes, String action) {
+        if (codes.isEmpty()) return Map.of();
+        var requested = Set.copyOf(codes);
+        var result = references.employees(employeeQuery(tenant, action).in("e.employee_code", requested))
+                .stream().collect(Collectors.toUnmodifiableMap(PayrollEmployeeView::employeeCode, e -> e));
+        if (!result.keySet().equals(requested)) throw error(ErrorCode.NOT_FOUND, "员工不存在或无权限");
+        return result;
+    }
+
+    @Override
     public String employeePositionName(String tenant, String code, String action) {
         // 与保存处于同一事务，避免核验后员工岗位被并发改成普通销售。
         return references.employeePositionName(
@@ -186,6 +237,18 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     public Long payrollDepartmentAt(String tenant, String employee, LocalDate date) {
         var departments = payrollDepartmentsDuring(tenant, employee, date, date);
         return departments.size() == 1 ? departments.iterator().next() : null;
+    }
+
+    @Override
+    public Map<DepartmentDate, Long> payrollDepartmentsAt(String tenant, Collection<DepartmentDate> dates) {
+        if (dates.isEmpty()) return Map.of();
+        var requested = dates.stream().distinct()
+                .map(date -> Map.of("employeeCode", date.employeeCode(), "date", date.date().toString()))
+                .toList();
+        return references.payrollDepartmentsOnDates(tenant, json.writeValueAsString(requested)).stream()
+                .collect(Collectors.toUnmodifiableMap(
+                        row -> new DepartmentDate(row.employeeCode(), row.businessDate()),
+                        HrPayrollReferenceMapper.DepartmentOnDate::departmentId));
     }
 
     @Override
@@ -429,6 +492,28 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     }
 
     @Override
+    public Map<String, Set<String>> lockedSalesSettlementIds(
+            String tenant, String month, Map<String, List<String>> sourcesByEmployee) {
+        var requested = settlementRequests(sourcesByEmployee);
+        return requested.isEmpty() ? Map.of()
+                : settlementReferences(mapper.lockedSalesSettlementBatch(tenant, month, json.writeValueAsString(requested)));
+    }
+
+    private List<HrPayrollMapper.LockedSettlementReference> settlementRequests(
+            Map<String, List<String>> sourcesByEmployee) {
+        return sourcesByEmployee.entrySet().stream()
+                .flatMap(entry -> entry.getValue().stream().filter(Objects::nonNull).distinct()
+                        .map(source -> new HrPayrollMapper.LockedSettlementReference(entry.getKey(), source)))
+                .toList();
+    }
+
+    private Map<String, Set<String>> settlementReferences(List<HrPayrollMapper.LockedSettlementReference> rows) {
+        return Map.copyOf(rows.stream().collect(Collectors.groupingBy(HrPayrollMapper.LockedSettlementReference::employeeCode,
+                        Collectors.mapping(HrPayrollMapper.LockedSettlementReference::sourceId,
+                                Collectors.toUnmodifiableSet()))));
+    }
+
+    @Override
     public Set<String> released(String tenant) {
         return new HashSet<>(mapper.released(tenant));
     }
@@ -436,6 +521,14 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     @Override
     public Set<String> releasedForCalculation(String tenant, String employee, String month) {
         return new HashSet<>(mapper.releasedForCalculation(tenant, employee, month));
+    }
+
+    @Override
+    public Map<String, Set<String>> releasedForCalculation(
+            String tenant, Map<String, List<String>> lineIdsByEmployee, String month) {
+        var requested = settlementRequests(lineIdsByEmployee);
+        return requested.isEmpty() ? Map.of()
+                : settlementReferences(mapper.releasedForCalculationBatch(tenant, month, json.writeValueAsString(requested)));
     }
 
     @Override
@@ -522,21 +615,69 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
         var q = filteredQuery(tenant, c, action);
         long total = mapper.selectCount(q);
         int begin = Math.max(0, c.begin()), step = pageSize(c.step());
-        var rows =
-                mapper.selectList(
-                        q.orderByDesc("payroll_month")
-                                .orderByAsc("employee_code")
-                                .last("LIMIT " + step + " OFFSET " + begin));
-        return new HrPageView<>(total, begin, step, rows.stream().map(this::payrollView).toList());
+        var rows = mapper.selectList(orderPage(q, begin, step));
+        return new HrPageView<>(total, begin, step, payrollViews(tenant, rows));
+    }
+
+    @Override
+    public Workspace workspace(String tenant, PayrollQuery c, boolean includeSummary, String action) {
+        var allStages = filteredQueryAcrossStages(tenant, c, action);
+        var q = atStage(allStages.clone(), c);
+        var summary = includeSummary ? summarize(allStages, c.statusCode()) : null;
+        long total = summary == null ? mapper.selectCount(q) : summary.total();
+        int begin = Math.max(0, c.begin()), step = pageSize(c.step());
+        if (begin >= total) return new Workspace(new HrPageView<>(total, begin, step, List.of()), summary);
+        var rows = mapper.selectList(orderPage(q.select("id", "payroll_month", "employee_code",
+                "employee_name", "department_id", "department_name", "city_name", "status_code",
+                "revision", "updated_time", "created_by", "created_by_name", "created_time",
+                WORKSPACE_CALCULATION), begin, step));
+        var paymentAmounts = paymentAmounts(tenant, rows.stream().map(HrPayrollEntity::getId).toList());
+        var items = rows.stream().map(row -> {
+            var facts = json.readValue(row.getCalculationJson(), WorkspaceCalculation.class);
+            var paid = paymentAmounts.get(row.getId());
+            boolean hasPayments = paid != null;
+            if (!hasPayments && "PAID".equals(row.getStatusCode())) paid = facts.calculation().netPay();
+            return new WorkspaceRow(new PayrollListItemView(row.getId(), row.getPayrollMonth(),
+                    row.getEmployeeCode(), row.getEmployeeName(), row.getDepartmentId(),
+                    row.getDepartmentName(), row.getCityName(), row.getStatusCode(), row.getRevision(),
+                    row.getUpdatedTime().toInstant(ZoneOffset.UTC), row.getCreatedBy(),
+                    row.getCreatedByName(), row.getCreatedTime() == null
+                            ? null : row.getCreatedTime().toInstant(ZoneOffset.UTC),
+                    facts.payrollRole(), paid == null ? BigDecimal.ZERO : paid,
+                    hasPayments, null, facts.calculation()), facts.exemptAttendance());
+        }).toList();
+        return new Workspace(new HrPageView<>(total, begin, step, items), summary);
+    }
+
+    private Map<String, BigDecimal> paymentAmounts(String tenant, List<String> ids) {
+        if (ids.isEmpty()) return Map.of();
+        return paymentMapper.selectMaps(new QueryWrapper<HrPayrollPaymentEntity>()
+                        .select("payroll_id", "SUM(amount) AS actual_paid")
+                        .eq("tenant_id", tenant).in("payroll_id", ids).groupBy("payroll_id"))
+                .stream().collect(Collectors.toMap(
+                        row -> (String) row.get("payroll_id"), row -> (BigDecimal) row.get("actual_paid")));
+    }
+
+    private QueryWrapper<HrPayrollEntity> orderPage(QueryWrapper<HrPayrollEntity> q, int begin, int step) {
+        return q.orderByDesc("payroll_month").orderByAsc("employee_code")
+                .last("LIMIT " + step + " OFFSET " + begin);
     }
 
     private QueryWrapper<HrPayrollEntity> filteredQuery(
             String tenant, PayrollQuery c, String action) {
+        return atStage(filteredQueryAcrossStages(tenant, c, action), c);
+    }
+
+    private QueryWrapper<HrPayrollEntity> atStage(QueryWrapper<HrPayrollEntity> query, PayrollQuery c) {
+        return query.eq(text(c.statusCode()), "status_code", c.statusCode());
+    }
+
+    private QueryWrapper<HrPayrollEntity> filteredQueryAcrossStages(
+            String tenant, PayrollQuery c, String action) {
         var q =
                 payrollQuery(tenant, action)
                         .eq(text(c.month()), "payroll_month", c.month())
-                        .eq(c.departmentId() != null, "department_id", c.departmentId())
-                        .eq(text(c.statusCode()), "status_code", c.statusCode());
+                        .eq(c.departmentId() != null, "department_id", c.departmentId());
         // 按工资核算快照筛选，员工后续转岗不能改变历史工资的归类。参数由 MyBatis 绑定。
         if (text(c.payrollCategory()))
             q.apply(
@@ -575,6 +716,10 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                         query.payrollCategory(),
                         query.employeeName(),
                         query.employeeCode());
+        return summarize(filteredQueryAcrossStages(tenant, allStages, action), query.statusCode());
+    }
+
+    private PayrollSummaryView summarize(QueryWrapper<HrPayrollEntity> query, String statusCode) {
         String complete =
                 "status_code IN ('READY','CONFIRMED','PAID') AND"
                     + " JSON_TYPE(JSON_EXTRACT(calculation_json, '$.grossPay')) IN"
@@ -582,7 +727,7 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                     + " '$.netPay')) IN ('INTEGER','DOUBLE','DECIMAL')";
         var grouped =
                 mapper.selectMaps(
-                        filteredQuery(tenant, allStages, action)
+                        query
                                 .select(
                                         "status_code AS stage",
                                         "COUNT(*) AS total",
@@ -609,7 +754,7 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
             String stage = (String) group.get("stage");
             long stageCount = ((Number) group.get("total")).longValue();
             statuses.put(stage, stageCount);
-            if (text(query.statusCode()) && !query.statusCode().equals(stage)) continue;
+            if (text(statusCode) && !statusCode.equals(stage)) continue;
             total += stageCount;
             count += ((Number) group.get("complete_count")).longValue();
             gross = gross.add(new BigDecimal(group.get("gross_pay").toString()));
@@ -621,10 +766,25 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
 
     @Override
     public List<PayrollDetailView> export(String tenant, PayrollQuery query, String action) {
+        return payrollViews(tenant,
+                mapper.selectList(filteredQuery(tenant, query, action).orderByAsc("employee_code")));
+    }
+
+    @Override
+    public List<PayrollDetailView> exportSources(String tenant, PayrollQuery query, String action) {
         return mapper
                 .selectList(filteredQuery(tenant, query, action).orderByAsc("employee_code"))
                 .stream()
-                .map(this::payrollView)
+                .map(row -> payrollView(row, List.of(), List.of()))
+                .toList();
+    }
+
+    @Override
+    public List<PayrollExportSelectionView> exportSelection(String tenant, PayrollQuery query, String action) {
+        return mapper.selectList(filteredQuery(tenant, query, action)
+                        .select("id", "revision", "payroll_month", "employee_code").orderByAsc("employee_code"))
+                .stream().map(row -> new PayrollExportSelectionView(row.getId(), row.getRevision(),
+                        row.getPayrollMonth(), row.getEmployeeCode()))
                 .toList();
     }
 
@@ -663,6 +823,11 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     }
 
     private PayrollDetailView payrollView(HrPayrollEntity r) {
+        return payrollView(r, payments(r.getTenantId(), r.getId()), correctionsIssued(r.getTenantId(), r.getId()));
+    }
+
+    private PayrollDetailView payrollView(HrPayrollEntity r, List<PayrollPaymentView> payments,
+            List<PayrollCorrectionView> corrections) {
         return new PayrollDetailView(
                 r.getId(),
                 r.getPayrollMonth(),
@@ -675,8 +840,31 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                 r.getRevision(),
                 json.readValue(r.getCalculationJson(), PayrollCalculationView.class),
                 r.getUpdatedTime().toInstant(ZoneOffset.UTC),
-                payments(r.getTenantId(), r.getId()),
-                correctionsIssued(r.getTenantId(), r.getId()), null, r.getCreatedBy(), r.getCreatedByName(), r.getCreatedTime() == null ? null : r.getCreatedTime().toInstant(ZoneOffset.UTC));
+                payments, corrections, null, r.getCreatedBy(), r.getCreatedByName(),
+                r.getCreatedTime() == null ? null : r.getCreatedTime().toInstant(ZoneOffset.UTC));
+    }
+
+    private List<PayrollDetailView> payrollViews(String tenant, List<HrPayrollEntity> rows) {
+        var result = new ArrayList<PayrollDetailView>(rows.size());
+        for (int offset = 0; offset < rows.size(); offset += PAYROLL_READ_BATCH_SIZE) {
+            var batch = rows.subList(offset, Math.min(offset + PAYROLL_READ_BATCH_SIZE, rows.size()));
+            var ids = batch.stream().map(HrPayrollEntity::getId).toList();
+            var payments = paymentMapper.selectList(new QueryWrapper<HrPayrollPaymentEntity>()
+                    .eq("tenant_id", tenant).in("payroll_id", ids).orderByAsc("created_time", "id"));
+            var attachments = payments.isEmpty() || paymentAttachments == null
+                    ? Map.<String, List<PayrollPaymentAttachmentView>>of()
+                    : paymentAttachments.listByPayrolls(tenant, payments.stream()
+                            .map(HrPayrollPaymentEntity::getPayrollId).distinct().toList());
+            var paymentsById = payments.stream().collect(Collectors.groupingBy(HrPayrollPaymentEntity::getPayrollId,
+                    Collectors.mapping(p -> paymentView(p, attachments), Collectors.toUnmodifiableList())));
+            var correctionsById = correctionMapper.selectList(new QueryWrapper<HrPayrollCorrectionEntity>()
+                            .eq("tenant_id", tenant).in("source_payroll_id", ids).orderByAsc("created_time", "id"))
+                    .stream().collect(Collectors.groupingBy(HrPayrollCorrectionEntity::getSourcePayrollId,
+                            Collectors.mapping(this::correctionView, Collectors.toUnmodifiableList())));
+            for (var row : batch) result.add(payrollView(row, paymentsById.getOrDefault(row.getId(), List.of()),
+                    correctionsById.getOrDefault(row.getId(), List.of())));
+        }
+        return List.copyOf(result);
     }
 
     @Override
@@ -697,14 +885,10 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
 
     @Override
     public List<PayrollDetailView> monthRecords(String tenant, String month, String action) {
-        return mapper
-                .selectList(
+        return payrollViews(tenant, mapper.selectList(
                         payrollQuery(tenant, action)
                                 .eq("payroll_month", month)
-                                .orderByAsc("employee_code"))
-                .stream()
-                .map(this::payrollView)
-                .toList();
+                                .orderByAsc("employee_code")));
     }
 
     private List<PayrollPaymentView> payments(String tenant, String id) {
@@ -714,23 +898,17 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                                 .eq("tenant_id", tenant)
                                 .eq("payroll_id", id)
                                 .orderByAsc("created_time", "id"));
-        // One metadata query for all payments of this wage, including Excel export.
         var attachments = payments.isEmpty() || paymentAttachments == null
                 ? Map.<String, List<PayrollPaymentAttachmentView>>of()
                 : paymentAttachments.listByPayroll(tenant, id);
-        return payments.stream()
-                .map(
-                        p ->
-                                new PayrollPaymentView(
-                                        p.getId(),
-                                        p.getRequestId(),
-                                        p.getPaidDate(),
-                                        p.getAmount(),
-                                        p.getReferenceNo(),
-                                        p.getReason(),
-                                        p.getCreatedTime().toInstant(ZoneOffset.UTC),
-                                        attachments.getOrDefault(p.getId(), List.of())))
-                .toList();
+        return payments.stream().map(p -> paymentView(p, attachments)).toList();
+    }
+
+    private PayrollPaymentView paymentView(HrPayrollPaymentEntity p,
+            Map<String, List<PayrollPaymentAttachmentView>> attachments) {
+        return new PayrollPaymentView(p.getId(), p.getRequestId(), p.getPaidDate(), p.getAmount(),
+                p.getReferenceNo(), p.getReason(), p.getCreatedTime().toInstant(ZoneOffset.UTC),
+                attachments.getOrDefault(p.getId(), List.of()));
     }
 
     private PayrollCorrectionView correctionView(HrPayrollCorrectionEntity c) {

@@ -19,8 +19,12 @@ public class PayrollRuleResolver {
     }
 
     public Map<String, PayrollAppliedRuleView> metadata(String tenant) {
+        return metadata(store.versions(tenant));
+    }
+
+    private static Map<String, PayrollAppliedRuleView> metadata(List<PayrollComponentVersionView> versions) {
         Map<String, PayrollAppliedRuleView> result = new LinkedHashMap<>();
-        for (var v : store.versions(tenant)) {
+        for (var v : versions) {
             var d = v.definition();
             result.put(
                     v.id(),
@@ -256,10 +260,26 @@ public class PayrollRuleResolver {
 
     public Optional<PayrollComponentVersionView> commission(
             String tenant, Long department, LocalDate date) {
+        return commission(store.versions(tenant), department, date);
+    }
+
+    record CommissionCatalog(List<PayrollComponentVersionView> versions, Map<String, PayrollAppliedRuleView> metadata) {
+        Optional<PayrollComponentVersionView> commission(Long department, LocalDate date) {
+            return PayrollRuleResolver.commission(versions, department, date);
+        }
+    }
+
+    CommissionCatalog commissionCatalog(String tenant) {
+        var versions = store.versions(tenant);
+        return new CommissionCatalog(versions, metadata(versions));
+    }
+
+    private static Optional<PayrollComponentVersionView> commission(
+            List<PayrollComponentVersionView> versions, Long department, LocalDate date) {
         var issues = new ArrayList<String>();
         var row =
                 one(
-                        store.versions(tenant),
+                        versions,
                         "COMMISSION",
                         "ALL",
                         department,

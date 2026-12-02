@@ -22,7 +22,7 @@ class HrPayrollCommissionReviewServiceTest {
         assertThatThrownBy(() -> service.preview(query)).isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(workflow, store, schemes, source, engine);
         TestAuthorizationContext.set(new CallerIdentity("TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of("hr:payroll:read", "hr:payroll:calculate")));
-        when(workflow.export(query)).thenThrow(new IllegalArgumentException("无权访问"));
+        when(workflow.exportSources(query)).thenThrow(new IllegalArgumentException("无权访问"));
         assertThatThrownBy(() -> service.preview(query)).hasMessageContaining("无权访问");
         verifyNoInteractions(store, schemes, source, engine);
     }

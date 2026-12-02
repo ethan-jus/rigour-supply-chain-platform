@@ -6,6 +6,7 @@ import com.rigour.hr.api.v1.model.PayrollComponentVersionView;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 public interface HrPayrollComponentLifecycleStore {
     void lock(String tenant);
@@ -30,6 +31,8 @@ public interface HrPayrollComponentLifecycleStore {
     List<PayrollComponentOperationView> operations(String tenant, String ruleId);
 
     List<PayrollRuleReviewView> reviews(String tenant, String subject, String month);
+
+    Set<String> pendingReviewEmployees(String tenant, String subject, String month, List<String> employeeCodes);
 
     Optional<PayrollRuleReviewView> review(String tenant, String id);
 
