@@ -70,9 +70,12 @@ public class JdbcCollectionResultsStore implements CollectionResultsStore {
             jdbc.update("UPDATE bi_collection_cohort SET ready=1,locked_at=:now "
                     + "WHERE tenant_id=:tenant AND recognized_on=:day", args);
         }
-        return BiScopedQueries.query(jdbc, results, args, (r,n) -> new CollectionOrder(
-                r.getString("order_id"), r.getString("order_no"), r.getString("customer_name"),
-                r.getDate("order_day").toLocalDate(), r.getString("owner_name"), r.getString("region_name"),
-                r.getString("risk_level"), r.getBigDecimal("opening_amount"), r.getBigDecimal("net_amount")));
+        return BiScopedQueries.query(jdbc, results, args, (r, n) -> {
+            var enteredAt = r.getTimestamp("last_receipt_entered_at");
+            return new CollectionOrder(r.getString("order_id"), r.getString("order_no"), r.getString("customer_name"),
+                    r.getDate("order_day").toLocalDate(), r.getString("owner_name"), r.getString("region_name"),
+                    r.getString("risk_level"), r.getBigDecimal("opening_amount"), r.getBigDecimal("net_amount"),
+                    enteredAt == null ? null : enteredAt.toInstant(), r.getInt("activity_count"));
+        });
     }
 }

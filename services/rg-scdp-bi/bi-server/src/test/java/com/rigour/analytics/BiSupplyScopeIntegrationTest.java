@@ -136,15 +136,31 @@ class BiSupplyScopeIntegrationTest {
                 assertThat(o.orderId()).isEqualTo("123");
                 assertThat(o.openingAmount()).isEqualByComparingTo("100");
                 assertThat(o.netAmount()).isZero();
+                assertThat(o.lastReceiptEnteredAt()).isNull();
+                assertThat(o.activityCount()).isZero();
             });
             // A later category correction must not change this already locked roster.
             jdbc.update("UPDATE bi_sales_order_line_fact SET product_category_name='台呢' WHERE tenant_id=? AND order_id=345",tenant);
             var rows = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,null));
             assertThat(rows).extracting(o -> o.orderId()).containsExactlyInAnyOrder("123","234");
             assertThat(rows).filteredOn(o -> o.orderId().equals("123")).singleElement()
-                    .satisfies(o -> assertThat(o.netAmount()).isEqualByComparingTo("100"));
+                    .satisfies(o -> {
+                        assertThat(o.netAmount()).isEqualByComparingTo("100");
+                        assertThat(o.lastReceiptEnteredAt()).isEqualTo(Instant.parse("2026-12-04T16:00:00Z"));
+                        assertThat(o.activityCount()).isEqualTo(1);
+                    });
             assertThat(rows).filteredOn(o -> o.orderId().equals("234")).singleElement()
                     .satisfies(o -> assertThat(o.netAmount()).isEqualByComparingTo("80"));
+            jdbc.update("""
+                    INSERT INTO bi_receivable_adjustment(tenant_id,id,order_id,event_type,receivable_delta,received_delta,effective_at,deleted)
+                    VALUES (?,501,234,'PAYMENT_REVERSAL',0,-80,'2026-12-12',0)
+                    """, tenant);
+            var reversed = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,"B"));
+            assertThat(reversed).singleElement().satisfies(o -> {
+                assertThat(o.netAmount()).isZero();
+                assertThat(o.activityCount()).isEqualTo(2);
+                assertThat(o.lastReceiptEnteredAt()).isEqualTo(Instant.parse("2026-12-04T16:00:00Z"));
+            });
         }
     }
 
