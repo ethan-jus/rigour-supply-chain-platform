@@ -131,6 +131,8 @@ class SalesWorkVisitIntegrationTests {
 
     @BeforeEach
     void seed() {
+        // claim scans every tenant, so pending jobs from another test must not enter this scenario.
+        jdbc.update("DELETE FROM sales_recording_analysis");
         org.mockito.Mockito.when(managementDirectory.authorization(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyString()))
                 .thenAnswer(invocation -> {
                     var caller = (CallerIdentity) invocation.getArgument(0);
@@ -221,6 +223,7 @@ class SalesWorkVisitIntegrationTests {
         analysisRows.enqueue(tenantId,visit.id(),clip,now);
         assertThat(analysisRows.list(tenantId,visit.id())).hasSize(1);
         var first=analysisRows.claim(now.plusSeconds(1),UUID.randomUUID(),now.plusSeconds(180)).orElseThrow();
+        assertThat(first.clipId()).isEqualTo(clip);
         assertThat(analysisRows.claim(now.plusSeconds(1),UUID.randomUUID(),now.plusSeconds(180))).isEmpty();
         var replacement=analysisRows.claim(now.plusSeconds(181),UUID.randomUUID(),now.plusSeconds(400)).orElseThrow();
         analysisRows.transcribed(first,new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("过期回调不应写入",List.of(),"test-model","expired","speaker-test",List.of()),now.plusSeconds(182));

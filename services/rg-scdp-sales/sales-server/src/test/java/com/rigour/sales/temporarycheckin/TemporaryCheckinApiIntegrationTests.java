@@ -52,9 +52,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.imageio.ImageIO;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -133,6 +136,7 @@ class TemporaryCheckinApiIntegrationTests {
     }
 
     private MockMvc mockMvc;
+    private final ExecutorService concurrentRequests = Executors.newFixedThreadPool(2);
 
     @org.springframework.beans.factory.annotation.Value("${local.server.port}")
     private int serverPort;
@@ -174,6 +178,11 @@ class TemporaryCheckinApiIntegrationTests {
 
     @MockitoBean
     private TemporaryCheckinDerivativeWorker derivativeWorker;
+
+    @AfterEach
+    void stopConcurrentRequests() {
+        concurrentRequests.close();
+    }
 
     @BeforeEach
     void seedConfiguredAndForeignTenants() {
@@ -2022,8 +2031,8 @@ class TemporaryCheckinApiIntegrationTests {
         CreateStoreRequest first = poiStore(UUID.randomUUID(), "并发门店甲", "张店长");
         CreateStoreRequest second = poiStore(UUID.randomUUID(), "并发门店乙", "李店长");
 
-        CompletableFuture<MvcResult> firstResult = CompletableFuture.supplyAsync(() -> createStore(first));
-        CompletableFuture<MvcResult> secondResult = CompletableFuture.supplyAsync(() -> createStore(second));
+        CompletableFuture<MvcResult> firstResult = CompletableFuture.supplyAsync(() -> createStore(first), concurrentRequests);
+        CompletableFuture<MvcResult> secondResult = CompletableFuture.supplyAsync(() -> createStore(second), concurrentRequests);
         MvcResult responseA = firstResult.get(20, TimeUnit.SECONDS);
         MvcResult responseB = secondResult.get(20, TimeUnit.SECONDS);
 
@@ -2122,7 +2131,7 @@ class TemporaryCheckinApiIntegrationTests {
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
-        });
+        }, concurrentRequests);
         if (!uploadEnteredStorage.await(5, TimeUnit.SECONDS)) {
             allowUploadToFinish.countDown();
             throw new AssertionError("选填录音PUT未进入阻塞的COS写入阶段");
@@ -2136,7 +2145,7 @@ class TemporaryCheckinApiIntegrationTests {
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
-        });
+        }, concurrentRequests);
         try {
             assertThat(completeFuture.get(2, TimeUnit.SECONDS).getResponse().getStatus())
                     .as("阻塞的选填COS PUT不得占用草稿行锁或拖住打卡提交")
@@ -2189,7 +2198,7 @@ class TemporaryCheckinApiIntegrationTests {
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
-        });
+        }, concurrentRequests);
         if (!uploadEnteredStorage.await(5, TimeUnit.SECONDS)) {
             allowUploadToFinish.countDown();
             throw new AssertionError("选填录音PUT未进入阻塞的COS写入阶段");
@@ -2248,7 +2257,7 @@ class TemporaryCheckinApiIntegrationTests {
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
-        });
+        }, concurrentRequests);
         CompletableFuture<MvcResult> second = CompletableFuture.supplyAsync(() -> {
             try {
                 return uploadAudioSegment(submissionId, segmentId,
@@ -2256,7 +2265,7 @@ class TemporaryCheckinApiIntegrationTests {
             } catch (Exception exception) {
                 throw new CompletionException(exception);
             }
-        });
+        }, concurrentRequests);
         if (!bothUploadsEnteredStorage.await(5, TimeUnit.SECONDS)) {
             allowUploadsToFinish.countDown();
             throw new AssertionError("两个录音请求未同时进入锁外COS写入");
@@ -4336,7 +4345,7 @@ class TemporaryCheckinApiIntegrationTests {
                         .header("X-Submission-Key",SUBMISSION_KEY)
                         .with(request -> { request.setMethod("PUT"); return request; })).andReturn();
             } catch (Exception exception) { throw new CompletionException(exception); }
-        });
+        }, concurrentRequests);
         try {
             assertThat(entered.await(5,TimeUnit.SECONDS)).isTrue();
             mockMvc.perform(delete("/sales-checkin/api/v1/submissions/{id}/media/photos/{photo}",id,photo)
