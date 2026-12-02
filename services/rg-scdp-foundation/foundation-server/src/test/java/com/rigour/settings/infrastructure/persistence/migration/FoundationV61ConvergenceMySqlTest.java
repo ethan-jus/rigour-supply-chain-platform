@@ -56,7 +56,9 @@ class FoundationV61ConvergenceMySqlTest {
             var flyway = migration(ds, "latest");
             flyway.migrate();
             flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("63");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("64");
+            assertThat(jdbc.queryForList("SELECT dictionary_item_code FROM data_dictionary_item WHERE tenant_key='GLOBAL' AND dictionary_code='PAYMENT_RISK_LEVEL'", String.class))
+                    .containsExactlyInAnyOrder("LOW", "MEDIUM", "HIGH", "SEVERE", "UNKNOWN");
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM data_dictionary_item WHERE tenant_key='GLOBAL' AND dictionary_code='VISIT_NEXT_ACTION' AND dictionary_item_code='RESTOCK' AND dictionary_item_name='补货承诺'",Integer.class)).isOne();
             assertThat(jdbc.queryForObject("SELECT id FROM migration_sentinel", Integer.class)).isEqualTo(42);
             if (!history.isEmpty()) assertThat(jdbc.queryForList("SELECT * FROM flyway_schema_history ORDER BY installed_rank").subList(0, history.size())).isEqualTo(history);
@@ -68,6 +70,7 @@ class FoundationV61ConvergenceMySqlTest {
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             try (var c = ds.getConnection()) {
                 ScriptUtils.executeSqlScript(c, new ClassPathResource("db/migration/V62__converge_logistics_labels_and_product_specification_status.sql"));
+                ScriptUtils.executeSqlScript(c, new ClassPathResource("db/migration/V64__payment_risk_level_dictionary.sql"));
             }
             assertThat(state(jdbc)).isEqualTo(beforeReplay);
         }
