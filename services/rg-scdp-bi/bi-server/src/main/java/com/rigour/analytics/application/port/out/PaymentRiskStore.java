@@ -10,7 +10,7 @@ public interface PaymentRiskStore {
     default List<com.rigour.analytics.api.v1.model.PaymentRiskView.Region> regions(String tenant) {
         return List.of();
     }
-    List<Fact> load(String tenant, Instant from, Instant to, String region, String owner, int limit);
+    List<Fact> load(String tenant, Instant from, Instant to, Instant balanceAt, String region, String owner, int limit);
 
     record Fact(
             String orderId, String orderNo, String customerName,

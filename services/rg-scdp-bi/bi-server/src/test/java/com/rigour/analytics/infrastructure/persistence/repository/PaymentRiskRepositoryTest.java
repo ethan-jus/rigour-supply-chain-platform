@@ -79,7 +79,7 @@ class PaymentRiskRepositoryTest {
     }
 
     @Test void fullAmountForPartialPaymentAndNoSettledCancelledZeroDeletedOrOtherTenantOrders() {
-        var rows = store.load("T", from, to, "CD", "A", 50001);
+        var rows = store.load("T", from, to, to, "CD", "A", 50001);
         assertThat(rows).hasSize(2).allSatisfy(row -> {
             assertThat(row.orderId()).isEqualTo("1");
             assertThat(row.orderAmount()).isEqualByComparingTo("10000");
@@ -93,16 +93,16 @@ class PaymentRiskRepositoryTest {
 
     @Test void missingProductStillRetainsWholeOrderForUnknownRisk() {
         jdbc.update("DELETE FROM bi_sales_order_line_fact WHERE tenant_id='T' AND order_id=1");
-        var rows = store.load("T", from, to, null, null, 50001);
+        var rows = store.load("T", from, to, to, null, null, 50001);
         assertThat(rows).hasSize(1);
         assertThat(rows.getFirst().categoryId()).isNull();
         assertThat(rows.getFirst().orderAmount()).isEqualByComparingTo("10000");
     }
 
     @Test void filtersAndLimitApplyWithoutReturningOtherCityOrSalesperson() {
-        assertThat(store.load("T", from, to, "SH", null, 50001)).isEmpty();
-        assertThat(store.load("T", from, to, null, "B", 50001)).isEmpty();
-        assertThat(store.load("T", from, Instant.parse("2026-09-02T00:00:00Z"), null, null, 50001)).isEmpty();
-        assertThat(store.load("T", from, to, null, null, 1)).hasSize(1);
+        assertThat(store.load("T", from, to, to, "SH", null, 50001)).isEmpty();
+        assertThat(store.load("T", from, to, to, null, "B", 50001)).isEmpty();
+        assertThat(store.load("T", from, Instant.parse("2026-09-02T00:00:00Z"), to, null, null, 50001)).isEmpty();
+        assertThat(store.load("T", from, to, to, null, null, 1)).hasSize(1);
     }
 }

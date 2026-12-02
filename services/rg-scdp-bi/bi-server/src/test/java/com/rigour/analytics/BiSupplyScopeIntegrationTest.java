@@ -92,6 +92,63 @@ class BiSupplyScopeIntegrationTest {
     CallerIdentity actor;
 
     @Test
+    void novemberCollectionCohortKeepsSettledOrdersAndUsesEntryDay() throws Exception {
+        fact(123, "A", "HZ", 10, 11, 100);
+        fact(234, "B", "HZ", 20, 11, 200);
+        fact(345, "B", "HZ", 20, 11, 300);
+        jdbc.update("""
+                UPDATE bi_sales_order_fact SET order_date=IF(order_id=345,'2026-10-01','2026-09-01'),
+                  payment_status_code=IF(order_id=123,'PAID','PARTIAL_PAID') WHERE tenant_id=?
+                """, tenant);
+        jdbc.update("""
+                INSERT INTO bi_sales_order_line_fact(tenant_id,order_id,order_line_id,product_category_id,
+                    product_category_name,order_date,synced_time)
+                SELECT tenant_id,order_id,order_id,1,'方便面',order_date,order_date FROM bi_sales_order_fact WHERE tenant_id=?
+                """, tenant);
+        jdbc.update("""
+                INSERT INTO bi_etl_run(tenant_id,job_code,status_code,started_time,completed_time)
+                VALUES (?,'SUPPLY_DASHBOARD_HOURLY','SUCCESS','2026-12-02','2026-12-02')
+                """, tenant);
+        for (long order : List.of(123L,234L)) {
+            String cashKey = "%032x".formatted(order);
+            jdbc.update("INSERT INTO bi_cash_receipt(tenant_id,id,cash_at,verified) VALUES (?,UNHEX(?),'2026-11-29',1)",
+                    tenant,cashKey);
+            jdbc.update("INSERT INTO bi_cash_application(tenant_id,id,order_id,cash_key,amount,verified) VALUES (?,?,?,?,?,1)",
+                    tenant,order,order,cashKey,order==123 ? 100 : 80);
+            jdbc.update("""
+                    INSERT INTO bi_source_order_order_payment_record(tenant_id,id,order_id,payment_time,created_time,deleted)
+                    VALUES (?,?,?,'2026-11-29','2026-12-04 16:00:00',0)
+                    """, tenant,order,order);
+        }
+        var funds = mock(com.rigour.analytics.application.port.out.ReceivablesStore.class);
+        var clock = java.time.Clock.fixed(Instant.parse("2026-12-30T04:00:00Z"),java.time.ZoneOffset.UTC);
+        when(funds.projectedAt(tenant)).thenReturn(clock.instant());
+        var service = new com.rigour.analytics.application.service.CollectionResultsService(
+                new com.rigour.analytics.infrastructure.persistence.repository.JdbcCollectionResultsStore(jdbc.getDataSource(),funds),
+                scopeService,clock);
+        var day = LocalDate.parse("2026-11-30");
+        var tx = new TransactionTemplate(transactionManager);
+        var allScope = policy(List.of(clause("ALL",all(),all(),all())),all(),all());
+        when(iam.authorization(any(),any())).thenReturn(allScope);
+        try (var ignored=SupplyAuthorizationContext.open(iam,actor,allScope)) {
+            var first = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-04"),day.minusYears(1),day,null,"A"));
+            assertThat(first).singleElement().satisfies(o -> {
+                assertThat(o.orderId()).isEqualTo("123");
+                assertThat(o.openingAmount()).isEqualByComparingTo("100");
+                assertThat(o.netAmount()).isZero();
+            });
+            // A later category correction must not change this already locked roster.
+            jdbc.update("UPDATE bi_sales_order_line_fact SET product_category_name='台呢' WHERE tenant_id=? AND order_id=345",tenant);
+            var rows = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,null));
+            assertThat(rows).extracting(o -> o.orderId()).containsExactlyInAnyOrder("123","234");
+            assertThat(rows).filteredOn(o -> o.orderId().equals("123")).singleElement()
+                    .satisfies(o -> assertThat(o.netAmount()).isEqualByComparingTo("100"));
+            assertThat(rows).filteredOn(o -> o.orderId().equals("234")).singleElement()
+                    .satisfies(o -> assertThat(o.netAmount()).isEqualByComparingTo("80"));
+        }
+    }
+
+    @Test
     void searchedSalesSummaryCannotExpandAuthorizedScope() {
         fact(1,"A","HZ",10,11,100);
         fact(2,"B","HZ",20,11,900);
@@ -622,7 +679,7 @@ class BiSupplyScopeIntegrationTest {
             var risk = new com.rigour.analytics.infrastructure.persistence.repository.JdbcPaymentRiskStore(jdbc.getDataSource());
             assertThat(risk.regions(tenant)).filteredOn(r -> "TS".equals(r.code()))
                     .singleElement().satisfies(r -> assertThat(r.parentCode()).isEqualTo("HB"));
-            assertThat(risk.load(tenant,from.toInstant(java.time.ZoneOffset.UTC),to.toInstant(java.time.ZoneOffset.UTC),"HB",null,100))
+            assertThat(risk.load(tenant,from.toInstant(java.time.ZoneOffset.UTC),to.toInstant(java.time.ZoneOffset.UTC),to.toInstant(java.time.ZoneOffset.UTC),"HB",null,100))
                     .extracting(r -> r.regionCode()).containsExactlyInAnyOrder("SJZ","TS");
             var client = mock(com.rigour.analytics.application.port.out.HrTargetClient.class);
             var goals = List.of("HB","SJZ","TS").stream().map(code ->
@@ -798,7 +855,8 @@ class BiSupplyScopeIntegrationTest {
                 new com.rigour.analytics.infrastructure.persistence.repository.JdbcPaymentRiskStore(jdbc.getDataSource()),
                 new com.rigour.analytics.infrastructure.persistence.repository.JdbcReceivablesStore(jdbc.getDataSource()),
                 scopeService, java.time.Clock.fixed(java.time.Instant.parse("2026-10-20T00:00:00Z"), java.time.ZoneOffset.UTC));
-        var endpoint = new com.rigour.analytics.api.controller.AnalyticsPaymentRiskController(service);
+        var endpoint = new com.rigour.analytics.api.controller.AnalyticsPaymentRiskController(service,
+                mock(com.rigour.analytics.application.service.CollectionResultsService.class));
         var from = java.time.Instant.parse("2026-09-01T00:00:00Z");
         var to = java.time.Instant.parse("2026-10-20T00:00:00Z");
         try (var context = SupplyAuthorizationContext.open(iam, actor, p)) {

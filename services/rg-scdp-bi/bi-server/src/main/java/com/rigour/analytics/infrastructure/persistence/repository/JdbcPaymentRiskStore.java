@@ -45,10 +45,10 @@ public class JdbcPaymentRiskStore implements PaymentRiskStore {
     }
 
     @Override
-    public List<Fact> load(String tenant, Instant from, Instant to, String region, String owner, int limit) {
+    public List<Fact> load(String tenant, Instant from, Instant to, Instant balanceAt, String region, String owner, int limit) {
         var args = new MapSqlParameterSource("tenant", tenant)
                 .addValue("from", Timestamp.from(from)).addValue("to", Timestamp.from(to))
-                .addValue("region", region).addValue("owner", owner).addValue("limit", limit);
+                .addValue("balanceAt", Timestamp.from(balanceAt)).addValue("region", region).addValue("owner", owner).addValue("limit", limit);
         // 与 bi_order_balance_event 口径一致，在 UNION 前按租户和生效时间过滤各资金来源。
         return BiScopedQueries.query(jdbc, """
                 WITH balance_events AS (
@@ -56,13 +56,13 @@ public class JdbcPaymentRiskStore implements PaymentRiskStore {
                       FROM bi_cash_application a JOIN bi_cash_receipt r
                         ON r.tenant_id=a.tenant_id AND r.id=UNHEX(a.cash_key)
                      WHERE a.tenant_id=:tenant AND a.verified=1 AND r.verified=1
-                       AND a.effective_at<=:to AND r.cash_at<=:to
+                       AND a.effective_at<=:balanceAt AND r.cash_at<=:balanceAt
                     UNION ALL
                     SELECT id,opening_paid,0 FROM bi_receivable_opening
-                     WHERE tenant_id=:tenant AND baseline_at<=:to
+                     WHERE tenant_id=:tenant AND baseline_at<=:balanceAt
                     UNION ALL
                     SELECT order_id,0,receivable_delta-received_delta FROM bi_receivable_adjustment
-                     WHERE tenant_id=:tenant AND effective_at<=:to AND deleted=0
+                     WHERE tenant_id=:tenant AND effective_at<=:balanceAt AND deleted=0
                        AND event_type IN ('CREDIT_NOTE','WRITE_OFF','DEBIT_NOTE','PAYMENT_REVERSAL','CREDIT_REVERSAL')
                 ), balances AS (
                     SELECT order_id,SUM(paid) paid,SUM(adjustment) adjustment

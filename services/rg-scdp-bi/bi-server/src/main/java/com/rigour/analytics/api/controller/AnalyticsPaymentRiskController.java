@@ -12,7 +12,20 @@ import org.springframework.web.bind.annotation.RestController;
 public final class AnalyticsPaymentRiskController implements AnalyticsPaymentRiskApi {
     private final PaymentRiskService service;
 
-    public AnalyticsPaymentRiskController(PaymentRiskService service) { this.service = service; }
+    private final com.rigour.analytics.application.service.CollectionResultsService collections;
+
+    public AnalyticsPaymentRiskController(PaymentRiskService service,
+            com.rigour.analytics.application.service.CollectionResultsService collections) {
+        this.service = service;
+        this.collections = collections;
+    }
+
+    @Override
+    public ApiResponse<List<com.rigour.analytics.api.v1.model.CollectionOrder>> collections(
+            java.time.LocalDate recognizedOn, java.time.LocalDate through, java.time.LocalDate orderFrom,
+            java.time.LocalDate orderTo, String regionCode, String ownerStaffCode) {
+        return ApiResponse.success(collections.query(recognizedOn, through, orderFrom, orderTo, regionCode, ownerStaffCode));
+    }
 
     @Override
     public ApiResponse<PaymentRiskView> paymentRisk(Instant from, Instant to, String regionCode,

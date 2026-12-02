@@ -51,7 +51,7 @@ public class PaymentRiskService {
             throw bad("产品分类标识必须大于0");
         var scope = scopes.resolve(region, owner);
         String tenant = caller.tenantId().toString();
-        return queryCache.read(tenant, "payment-risk-v3", Arrays.asList(from, to, scope.regionCode(), scope.ownerStaffCode(),
+        return queryCache.read(tenant, "payment-risk-current-v4", Arrays.asList(from, to, scope.regionCode(), scope.ownerStaffCode(),
                 categoryIds == null ? List.of() : categoryIds.stream().distinct().sorted().toList(), riskLevel,
                 clock.instant().atZone(BiBusinessTime.ZONE).toLocalDate()), 30,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadRisk(tenant, from, to, scope.regionCode(), scope.ownerStaffCode(), categoryIds, riskLevel));
@@ -69,9 +69,9 @@ public class PaymentRiskService {
         if (!catalog.keySet().containsAll(selected)) throw bad("所选分类不存在或尚未同步");
         Instant end = to.isAfter(generatedAt) ? generatedAt : to;
         var facts = from.isAfter(end) ? List.<PaymentRiskStore.Fact>of()
-                : store.load(tenant, from, end, region, owner, MAX_LINES + 1);
+                : store.load(tenant, from, end, generatedAt, region, owner, MAX_LINES + 1);
         if (facts.size() > MAX_LINES) throw bad("未回款明细超过50000行，请缩小订单日期或城市范围；未返回部分统计");
-        var today = end.atZone(BiBusinessTime.ZONE).toLocalDate();
+        var today = generatedAt.atZone(BiBusinessTime.ZONE).toLocalDate();
         var grouped = facts.stream().collect(Collectors.groupingBy(PaymentRiskStore.Fact::orderId,
                 LinkedHashMap::new, Collectors.toList()));
         List<Order> orders = new ArrayList<>();
