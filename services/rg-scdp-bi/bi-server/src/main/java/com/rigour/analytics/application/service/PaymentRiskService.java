@@ -3,6 +3,7 @@ package com.rigour.analytics.application.service;
 import com.rigour.analytics.api.v1.model.PaymentRiskView;
 import com.rigour.analytics.api.v1.model.PaymentRiskView.*;
 import com.rigour.analytics.application.model.BiBusinessTime;
+import static com.rigour.analytics.application.model.PaymentRiskGrade.classify;
 import com.rigour.analytics.application.port.out.PaymentRiskStore;
 import com.rigour.analytics.application.port.out.ReceivablesStore;
 import com.rigour.shared.context.AuthorizationContext;
@@ -119,13 +120,6 @@ public class PaymentRiskService {
             case "LOW" -> 1;
             default -> 0;
         };
-    }
-
-    static String classify(long days, boolean cloth, boolean known) {
-        if (!known || days < 0) return "UNKNOWN";
-        int interval = cloth ? 10 : 30;
-        return days <= interval ? "LOW" : days <= interval * 2L ? "MEDIUM"
-                : days <= interval * 3L ? "HIGH" : "SEVERE";
     }
 
     private static Set<String> ancestors(String id, Map<String, Category> catalog) {

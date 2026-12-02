@@ -1,10 +1,10 @@
 WITH activity AS (
  SELECT order_id,amount,entered_at AS receipt_entered_at FROM bi_order_entered_cash
- WHERE tenant_id=:tenant AND entered_at>=:cut AND entered_at<:until
+ WHERE tenant_id=:tenant AND entered_at>=:receiptFrom AND entered_at<:until
  UNION ALL
  SELECT order_id,received_delta,NULL AS receipt_entered_at FROM bi_receivable_adjustment
  WHERE tenant_id=:tenant AND event_type='PAYMENT_REVERSAL' AND deleted=0
- AND effective_at>=:cut AND effective_at<:until
+ AND effective_at>=:receiptFrom AND effective_at<:until
 ), collected AS (
  SELECT order_id,SUM(amount) net_amount,MAX(receipt_entered_at) last_receipt_entered_at,COUNT(*) activity_count
  FROM activity GROUP BY order_id

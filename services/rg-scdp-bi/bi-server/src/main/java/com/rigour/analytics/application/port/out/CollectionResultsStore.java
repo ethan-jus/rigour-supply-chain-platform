@@ -8,5 +8,5 @@ import java.util.List;
 
 public interface CollectionResultsStore {
     List<CollectionOrder> report(ScopedSelection scope, LocalDate day, LocalDate through,
-                                 LocalDate orderFrom, LocalDate orderTo, Instant now);
+                                 LocalDate orderFrom, LocalDate orderTo, LocalDate receiptFrom, Instant now);
 }

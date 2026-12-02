@@ -47,11 +47,11 @@ class PaymentRiskServiceTest {
         int[] other = {0, 30, 31, 60, 61, 90, 91};
         String[] expected = {"LOW", "LOW", "MEDIUM", "MEDIUM", "HIGH", "HIGH", "SEVERE"};
         for (int i = 0; i < cloth.length; i++) {
-            assertThat(PaymentRiskService.classify(cloth[i], true, true)).isEqualTo(expected[i]);
-            assertThat(PaymentRiskService.classify(other[i], false, true)).isEqualTo(expected[i]);
+            assertThat(com.rigour.analytics.application.model.PaymentRiskGrade.classify(cloth[i], true, true)).isEqualTo(expected[i]);
+            assertThat(com.rigour.analytics.application.model.PaymentRiskGrade.classify(other[i], false, true)).isEqualTo(expected[i]);
         }
-        assertThat(PaymentRiskService.classify(10, false, false)).isEqualTo("UNKNOWN");
-        assertThat(PaymentRiskService.classify(-1, true, true)).isEqualTo("UNKNOWN");
+        assertThat(com.rigour.analytics.application.model.PaymentRiskGrade.classify(10, false, false)).isEqualTo("UNKNOWN");
+        assertThat(com.rigour.analytics.application.model.PaymentRiskGrade.classify(-1, true, true)).isEqualTo("UNKNOWN");
     }
 
     @Test void mixedOrderKeepsFullAmountAndOnlyHighestRiskAtBeijingMidnight() {

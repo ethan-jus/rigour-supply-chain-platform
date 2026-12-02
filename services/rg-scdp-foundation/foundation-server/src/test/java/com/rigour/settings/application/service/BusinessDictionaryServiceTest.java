@@ -193,7 +193,8 @@ class BusinessDictionaryServiceTest {
         "order:payment:read,PAYMENT_RECEIPT_STATUS",
         "order:payment:read,PAYMENT_CONFIRMATION_STATUS",
         "order:payment:read,PAYMENT_VOUCHER_AUDIT_STATUS",
-        "order:payment:read,PAYMENT_VOUCHER_AUDIT_REASON"
+        "order:payment:read,PAYMENT_VOUCHER_AUDIT_REASON",
+        "analytics:dashboard:read,PAYMENT_RISK_LEVEL"
     })
     void businessReaderCanLoadOwnOptionsWithoutDictionaryManagement(String permission, String code) {
         setBusinessReader(permission);

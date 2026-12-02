@@ -176,6 +176,7 @@ public class BusinessDictionaryService {
 
     private static void requireResolvePermission(String code) {
         if (AuthorizationContext.hasPermission(READ_PERMISSION)) return;
+        if ("PAYMENT_RISK_LEVEL".equals(code) && AuthorizationContext.hasPermission("analytics:dashboard:read")) return;
         if (Set.of("SALES_ORDER_STATUS","ORDER_COLLECTION_STATUS","PAYMENT_RECEIPT_STATUS","PAYMENT_CONFIRMATION_STATUS","PAYMENT_VOUCHER_AUDIT_STATUS","PAYMENT_VOUCHER_AUDIT_REASON").contains(code)
                 && AuthorizationContext.hasPermission("order:read")) return;
         if (Set.of("ORDER_COLLECTION_STATUS", "PAYMENT_RECEIPT_STATUS", "PAYMENT_CONFIRMATION_STATUS",

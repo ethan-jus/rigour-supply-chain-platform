@@ -97,7 +97,7 @@ class BiSupplyScopeIntegrationTest {
         fact(234, "B", "HZ", 20, 11, 200);
         fact(345, "B", "HZ", 20, 11, 300);
         jdbc.update("""
-                UPDATE bi_sales_order_fact SET order_date=IF(order_id=345,'2026-10-01','2026-09-01'),
+                UPDATE bi_sales_order_fact SET order_date=CASE order_id WHEN 345 THEN '2026-10-01' WHEN 234 THEN '2026-08-31' ELSE '2026-09-01' END,
                   payment_status_code=IF(order_id=123,'PAID','PARTIAL_PAID') WHERE tenant_id=?
                 """, tenant);
         jdbc.update("""
@@ -120,6 +120,13 @@ class BiSupplyScopeIntegrationTest {
                     VALUES (?,?,?,'2026-11-29','2026-12-04 16:00:00',0)
                     """, tenant,order,order);
         }
+        fact(456,"C","HZ",20,11,50);
+        fact(567,"C","HZ",20,11,60);
+        jdbc.update("UPDATE bi_sales_order_fact SET order_date='2026-11-29' WHERE tenant_id=? AND order_id IN (456,567)",tenant);
+        jdbc.update("""
+                INSERT INTO bi_sales_order_line_fact(tenant_id,order_id,order_line_id,product_category_id,
+                    product_category_name,order_date,synced_time) VALUES(?,456,456,1,'方便面','2026-11-29','2026-11-29')
+                """,tenant);
         var funds = mock(com.rigour.analytics.application.port.out.ReceivablesStore.class);
         var clock = java.time.Clock.fixed(Instant.parse("2026-12-30T04:00:00Z"),java.time.ZoneOffset.UTC);
         when(funds.projectedAt(tenant)).thenReturn(clock.instant());
@@ -131,18 +138,25 @@ class BiSupplyScopeIntegrationTest {
         var allScope = policy(List.of(clause("ALL",all(),all(),all())),all(),all());
         when(iam.authorization(any(),any())).thenReturn(allScope);
         try (var ignored=SupplyAuthorizationContext.open(iam,actor,allScope)) {
-            var first = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-04"),day.minusYears(1),day,null,"A"));
+            var first = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-04"),day.minusYears(1),day,null,"A",null));
             assertThat(first).singleElement().satisfies(o -> {
                 assertThat(o.orderId()).isEqualTo("123");
                 assertThat(o.openingAmount()).isEqualByComparingTo("100");
+                assertThat(o.riskLevel()).isEqualTo("HIGH");
                 assertThat(o.netAmount()).isZero();
                 assertThat(o.lastReceiptEnteredAt()).isNull();
                 assertThat(o.activityCount()).isZero();
             });
             // A later category correction must not change this already locked roster.
             jdbc.update("UPDATE bi_sales_order_line_fact SET product_category_name='台呢' WHERE tenant_id=? AND order_id=345",tenant);
-            var rows = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,null));
-            assertThat(rows).extracting(o -> o.orderId()).containsExactlyInAnyOrder("123","234");
+            var rows = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,null,null));
+            assertThat(rows).extracting(o -> o.orderId()).containsExactlyInAnyOrder("123","234","345","456","567");
+            assertThat(rows).filteredOn(o -> o.orderId().equals("345")).singleElement()
+                    .satisfies(o -> assertThat(o.riskLevel()).isEqualTo("MEDIUM"));
+            assertThat(rows).filteredOn(o -> o.orderId().equals("456")).singleElement()
+                    .satisfies(o -> assertThat(o.riskLevel()).isEqualTo("LOW"));
+            assertThat(rows).filteredOn(o -> o.orderId().equals("567")).singleElement()
+                    .satisfies(o -> assertThat(o.riskLevel()).isEqualTo("UNKNOWN"));
             assertThat(rows).filteredOn(o -> o.orderId().equals("123")).singleElement()
                     .satisfies(o -> {
                         assertThat(o.netAmount()).isEqualByComparingTo("100");
@@ -150,17 +164,30 @@ class BiSupplyScopeIntegrationTest {
                         assertThat(o.activityCount()).isEqualTo(1);
                     });
             assertThat(rows).filteredOn(o -> o.orderId().equals("234")).singleElement()
-                    .satisfies(o -> assertThat(o.netAmount()).isEqualByComparingTo("80"));
+                    .satisfies(o -> {
+                        assertThat(o.netAmount()).isEqualByComparingTo("80");
+                        assertThat(o.riskLevel()).isEqualTo("SEVERE");
+                    });
             jdbc.update("""
                     INSERT INTO bi_receivable_adjustment(tenant_id,id,order_id,event_type,receivable_delta,received_delta,effective_at,deleted)
                     VALUES (?,501,234,'PAYMENT_REVERSAL',0,-80,'2026-12-12',0)
                     """, tenant);
-            var reversed = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,"B"));
-            assertThat(reversed).singleElement().satisfies(o -> {
+            var reversed = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,"B",null));
+            assertThat(reversed).filteredOn(o -> o.orderId().equals("234")).singleElement().satisfies(o -> {
                 assertThat(o.netAmount()).isZero();
                 assertThat(o.activityCount()).isEqualTo(2);
                 assertThat(o.lastReceiptEnteredAt()).isEqualTo(Instant.parse("2026-12-04T16:00:00Z"));
             });
+            var laterWindow = tx.execute(s -> service.query(day,LocalDate.parse("2026-12-30"),day.minusYears(1),day,null,"B",LocalDate.parse("2026-12-10")));
+            assertThat(laterWindow).filteredOn(o -> o.orderId().equals("234")).singleElement().satisfies(o -> {
+                assertThat(o.netAmount()).isEqualByComparingTo("-80");
+                assertThat(o.lastReceiptEnteredAt()).isNull();
+            });
+            // Simulate the earlier two-grade schema state; preserve locked rows and fill missing bands once.
+            jdbc.update("UPDATE bi_collection_cohort SET all_risks_locked_at=NULL WHERE tenant_id=? AND recognized_on=?",tenant,day);
+            jdbc.update("DELETE FROM bi_collection_member WHERE tenant_id=? AND recognized_on=? AND risk_level IN ('LOW','UNKNOWN')",tenant,day);
+            var upgraded = tx.execute(s -> service.query(day,day,day.minusYears(1),day,null,null,null));
+            assertThat(upgraded).hasSize(5).allSatisfy(o -> assertThat(o.netAmount()).isZero());
         }
     }
 

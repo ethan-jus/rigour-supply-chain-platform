@@ -12,7 +12,8 @@ public interface AnalyticsPaymentRiskApi {
     ApiResponse<List<com.rigour.analytics.api.v1.model.CollectionOrder>> collections(
             @RequestParam java.time.LocalDate recognizedOn, @RequestParam java.time.LocalDate through,
             @RequestParam java.time.LocalDate orderFrom, @RequestParam java.time.LocalDate orderTo,
-            @RequestParam(required = false) String regionCode, @RequestParam(required = false) String ownerStaffCode);
+            @RequestParam(required = false) String regionCode, @RequestParam(required = false) String ownerStaffCode,
+            @RequestParam(required = false) java.time.LocalDate receiptFrom);
 
     @GetMapping("/api/v1/analytics/supply/dashboard/payment-risk")
     ApiResponse<PaymentRiskView> paymentRisk(

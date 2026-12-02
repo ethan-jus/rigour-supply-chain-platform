@@ -1,5 +1,3 @@
-INSERT INTO bi_collection_member
- (tenant_id,recognized_on,order_id,order_no,customer_name,order_day,owner_name,region_name,risk_level,opening_amount)
 WITH RECURSIVE cloth AS (
  SELECT category_id FROM bi_product_category_dim WHERE tenant_id=:tenant AND deleted=0 AND category_name='台呢'
  UNION DISTINCT
@@ -31,13 +29,15 @@ WITH RECURSIVE cloth AS (
  LEFT JOIN bi_product_dim p ON p.tenant_id=l.tenant_id AND p.product_id=l.product_id
  WHERE o.opening_amount>0
 ), terms AS (
- SELECT l.order_id,MIN(CASE WHEN cloth.category_id IS NOT NULL OR COALESCE(c.category_name,l.category_name)='台呢' THEN 10 ELSE 30 END) days_per_level
+ SELECT l.order_id,MAX(cloth.category_id IS NOT NULL OR COALESCE(c.category_name,l.category_name)='台呢') has_cloth
  FROM line_categories l LEFT JOIN bi_product_category_dim c ON c.tenant_id=:tenant AND c.category_id=l.category_id AND c.deleted=0
  LEFT JOIN cloth ON cloth.category_id=l.category_id
  WHERE l.category_id IS NOT NULL AND TRIM(COALESCE(c.category_name,l.category_name,''))<>''
  GROUP BY l.order_id
 )
-SELECT :tenant,:day,o.order_id,o.order_no,o.customer_name,o.order_day,o.owner_staff_name,o.region_name,
-       IF(DATEDIFF(:day,o.order_day)>3*t.days_per_level,'SEVERE','HIGH'),o.opening_amount
-FROM candidates o JOIN terms t ON t.order_id=o.order_id
-WHERE o.opening_amount>0 AND DATEDIFF(:day,o.order_day)>2*t.days_per_level
+SELECT o.order_id,o.order_no,o.customer_name,o.order_day,o.owner_staff_name,o.region_name,
+       o.opening_amount,DATEDIFF(:day,o.order_day) age_days,t.has_cloth
+FROM candidates o LEFT JOIN terms t ON t.order_id=o.order_id
+WHERE o.opening_amount>0 AND NOT EXISTS (
+ SELECT 1 FROM bi_collection_member m WHERE m.tenant_id=:tenant AND m.recognized_on=:day AND m.order_id=o.order_id
+)

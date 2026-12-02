@@ -23,12 +23,14 @@ public class CollectionResultsService {
     }
 
     public List<CollectionOrder> query(LocalDate day, LocalDate through, LocalDate start, LocalDate end,
-                                       String region, String owner) {
+                                       String region, String owner, LocalDate receiptFrom) {
         var scope = scopes.resolve(region, owner);
         var now = clock.instant();
         var today = now.atZone(BiBusinessTime.ZONE).toLocalDate();
-        if (!day.isBefore(today) || through.isBefore(day) || through.isAfter(today) || start.isAfter(end))
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "请选择已结束的认定日、有效的下单区间和截至今天的回款统计日", List.of());
-        return store.report(scope, day, through, start, end, now);
+        if (!day.isBefore(today) || through.isAfter(today) || through.isBefore(day) || start.isAfter(end)
+                || (receiptFrom != null && (!receiptFrom.isAfter(day) || receiptFrom.isAfter(through))))
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "请选择已结束的认定日及有效的下单和回款录入日期范围", List.of());
+        var first = receiptFrom == null ? day.plusDays(1) : receiptFrom;
+        return store.report(scope, day, through, start, end, first, now);
     }
 }

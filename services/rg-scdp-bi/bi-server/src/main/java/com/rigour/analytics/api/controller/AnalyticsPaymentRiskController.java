@@ -23,8 +23,8 @@ public final class AnalyticsPaymentRiskController implements AnalyticsPaymentRis
     @Override
     public ApiResponse<List<com.rigour.analytics.api.v1.model.CollectionOrder>> collections(
             java.time.LocalDate recognizedOn, java.time.LocalDate through, java.time.LocalDate orderFrom,
-            java.time.LocalDate orderTo, String regionCode, String ownerStaffCode) {
-        return ApiResponse.success(collections.query(recognizedOn, through, orderFrom, orderTo, regionCode, ownerStaffCode));
+            java.time.LocalDate orderTo, String regionCode, String ownerStaffCode, java.time.LocalDate receiptFrom) {
+        return ApiResponse.success(collections.query(recognizedOn, through, orderFrom, orderTo, regionCode, ownerStaffCode, receiptFrom));
     }
 
     @Override
