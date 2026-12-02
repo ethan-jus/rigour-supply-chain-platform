@@ -1323,12 +1323,12 @@ class DhbOrderSyncServiceLineMappingTest {
         try {
             Method method = DhbOrderSyncService.class.getDeclaredMethod("prepareSalesOrder",
                     UUID.class, UUID.class, String.class, DhbClient.OrderSummary.class,
-                    DhbClient.OrderDetail.class, Map.class, boolean.class, Map.class);
+                    DhbClient.OrderDetail.class, Map.class, boolean.class, boolean.class, Map.class);
             method.setAccessible(true);
             Object prepared = method.invoke(service, tenantId, connectorId, "DHB-ORDER-TEST",
                     null, new DhbClient.OrderDetail("DHB-ORDER-TEST", "stockup",
                             new BigDecimal("20.00"), content),
-                    Map.of(), true, new java.util.concurrent.ConcurrentHashMap<>());
+                    Map.of(), true, false, new java.util.concurrent.ConcurrentHashMap<>());
             Method command = prepared.getClass().getDeclaredMethod("command");
             command.setAccessible(true);
             return (SalesOrderCommand) command.invoke(prepared);
