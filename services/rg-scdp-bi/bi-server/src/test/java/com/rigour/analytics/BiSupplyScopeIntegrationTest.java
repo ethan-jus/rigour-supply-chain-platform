@@ -816,6 +816,17 @@ class BiSupplyScopeIntegrationTest {
                 case "ORDERED_STORE_COUNT" -> "1";
                 default -> throw new AssertionError(r.metricCode());
             });
+            when(salesTargets.values(any(), any(), any())).thenReturn(allMetrics);
+            var overview = supplyDashboard.overview(Instant.parse("2026-09-30T16:00:00Z"),
+                    Instant.parse("2026-10-31T15:59:59.999999Z"), null, null, null, null, null,
+                    OverviewProjection.OPERATING).data();
+            assertThat(overview.cityTargetCompletions()).filteredOn(r -> "RECEIPT_AMOUNT".equals(r.metricCode()))
+                    .singleElement().satisfies(r -> {
+                        assertThat(r.dimensionCode()).isEqualTo("HB");
+                        assertThat(r.actualValue()).isEqualByComparingTo("100");
+                        assertThat(r.targetValue()).isEqualByComparingTo("1000");
+                        assertThat(r.achievementRate()).isEqualByComparingTo("10");
+                    });
             var cityFilter = new com.rigour.analytics.application.model.SupplyDashboardFilter(
                     filter.from(), filter.to(), "TS", null, null, null, null);
             assertThat(targets.completions(tenant, cityFilter, "CITY", allMetrics)).hasSize(4)

@@ -159,8 +159,9 @@ public class MybatisPlusSupplyDashboardRepository
                 ? List.<com.rigour.hr.api.v1.model.TargetSettingsModels.Target>of()
                 : targets.values(tenantId, YearMonth.of(firstMonth.getYear(), 1).toString(),
                         YearMonth.of(lastMonth.getYear(), 12).toString());
-        var brandGoals = goalValues.stream()
-                .filter(goal -> "CITY".equals(goal.dimensionType()) && "YANGZHANGGUI_SALES_AMOUNT".equals(goal.metric()))
+        var departmentGoals = goalValues.stream()
+                .filter(goal -> "CITY".equals(goal.dimensionType()))
+                .filter(goal -> "RECEIPT_AMOUNT".equals(goal.metric()) || "YANGZHANGGUI_SALES_AMOUNT".equals(goal.metric()))
                 .filter(goal -> {
                     var month = YearMonth.parse(goal.month());
                     return !month.isBefore(firstMonth) && !month.isAfter(lastMonth);
@@ -180,8 +181,8 @@ public class MybatisPlusSupplyDashboardRepository
                 comparison || category != null ? null
                         : retention(mapper.customerRetention(tenantId, from, to, region, owner, customer, source)),
                 goalValues.isEmpty() ? List.of() : targets.cityGoals(tenantId, goalValues, region),
-                owner == null && customer == null && source == null && !brandGoals.isEmpty()
-                        ? targets.completions(tenantId, filter, "CITY", brandGoals) : List.of(),
+                owner == null && customer == null && source == null && !departmentGoals.isEmpty()
+                        ? targets.completions(tenantId, filter, "CITY", departmentGoals) : List.of(),
                 mapper.operatingOverviewFreshness(tenantId).stream()
                         .map(MybatisPlusSupplyDashboardRepository::freshness).toList());
     }
