@@ -1,5 +1,5 @@
 -- 经营业绩按订单收款状态认定；回款业务日期决定结清期间，财务核验不改变归期。
-CREATE VIEW order_sales_settlement_contribution_v AS
+CREATE OR REPLACE VIEW order_sales_settlement_contribution_v AS
 WITH running AS (
  SELECT o.tenant_id,o.id AS order_id,o.payable_amount,p.id,p.payment_time,p.paid_amount,
         CASE WHEN p.payment_owner_evidence IS NOT NULL THEN NULLIF(TRIM(p.payment_owner_code),'') END AS owner_code,
