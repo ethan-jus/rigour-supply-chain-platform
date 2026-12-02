@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
@@ -54,7 +55,8 @@ class TemporaryCheckinAdminThumbnailerTest {
             catch(InterruptedException error) { Thread.currentThread().interrupt();throw new IllegalStateException(error); }
             return new ByteArrayInputStream(source);
         },source.length,"image/png","source.png");
-        var first=CompletableFuture.supplyAsync(()->decoder.create(blocked));
+        var executor=Executors.newFixedThreadPool(2);
+        var first=CompletableFuture.supplyAsync(()->decoder.create(blocked),executor);
         CompletableFuture<TemporaryCheckinAdminThumbnailer.Thumbnail> waiting=null;
         AtomicInteger opened=new AtomicInteger();
         try {
@@ -63,11 +65,11 @@ class TemporaryCheckinAdminThumbnailerTest {
                 opened.incrementAndGet();return new ByteArrayInputStream(source);
             },source.length,"image/png","second.png");
             CountDownLatch waitingStarted=new CountDownLatch(1);
-            waiting=CompletableFuture.supplyAsync(()-> {waitingStarted.countDown();return decoder.create(second);});
+            waiting=CompletableFuture.supplyAsync(()-> {waitingStarted.countDown();return decoder.create(second);},executor);
             assertThat(waitingStarted.await(1,TimeUnit.SECONDS)).isTrue();
             assertThat(waiting.isDone()).isFalse();
             assertThat(opened.get()).isZero();
-        } finally { release.countDown(); }
+        } finally { release.countDown();executor.shutdown(); }
         var result=ImageIO.read(new ByteArrayInputStream(first.get(5,TimeUnit.SECONDS).bytes()));
         assertThat(waiting.get(5,TimeUnit.SECONDS).bytes()).isNotEmpty();
         assertThat(opened.get()).isEqualTo(1);
