@@ -53,7 +53,7 @@ public class JdbcWecomStore implements WecomStore {
     @Override @Transactional(readOnly=true) public Page list(StoreScope s,boolean mine,boolean pending,String cursor,int size){
         var f=filter(s,mine);String where=pending?" AND NOT "+LINKED:"";
         long total=count(f,where);var args=new ArrayList<>(f.args());
-        String having="";if(cursor!=null&&!cursor.isBlank()){having=" HAVING MIN(i.id)<?";args.add(cursor);}args.add(size+1);
+        String having="";if(cursor!=null&&!cursor.isBlank()){having=" HAVING MIN(i.id)<CAST(? AS SIGNED)";args.add(cursor);}args.add(size+1);
         var ids=jdbc.queryForList("SELECT MIN(i.id)"+f.sql()+where+" GROUP BY COALESCE(i.contact_id,i.id)"+having+" ORDER BY MIN(i.id) DESC LIMIT ?",String.class,args.toArray());
         boolean more=ids.size()>size;if(more)ids=ids.subList(0,size);
         var items=ids.stream().map(id->person(s,id,mine)).toList();return new Page(total,items,more?ids.getLast():null);

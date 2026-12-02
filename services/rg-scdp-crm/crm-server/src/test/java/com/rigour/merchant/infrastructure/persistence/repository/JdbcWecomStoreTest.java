@@ -59,7 +59,11 @@ class JdbcWecomStoreTest {
         f.tenant=UUID.randomUUID().toString();assertThat(rows("2").total()).isZero();
     }
     @Test void staleSnapshotsCannotResurrectDeletedRelationsAndTotalIgnoresPageSize(){
-        sync("2",1,customer("one","BASELINE"),customer("two","BASELINE"));var s=f.hangzhou("crm:pool:private-read","2");
+        try(var ids=org.mockito.Mockito.mockStatic(com.baomidou.mybatisplus.core.toolkit.IdWorker.class)){
+            ids.when(com.baomidou.mybatisplus.core.toolkit.IdWorker::getId).thenReturn(9007199254740992L,9007199254740993L);
+            sync("2",1,customer("one","BASELINE"),customer("two","BASELINE"));
+        }
+        var s=f.hangzhou("crm:pool:private-read","2");
         var page=wecom.list(s,true,false,null,1);assertThat(page.total()).isEqualTo(2);assertThat(page.items()).hasSize(1);assertThat(page.nextCursor()).isNotNull();
         assertThat(wecom.list(s,true,false,page.nextCursor(),1).items().getFirst().id()).isNotEqualTo(page.items().getFirst().id());
         sync("2",2);sync("2",1,customer("one","BASELINE"));assertThat(rows("2").total()).isZero();

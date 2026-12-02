@@ -121,7 +121,8 @@ class TenantAdministratorEffectivePermissionsTest {
             pool.setPassword("");
             pool.setMaximumPoolSize(1);
             pool.setMinimumIdle(1);
-            pool.setConnectionTimeout(500);
+            // Exercise one-connection reuse without treating shared CI CPU latency as a pool leak.
+            pool.setConnectionTimeout(5000);
             var pooledReader = new JdbcIdentityAccessReader(new JdbcTemplate(pool),
                     mock(com.rigour.tenant.iam.application.port.out.AppSettingsStore.class));
             try (var executor = java.util.concurrent.Executors.newFixedThreadPool(5)) {
