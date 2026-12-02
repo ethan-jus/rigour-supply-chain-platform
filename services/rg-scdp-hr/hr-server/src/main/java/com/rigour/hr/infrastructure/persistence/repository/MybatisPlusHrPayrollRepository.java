@@ -189,12 +189,18 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     @Override
     public Map<String, PayrollEmployeeView> employees(
             String tenant, Collection<String> codes, String action) {
-        if (codes.isEmpty()) return Map.of();
         var requested = Set.copyOf(codes);
-        var result = references.employees(employeeQuery(tenant, action).in("e.employee_code", requested))
-                .stream().collect(Collectors.toUnmodifiableMap(PayrollEmployeeView::employeeCode, e -> e));
+        var result = employeesInScope(tenant, requested, action);
         if (!result.keySet().equals(requested)) throw error(ErrorCode.NOT_FOUND, "员工不存在或无权限");
         return result;
+    }
+
+    @Override
+    public Map<String, PayrollEmployeeView> employeesInScope(
+            String tenant, Collection<String> codes, String action) {
+        if (codes.isEmpty()) return Map.of();
+        return references.employees(employeeQuery(tenant, action).in("e.employee_code", codes))
+                .stream().collect(Collectors.toUnmodifiableMap(PayrollEmployeeView::employeeCode, e -> e));
     }
 
     @Override

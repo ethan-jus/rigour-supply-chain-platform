@@ -16,10 +16,14 @@ final class PayrollPerformanceReportFacts {
             List<TargetSettingsModels.Target> targets, List<TargetSettingsModels.Subject> subjects) {
         var snapshot = row.calculation().scheme();
         var definition = snapshot == null || snapshot.scheme() == null ? null : snapshot.scheme().definition();
-        var role = SalesPayrollBoardService.payrollRole(row, employee.payrollCategory());
+        var role = SalesPayrollBoardService.payrollRole(row, employee == null ? null : employee.payrollCategory());
+        boolean confirmed = attendance != null && "CONFIRMED".equals(attendance.attendanceStatus());
+        var entryDate = employee != null ? employee.entryDate() : confirmed ? attendance.entryDate() : null;
+        var leaveDate = employee != null ? employee.leaveDate() : confirmed ? attendance.leaveDate() : null;
         var manager = "CITY_MANAGER".equals(role) || "TRAINEE_CITY_MANAGER".equals(role)
                 || definition != null && "MANAGER".equals(definition.performanceMode());
         var issues = new LinkedHashSet<>(report.issues());
+        if (employee == null && entryDate == null) issues.add("可见快照缺少入职日期，入职阶段待核定");
         var subject = subjects.stream().filter(s -> "SALES_OWNER".equals(s.dimensionType()) && row.employeeCode().equals(s.code())).findFirst().orElse(null);
         String cityCode = subject != null && Objects.equals(row.cityName(), subject.cityName()) ? subject.cityCode() : null;
         var metrics = new ArrayList<PayrollPerformanceExportView.Metric>();
@@ -47,7 +51,6 @@ final class PayrollPerformanceReportFacts {
             metrics.add(new PayrollPerformanceExportView.Metric(item.getKey(), item.getValue(), actual, target,
                     saved != null ? saved.weight() : configured == null ? null : configured.weight(), evidence));
         }
-        boolean confirmed=attendance!=null && "CONFIRMED".equals(attendance.attendanceStatus());
         var summary=processSummary(row,attendance,issues);
         BigDecimal target = report.collectionTarget();
         String basis = target == null ? "回款指标待匹配" : "工资快照的当月回款考核目标";
@@ -57,9 +60,9 @@ final class PayrollPerformanceReportFacts {
             basis = "工资采用的本月人工核定回款目标";
         else if (manualTarget != null && target != null)
             issues.add("本月核定目标已变更，报表保留工资原目标，需重新核算核对影响");
-        if (definition != null && "SALES".equals(definition.performanceMode()) && employee.entryDate() != null) {
-            long stage = ChronoUnit.MONTHS.between(YearMonth.from(employee.entryDate()), YearMonth.parse(row.month())) + 1;
-            if (collectionExempt(YearMonth.parse(row.month()), employee.entryDate(), definition)) {
+        if (definition != null && "SALES".equals(definition.performanceMode()) && entryDate != null) {
+            long stage = ChronoUnit.MONTHS.between(YearMonth.from(entryDate), YearMonth.parse(row.month())) + 1;
+            if (collectionExempt(YearMonth.parse(row.month()), entryDate, definition)) {
                 target = BigDecimal.ZERO;
                 basis = "入职首个自然月，回款免考核";
                 issues.remove("回款指标未配置");
@@ -85,7 +88,7 @@ final class PayrollPerformanceReportFacts {
         }
         return new PayrollPerformanceExportView(report.payrollId(), report.payrollRevision(), report.month(), report.employeeCode(), report.employeeName(), report.cityName(),
                 report.categories(), report.clothSales(), report.salesAmount(), report.collectionAmount(), report.refundAmount(), target, report.salesTarget(), report.commission(),
-                List.copyOf(issues), cityCode, role, employee.entryDate(), employee.leaveDate(), summary,
+                List.copyOf(issues), cityCode, role, entryDate, leaveDate, summary,
                 List.copyOf(metrics), basis, report.cityBreakdown(), report.commissionCities());
     }
 

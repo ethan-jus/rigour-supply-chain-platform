@@ -48,6 +48,10 @@ class ConfiguredPayrollServiceTest {
                 .thenReturn(
                         new ConfiguredCommissionResult(
                                 BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of()));
+        when(commissions.calculate(anyString(), any(), any(), any(), anyList(), anyList(), anyList(), isNull(), any()))
+                .thenAnswer(invocation -> new ConfiguredCommissionResult(
+                        BigDecimal.ZERO, BigDecimal.ZERO, List.of(),
+                        invocation.<ConfiguredCommissionService.SettlementSales>getArgument(8).issues()));
         when(attendance.employee(anyString(), any(), anyString()))
                 .thenAnswer(
                         i -> {
@@ -598,10 +602,18 @@ class ConfiguredPayrollServiceTest {
     }
 
     @Test
-    void closingPayerReceivesFullOrderForSalaryWhileSellerKeepsCommissionSource() {
+    void closingPayerReceivesFullOrderAndSalesCommissionWhileSellerKeepsOrderAttribution() {
         var month = YearMonth.of(2026, 11);
         var collector = new PayrollEmployeeView(
                 "B", "回款人", 1L, "销售部", null, employee.entryDate(), null, "SALES");
+        var engine = new ConfiguredCommissionService(payroll, source);
+        service = new ConfiguredPayrollService(payroll, schemes, source, attendance, engine, JsonMapper.builder().build());
+        service.setRules(rules);
+        when(source.productsByVariants("t", List.of(1L))).thenReturn(List.of(
+                new com.rigour.erp.api.v1.model.ErpPayrollProductView(
+                        1L, 1L, "P1", "SKU1", "商品", null, "BOX", 10L, "方便面")));
+        when(source.productCategories("t")).thenReturn(List.of(
+                new com.rigour.erp.api.v1.model.ErpPayrollCategoryView(10L, null, "方便面", 0)));
         service.setSettlementAttribution(new PayrollSettlementAttribution(source, payroll, month.toString()));
         var paid = settlement("tail", "B", "已冻结回款人", "COMPLETE");
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
@@ -630,8 +642,15 @@ class ConfiguredPayrollServiceTest {
             assertThat(order.date()).isEqualTo(paid.fullyPaidDate());
             assertThat(order.productLines()).hasSize(1);
         });
-        verify(commissions).calculate(
-                eq("t"), eq(employee), eq(month), any(), anyList(), eq(List.of(sold)), anyList());
+        assertThat(original.commission()).isZero();
+        assertThat(original.details()).isEmpty();
+        assertThat(result.commission()).isEqualByComparingTo("400");
+        assertThat(result.details()).singleElement().satisfies(detail -> {
+            assertThat(detail.sourceEmployeeCode()).isEqualTo("A");
+            assertThat(detail.recipientRoleCode()).isEqualTo("SALES");
+            assertThat(detail.trace().cityCode()).isEqualTo("C");
+            assertThat(detail.trace().collectionAmount()).isEqualByComparingTo(amount);
+        });
 
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
                 .thenReturn(List.of(settlement("changed-tail", "B", "归属证据已变更", "COMPLETE")));
@@ -711,7 +730,8 @@ class ConfiguredPayrollServiceTest {
                 LocalDate.of(2026, 11, 3), LocalDate.of(2026, 11, 2),
                 new BigDecimal("10000"), BigDecimal.ZERO, quality,
                 List.of(new OrderPayrollSettlementView.ProductLine(
-                        "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, new BigDecimal("10000"))));
+                        "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, new BigDecimal("10000"))),
+                "C", LocalDate.of(2026, 9, 1), 1L, new BigDecimal("10000"));
     }
 
     @Test

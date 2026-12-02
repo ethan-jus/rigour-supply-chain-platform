@@ -297,6 +297,9 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.orderNo()).isEqualTo("ORDER-1");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("ORIGINAL");
                             assertThat(settlement.orderCityCode()).isEqualTo("ORIGINAL-CITY");
+                            assertThat(settlement.orderDate()).isEqualTo(LocalDate.of(2026, 9, 1));
+                            assertThat(settlement.originalDepartmentId()).isEqualTo(7L);
+                            assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("6000");
                             assertThat(settlement.paymentId()).isEqualTo("2");
                             assertThat(settlement.paymentNo()).isEqualTo("PAY-2");
                             assertThat(settlement.paymentOwnerCode()).isEqualTo("B");
@@ -386,6 +389,7 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 11, 3));
                             assertThat(settlement.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 3));
                             assertThat(settlement.refundedAmount()).isEqualByComparingTo("1000");
+                            assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("7000");
                         });
     }
 
@@ -458,6 +462,26 @@ public class OrderPayrollSourceContractTest {
         assertThat(batch.get("OPENING")).isEqualTo(batch.get("ORIGINAL"));
         assertThat(batch.get("CLOSING")).isEqualTo(batch.get("ORIGINAL"));
         assertThat(batch.get("UNRELATED")).isEmpty();
+    }
+
+    @Test
+    void batchKeepsOneConfirmedCloserPerOrderAcrossEmployeeChunksAndIgnoresLaterPayments() {
+        paymentOwner(1, "OPENING", "CONFIRMED");
+        paymentOwner(2, "CLOSING", "CONFIRMED");
+        jdbc.update("""
+                INSERT INTO order_payment_record(id,tenant_id,order_id,paid_amount,payment_time,payment_status_code,deleted,
+                                                 payment_owner_code,payment_owner_evidence)
+                VALUES (3,'t',1,500,'2026-10-01 17:00:00','CHECKED',0,'LATER','CONFIRMED'),
+                       (4,'t',1,500,'2026-11-02 04:00:00','CHECKED',0,'LATER','CONFIRMED')
+                """);
+        var october = LocalDate.of(2026, 10, 1);
+        var combined = repository.payrollSettlementsBatch("t", List.of("ORIGINAL", "CLOSING", "OPENING", "LATER"),
+                october, october.withDayOfMonth(31));
+        assertThat(combined.get("CLOSING")).isEqualTo(settlements("t", "CLOSING", 10)).hasSize(1);
+        assertThat(combined.get("ORIGINAL")).isEmpty();
+        assertThat(combined.get("OPENING")).isEmpty();
+        assertThat(combined.get("LATER")).isEmpty();
+        assertThat(settlements("t", "LATER", 11)).isEmpty();
     }
 
     @Test

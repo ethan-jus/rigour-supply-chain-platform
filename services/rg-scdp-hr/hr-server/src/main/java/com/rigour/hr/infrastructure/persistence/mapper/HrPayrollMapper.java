@@ -82,11 +82,13 @@ reason=VALUES(reason),allowance_override=VALUES(allowance_override),department_o
                      ELSE COALESCE(JSON_EXTRACT(p.calculation_json, '$.performanceDetail.sources'), JSON_ARRAY())
                 END, '$[*]' COLUMNS (
                 source_id VARCHAR(80) PATH '$.sourceId',
-                evidence_kind VARCHAR(24) PATH '$.kind'
+                evidence_kind VARCHAR(24) PATH '$.kind',
+                payment_owner_code VARCHAR(64) PATH '$.paymentOwnerCode'
             )) settlement ON settlement.evidence_kind='FULLY_PAID'
             WHERE p.tenant_id=#{tenant} AND p.status_code IN ('CONFIRMED','PAID')
               AND (p.employee_code != #{employee} OR p.payroll_month != #{month})
-              AND JSON_UNQUOTE(JSON_EXTRACT(p.calculation_json, '$.scheme.scheme.definition.role'))='SALES'
+              AND (JSON_UNQUOTE(JSON_EXTRACT(p.calculation_json, '$.scheme.scheme.definition.role'))='SALES'
+                   OR NULLIF(TRIM(settlement.payment_owner_code),'') IS NOT NULL)
               AND settlement.source_id IN
               <foreach collection="collectionSourceIds" item="id" open="(" separator="," close=")">
                   #{id}
@@ -110,7 +112,8 @@ reason=VALUES(reason),allowance_override=VALUES(allowance_override),department_o
                      ELSE COALESCE(JSON_EXTRACT(p.calculation_json, '$.performanceDetail.sources'), JSON_ARRAY())
                 END, '$[*]' COLUMNS (
                 source_id VARCHAR(80) PATH '$.sourceId',
-                evidence_kind VARCHAR(24) PATH '$.kind'
+                evidence_kind VARCHAR(24) PATH '$.kind',
+                payment_owner_code VARCHAR(64) PATH '$.paymentOwnerCode'
             )) settlement ON settlement.evidence_kind='FULLY_PAID'
             JOIN JSON_TABLE(#{requestedJson}, '$[*]' COLUMNS (
                 employee_code VARCHAR(64) PATH '$.employeeCode',
@@ -119,7 +122,8 @@ reason=VALUES(reason),allowance_override=VALUES(allowance_override),department_o
                 AND (p.employee_code != CONVERT(requested.employee_code USING utf8mb4) COLLATE utf8mb4_general_ci
                     OR p.payroll_month != #{month})
             WHERE p.tenant_id=#{tenant} AND p.status_code IN ('CONFIRMED','PAID')
-              AND JSON_UNQUOTE(JSON_EXTRACT(p.calculation_json, '$.scheme.scheme.definition.role'))='SALES'
+              AND (JSON_UNQUOTE(JSON_EXTRACT(p.calculation_json, '$.scheme.scheme.definition.role'))='SALES'
+                   OR NULLIF(TRIM(settlement.payment_owner_code),'') IS NOT NULL)
             """)
     List<LockedSettlementReference> lockedSalesSettlementBatch(
             @Param("tenant") String tenant, @Param("month") String month,

@@ -7,13 +7,18 @@ import com.rigour.hr.application.port.out.HrPayrollSource;
 import com.rigour.hr.application.port.out.TargetSettingsStore;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.YearMonth;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -24,6 +29,7 @@ import static com.rigour.hr.application.port.out.HrPayrollSource.EXPORT_BATCH_SI
 @Service
 public final class HrPayrollPerformanceExportService {
     private static final org.slf4j.Logger log = LoggerFactory.getLogger(HrPayrollPerformanceExportService.class);
+    private static final Set<String> MANAGER_ROLES = Set.of("CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER");
     private final HrPayrollWorkflowService workflow;
     private final HrPayrollSource source;
     private final TargetSettingsStore targets;
@@ -43,11 +49,23 @@ public final class HrPayrollPerformanceExportService {
     }
 
     public List<PayrollPerformanceExportView> export(PayrollQuery query) {
-        var actor = HrPayrollService.actor("hr:payroll:read");
-        var rows = workflow.exportSources(query); // Includes tenant/data-scope and exact selected-ID checks.
+        var tenant = HrPayrollService.actor("hr:payroll:read").tenantId().toString();
+        return facts(tenant, query, workflow.exportSources(query));
+    }
+
+    public PayrollReportExportView exportReport(PayrollQuery query) {
+        var tenant = HrPayrollService.actor("hr:payroll:read").tenantId().toString();
+        // 复用同一批已鉴权工资快照，避免分次查询时工资版本或筛选范围发生变化。
+        var records = workflow.export(query);
+        return new PayrollReportExportView(records, facts(tenant, query, records));
+    }
+
+    private List<PayrollPerformanceExportView> facts(String tenant, PayrollQuery query, List<PayrollDetailView> rows) {
         if (rows.isEmpty()) return List.of();
-        var tenant = actor.tenantId().toString();
         var month = YearMonth.parse(query.month());
+        var allCodes = rows.stream().map(PayrollDetailView::employeeCode).distinct().toList();
+        var employees = payroll.employeesInScope(tenant, allCodes, "hr:payroll:read");
+        var confirmations = attendance.confirmationsInScope(tenant, month, allCodes, "hr:payroll:read").confirmations();
         var cityNames = orderCityNames(tenant);
         var categories = source.productCategories(tenant).stream()
                 .collect(Collectors.toMap(ErpPayrollCategoryView::id, Function.identity()));
@@ -61,14 +79,13 @@ public final class HrPayrollPerformanceExportService {
         var monthlyTargets = allTargets.stream()
                 .filter(t -> "SALES_OWNER".equals(t.dimensionType()))
                 .collect(Collectors.toMap(t -> t.code() + ":" + t.metric(), TargetSettingsModels.Target::value));
-        var result = new ArrayList<PayrollPerformanceExportView>();
+        var result = new ArrayList<PayrollPerformanceExportView>(rows.size());
         for (int offset = 0; offset < rows.size(); offset += EXPORT_BATCH_SIZE) {
             var batch = rows.subList(offset, Math.min(offset + EXPORT_BATCH_SIZE, rows.size()));
             var codes = batch.stream().map(PayrollDetailView::employeeCode).distinct().toList();
-            var employees = payroll.employees(tenant, codes, "hr:payroll:read");
-            var confirmations = attendance.confirmationsInScope(tenant, month, codes, "hr:payroll:read").confirmations();
-            var lines = source.payrollLinesBatch(tenant, codes, month.atDay(1), month.atEndOfMonth(),
-                    historicalOrderIds(month, batch));
+            var historicalIds = historicalOrderIds(month, batch);
+            var lines = readOrderBatch(month, codes.size(), "销售订单明细",
+                    () -> source.payrollLinesBatch(tenant, codes, month.atDay(1), month.atEndOfMonth(), historicalIds));
             var receipts = receiptFactsBatch(tenant, month, batch, employees, lines);
             var lineVariants = lines.values().stream().flatMap(List::stream).map(OrderPayrollLineView::productVariantId);
             var receiptVariants = receipts.values().stream().flatMap(facts -> facts.orders().stream())
@@ -111,10 +128,24 @@ public final class HrPayrollPerformanceExportService {
         boolean applies = settlementAttribution.applies(month);
         for (var row : rows) {
             var code = row.employeeCode();
-            if (!"SALES".equals(SalesPayrollBoardService.payrollRole(row, employees.get(code).payrollCategory())))
+            var employee = employees.get(code);
+            var role = SalesPayrollBoardService.payrollRole(row, employee == null ? null : employee.payrollCategory());
+            boolean sales = "SALES".equals(role);
+            boolean archivedPayroll = locked(row);
+            boolean unknownRole = employee == null && role == null;
+            if (unknownRole && applies && !archivedPayroll) {
+                results.put(code, new ReceiptFacts(null, List.of(), List.of("工资快照缺少薪酬身份，回款归属待核定")));
                 continue;
-            if (locked(row)) {
+            }
+            if (!sales && !(applies && role != null && MANAGER_ROLES.contains(role))
+                    && !(unknownRole && archivedPayroll)) continue;
+            if (archivedPayroll) {
                 var archived = archivedReceipts(month, row, lines.get(code));
+                if (!sales && !unknownRole && archived.orders().stream().anyMatch(order -> !code.equals(order.paymentOwnerCode()))) {
+                    var issues = new ArrayList<>(archived.issues());
+                    issues.add("已确认或发放的工资沿用原快照，部分历史回款缺少结清回款人依据");
+                    archived = new ReceiptFacts(archived.amount(), archived.orders(), List.copyOf(issues));
+                }
                 results.put(code, archived);
                 var lineOrderIds = lines.get(code).stream().map(OrderPayrollLineView::orderId).collect(Collectors.toSet());
                 if (applies && archived.orders().stream().anyMatch(order -> !lineOrderIds.contains(orderId(order))))
@@ -125,14 +156,8 @@ public final class HrPayrollPerformanceExportService {
         }
         var queryCodes = Stream.concat(needCities.stream(), needLive.stream()).distinct().toList();
         if (queryCodes.isEmpty()) return results;
-        Map<String, List<OrderPayrollSettlementView>> settlements;
-        try {
-            settlements = source.payrollSettlementsBatch(tenant, queryCodes, month.atDay(1), month.atEndOfMonth());
-        } catch (RuntimeException unavailable) {
-            log.warn("Payroll settlement source unavailable for export month {}", month, unavailable);
-            needLive.forEach(code -> results.put(code, receiptFacts(PayrollSettlementAttribution.unavailable())));
-            return results;
-        }
+        var settlements = readOrderBatch(month, queryCodes.size(), "整单付清回款",
+                () -> source.payrollSettlementsBatch(tenant, queryCodes, month.atDay(1), month.atEndOfMonth()));
         needCities.forEach(code -> {
             var archived = results.get(code);
             results.put(code, new ReceiptFacts(archived.amount(), archived.orders(), archived.issues(), settlements.get(code)));
@@ -143,6 +168,27 @@ public final class HrPayrollPerformanceExportService {
                     .forEach((code, result) -> results.put(code, receiptFacts(result)));
         }
         return results;
+    }
+
+    private <T> T readOrderBatch(YearMonth month, int people, String sourceName, Supplier<T> read) {
+        try {
+            return read.get();
+        } catch (HttpServerErrorException | ResourceAccessException transientFailure) {
+            log.warn("Retrying payroll export source={} month={} batchSize={}", sourceName, month, people, transientFailure);
+            try {
+                return read.get();
+            } catch (RuntimeException unavailable) {
+                throw sourceReadFailure(month, people, sourceName, unavailable);
+            }
+        } catch (RuntimeException unavailable) {
+            throw sourceReadFailure(month, people, sourceName, unavailable);
+        }
+    }
+
+    private BusinessException sourceReadFailure(YearMonth month, int people, String sourceName, RuntimeException unavailable) {
+        log.warn("Payroll export source failed source={} month={} batchSize={}", sourceName, month, people, unavailable);
+        return new BusinessException(ErrorCode.HR_PAYROLL_REPORT_SOURCE_UNAVAILABLE,
+                sourceName + "数据读取失败，本次未生成报表，请稍后重新导出", List.of());
     }
 
     private static ReceiptFacts receiptFacts(PayrollSettlementAttribution.Result result) {
@@ -334,8 +380,10 @@ public final class HrPayrollPerformanceExportService {
             if (totalReceipts == null)
                 issues.add("回款总额待核，品类回款及台呢数量仅包含已核定订单");
         }
+        var savedDetails = row.calculation().details();
+        var commissionDetails = savedDetails == null ? List.<PayrollCommissionDetailView>of() : savedDetails;
         var commissionCities = new LinkedHashMap<String, String>();
-        for (var detail : row.calculation().details()) {
+        for (var detail : commissionDetails) {
             var trace = detail.trace();
             var line = detail.sourceLineId();
             if (line == null || line.isBlank()) continue;
@@ -343,7 +391,7 @@ public final class HrPayrollPerformanceExportService {
             if (!commissionCities.containsKey(line)) commissionCities.put(line, city);
             else if (!Objects.equals(commissionCities.get(line), city)) commissionCities.put(line, null);
         }
-        for (var detail : row.calculation().details()) {
+        for (var detail : commissionDetails) {
             var product = detail.trace() == null ? null : detail.trace().product();
             String code = product == null ? "OTHER" : category(product.categoryId(), categories);
             var amount = buckets.get(code);
@@ -357,7 +405,9 @@ public final class HrPayrollPerformanceExportService {
         else {
             var detailsTotal = buckets.values().stream().map(a -> a.commission).reduce(BigDecimal.ZERO, BigDecimal::add);
             var adjustment = row.calculation().commission().subtract(detailsTotal);
-            if (adjustment.signum() != 0) issues.add("提成调整 " + money(adjustment).toPlainString() + " 元，已计入总提成，未分摊到品类");
+            if (adjustment.signum() != 0) issues.add(savedDetails == null
+                    ? "工资快照缺少提成明细，提成合计沿用工资快照，未分摊到品类"
+                    : "提成调整 " + money(adjustment).toPlainString() + " 元，已计入总提成，未分摊到品类");
         }
         if (buckets.get("OTHER").sales.signum() != 0 || buckets.get("OTHER").receipts.signum() != 0)
             issues.add("其他品类销售及回款包含在总额中，详见品类业绩明细");
