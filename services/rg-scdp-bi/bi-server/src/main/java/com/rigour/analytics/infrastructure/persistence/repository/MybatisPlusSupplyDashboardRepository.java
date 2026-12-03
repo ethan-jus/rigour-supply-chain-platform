@@ -173,11 +173,7 @@ public class MybatisPlusSupplyDashboardRepository
                         .map(MybatisPlusSupplyDashboardRepository::trend).toList(),
                 mapper.citySalesRanking(tenantId, from, to, region, owner, customer, source).stream()
                         .map(MybatisPlusSupplyDashboardRepository::ranking).toList(),
-                includeReceipts
-                        ? mapper.operatingReceiptDays(tenantId, from, to, region, owner, customer, source).stream()
-                                .map(row -> new CityReceiptDay(text(row, "receiptDay"), text(row, "regionCode"),
-                                        text(row, "regionName"), decimal(row, "receiptAmount"))).toList()
-                        : List.of(),
+                includeReceipts ? operatingReceiptDays(tenantId, filter) : List.of(),
                 comparison || category != null ? null
                         : retention(mapper.customerRetention(tenantId, from, to, region, owner, customer, source)),
                 goalValues.isEmpty() ? List.of() : targets.cityGoals(tenantId, goalValues, region),
@@ -185,6 +181,14 @@ public class MybatisPlusSupplyDashboardRepository
                         ? targets.completions(tenantId, filter, "CITY", departmentGoals) : List.of(),
                 mapper.operatingOverviewFreshness(tenantId).stream()
                         .map(MybatisPlusSupplyDashboardRepository::freshness).toList());
+    }
+
+    @Override
+    public List<CityReceiptDay> operatingReceiptDays(String tenantId, SupplyDashboardFilter filter) {
+        return getBaseMapper().operatingReceiptDays(tenantId, local(filter.from()), local(filter.to()),
+                        filter.regionCode(), filter.ownerStaffCode(), filter.customerTypeCode(), filter.sourceSystemCode())
+                .stream().map(row -> new CityReceiptDay(text(row, "receiptDay"), text(row, "regionCode"),
+                        text(row, "regionName"), decimal(row, "receiptAmount"))).toList();
     }
 
     @Override
