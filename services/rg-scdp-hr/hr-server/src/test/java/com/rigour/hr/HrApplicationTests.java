@@ -1658,6 +1658,22 @@ class HrApplicationTests {
         assertThat(payroll.payrollDepartmentAt(tenant, "E1", transferDay)).isNull();
         assertThat(payroll.payrollDepartmentsAt(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
                 entry, fixture.first(), beforeTransfer, fixture.first()));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, dates))
+                .containsEntry(beforeEntry, new HrPayrollStore.DepartmentEvidence(null, 0, false, true))
+                .containsEntry(onTransfer, new HrPayrollStore.DepartmentEvidence(null, 2, false))
+                .doesNotContainKey(missing);
+
+        var leaveTime = nextStart.plusDays(3).plusHours(8);
+        jdbcTemplate.update("UPDATE hr_employee SET employment_status='LEFT',leave_date=? WHERE tenant_id=? AND employee_code='E1'",
+                leaveTime, tenant);
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1' AND effective_from=?",
+                leaveTime, tenant, nextStart);
+        var leaveDay = new HrPayrollStore.DepartmentDate("E1", transferDay.plusDays(3));
+        var afterLeave = new HrPayrollStore.DepartmentDate("E1", transferDay.plusDays(4));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(leaveDay, afterLeave)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        leaveDay, new HrPayrollStore.DepartmentEvidence(fixture.next(), 1, false),
+                        afterLeave, new HrPayrollStore.DepartmentEvidence(null, 0, true)));
     }
 
     @Test
@@ -1684,6 +1700,129 @@ class HrApplicationTests {
         assertThat(payroll.payrollDepartmentAt(rehired.tenant(), "E1", monthEnd)).isNull();
         assertThat(payroll.preparationDepartments(rehired.tenant(), List.of("E1"), "2026-10", monthEnd))
                 .isEmpty();
+    }
+
+    @Test
+    void exactOrderTimeSeparatesSameDayTransfersAndRejectsTrueOverlaps() {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var fixture = latePayrollAssignment(entry, entry);
+        String tenant = fixture.tenant();
+        var transfer = LocalDateTime.parse("2026-09-16T05:12:08.123456");
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1'",
+                transfer, tenant);
+        addPayrollAssignment(tenant, fixture.next(), transfer, null, "transfer");
+        var day = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 9, 16));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(day)).get(day).departmentCount()).isEqualTo(2);
+        var justBefore = new HrPayrollStore.DepartmentInstant("E1", transfer.minusNanos(1_000));
+        var atTransfer = new HrPayrollStore.DepartmentInstant("E1", transfer);
+        var overlappingTime = new HrPayrollStore.DepartmentInstant("E1", transfer.plusHours(1));
+        var dates = List.of(justBefore, atTransfer, overlappingTime);
+        assertThat(payroll.payrollDepartmentsAtOrderTime(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                justBefore, fixture.first(), atTransfer, fixture.next(), overlappingTime, fixture.next()));
+        assertThat(payroll.payrollDepartmentsAtOrderTime(UUID.randomUUID().toString(), dates)).isEmpty();
+
+        addPayrollAssignment(tenant, fixture.first(), transfer.plusMinutes(30), transfer.plusHours(2), "overlap");
+        assertThat(payroll.payrollDepartmentsAtOrderTime(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                justBefore, fixture.first(), atTransfer, fixture.next()));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ROSTER_IMPORT", "SHIFTED_UPDATE", "DUPLICATE_CREATION",
+            "COMPETING_REGISTRATION", "WRONG_ACTOR", "REHIRE", "OUTSIDE_LEGACY_BATCH"})
+    void payrollAcceptsOnlyUniqueAuditedLegacyRosterRegistration(String scenario) {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var registration = LocalDateTime.parse("2026-09-16T02:18:20.125000");
+        if (scenario.equals("OUTSIDE_LEGACY_BATCH")) registration = registration.plusDays(1);
+        var fixture = latePayrollAssignment(entry, registration);
+        String tenant = fixture.tenant();
+        var localAudit = registration.plusHours(8).plusNanos(850_000);
+        if (scenario.equals("SHIFTED_UPDATE")) {
+            payrollOrgEvent(tenant, 1, "EMPLOYEE_CREATE", "onboarding", registration.minusDays(2).toString());
+            payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "registration", localAudit.toString());
+        } else {
+            String actor = scenario.equals("WRONG_ACTOR") ? "unrelated" : "registration";
+            payrollOrgEvent(tenant, 1, "EMPLOYEE_ROSTER_IMPORT", actor, localAudit.toString());
+            payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "profile-update", registration.plusDays(7).toString());
+        }
+        if (scenario.equals("DUPLICATE_CREATION"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_CREATE", "external-source", registration.plusDays(10).toString());
+        if (scenario.equals("COMPETING_REGISTRATION"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_UPDATE", "registration", registration.plusSeconds(1).toString());
+        if (scenario.equals("REHIRE"))
+            addPayrollAssignment(tenant, fixture.next(), entry.minusMonths(3), entry.minusMonths(1), "earlier-actor");
+
+        var entryDay = LocalDate.of(2026, 8, 3);
+        var beforeEntry = new HrPayrollStore.DepartmentDate("E1", entryDay.minusDays(1));
+        var onEntry = new HrPayrollStore.DepartmentDate("E1", entryDay);
+        var historicalOrder = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 9, 10));
+        Long expectedDepartment = scenario.equals("ROSTER_IMPORT") ? fixture.first() : null;
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", beforeEntry.date())).isNull();
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", onEntry.date())).isEqualTo(expectedDepartment);
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", historicalOrder.date())).isEqualTo(expectedDepartment);
+        var matches = payroll.payrollDepartmentEvidenceAt(tenant, List.of(beforeEntry, onEntry, historicalOrder));
+        assertThat(matches.get(beforeEntry).departmentId()).isNull();
+        assertThat(matches.get(onEntry).departmentId()).isEqualTo(expectedDepartment);
+        assertThat(matches.get(historicalOrder).departmentId()).isEqualTo(expectedDepartment);
+
+        var stored = jdbcTemplate.queryForObject("""
+                SELECT effective_from FROM hr_employee_assignment
+                WHERE tenant_id=? AND employee_code='E1' AND department_id=?
+                """, LocalDateTime.class, tenant, fixture.first());
+        assertThat(stored).isEqualTo(registration);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"VERIFIED", "ACTIVE", "HAS_ASSIGNMENT", "WRONG_SOURCE",
+            "WRONG_SOURCE_ENTRY", "WRONG_HIRE_SERIAL", "WRONG_LEAVE_SERIAL", "DUPLICATE_DEPARTMENT", "DUPLICATE_IMPORT",
+            "PREHIRE_ORDER", "POST_LEAVE_ORDER", "OTHER_IMPORT_DATE", "SOURCE_REWRITTEN"})
+    void onlyCommissionReadsAuditedRosterCityForFormerEmployeesWithNoAssignments(String scenario) {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var leave = LocalDateTime.parse("2026-09-06T08:00:00");
+        var fixture = latePayrollAssignment(entry, LocalDateTime.parse("2026-09-16T02:18:20.125000"));
+        String tenant = fixture.tenant();
+        var excelEpoch = LocalDate.of(1899, 12, 30);
+        long hireSerial = excelEpoch.until(LocalDate.of(2026, 8, 3), java.time.temporal.ChronoUnit.DAYS);
+        long leaveSerial = excelEpoch.until(LocalDate.of(2026, 9, 6), java.time.temporal.ChronoUnit.DAYS);
+        if (!scenario.equals("HAS_ASSIGNMENT"))
+            jdbcTemplate.update("DELETE FROM hr_employee_assignment WHERE tenant_id=?", tenant);
+        jdbcTemplate.update("UPDATE hr_department SET department_name='东莞市' WHERE tenant_id=? AND id=?",
+                tenant, fixture.first());
+        jdbcTemplate.update("""
+                UPDATE hr_employee SET employment_status=?,leave_date=?,department_id=?,city_name='金华',
+                  source_system=?,source_created_at=?,source_payload_json=JSON_OBJECT('城市','东莞','入职日期',?,'离职日期',?)
+                WHERE tenant_id=? AND employee_code='E1'
+                """, scenario.equals("ACTIVE") ? "ACTIVE" : "LEFT", scenario.equals("ACTIVE") ? null : leave,
+                fixture.next(), scenario.equals("WRONG_SOURCE") ? "DINGHUOBAO" : "FEISHU",
+                scenario.equals("WRONG_SOURCE_ENTRY") ? entry.plusDays(1) : entry,
+                scenario.equals("WRONG_HIRE_SERIAL") ? hireSerial + 1 : hireSerial,
+                scenario.equals("WRONG_LEAVE_SERIAL") ? leaveSerial + 1 : leaveSerial, tenant);
+        payrollOrgEvent(tenant, 1, "EMPLOYEE_ROSTER_IMPORT", "roster",
+                scenario.equals("OTHER_IMPORT_DATE") ? "2026-09-17T10:18:20" : "2026-09-16T10:18:20");
+        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "profile", "2026-10-02T02:00:00");
+        if (scenario.equals("DUPLICATE_IMPORT"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_CREATE", "source", "2026-10-03T02:00:00");
+        if (scenario.equals("SOURCE_REWRITTEN"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_UPDATE", "source", "2026-10-03T02:00:00");
+        if (scenario.equals("DUPLICATE_DEPARTMENT"))
+            jdbcTemplate.update("UPDATE hr_department SET department_name='东莞' WHERE tenant_id=? AND id=?",
+                    tenant, fixture.next());
+        var orderDate = switch (scenario) {
+            case "PREHIRE_ORDER" -> LocalDate.of(2026, 8, 2);
+            case "POST_LEAVE_ORDER" -> LocalDate.of(2026, 9, 7);
+            default -> LocalDate.of(2026, 8, 20);
+        };
+        var key = new HrPayrollStore.DepartmentDate("E1", orderDate);
+
+        var actual = payroll.commissionRosterDepartments(tenant, List.of(key));
+        if (scenario.equals("VERIFIED")) {
+            assertThat(actual).containsExactlyEntriesOf(Map.of(key,
+                    new HrPayrollStore.CommissionRosterDepartment(fixture.first(), "东莞")));
+            assertThat(payroll.commissionRosterDepartments(UUID.randomUUID().toString(), List.of(key))).isEmpty();
+            assertThat(payroll.payrollDepartmentAt(tenant, "E1", orderDate)).isNull();
+            assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(key)).get(key).departmentId()).isNull();
+        } else {
+            assertThat(actual).isEmpty();
+        }
     }
 
     private record LatePayrollAssignment(String tenant, long employeeId, long first, long next) {}

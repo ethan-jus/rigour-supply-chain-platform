@@ -53,7 +53,7 @@ public final class HrPayrollCommissionReviewService {
         var assignments = payroll.rules(tenant).stream()
                 .filter(r -> "CITY_MANAGER".equals(r.data().kindCode()) && r.data().enabled()).toList();
         var computedByPayroll = new HashMap<String, ConfiguredCommissionResult>();
-        var transferredLines = new HashMap<String, Set<String>>();
+        var transferredLines = new HashMap<String, Map<String, Transfer>>();
         boolean byPaymentOwner = settlementAttribution.applies(month);
         for (int offset = 0; offset < rows.size(); offset += EXPORT_BATCH_SIZE) {
             var batch = rows.subList(offset, Math.min(offset + EXPORT_BATCH_SIZE, rows.size()));
@@ -72,7 +72,8 @@ public final class HrPayrollCommissionReviewService {
                     evidenceLines.put(collector, combined);
                 });
             }
-            var evidence = commission.exportEvidence(tenant, month, evidenceLines, assignments);
+            var settledSales = sales.values().stream().flatMap(result -> result.lines().stream()).toList();
+            var evidence = commission.exportEvidence(tenant, month, evidenceLines, assignments, settledSales);
             for (var row : batch) {
                 String code = row.employeeCode();
                 var computed = commission.calculate(tenant, employees.get(code), month,
@@ -84,26 +85,32 @@ public final class HrPayrollCommissionReviewService {
         }
         // 结清人可能在原销售之后的批次，所有已授权工资都完成试算后再比对原明细。
         return rows.stream().map(row -> compare(row, computedByPayroll.get(row.id()),
-                transferredLines.getOrDefault(row.employeeCode(), Set.of()))).toList();
+                transferredLines.getOrDefault(row.employeeCode(), Map.of()))).toList();
     }
 
+    private record Transfer(boolean released, PayrollCommissionDiagnosticView diagnostic) {}
+
     private static void recordTransfers(String recipient, ConfiguredCommissionResult computed,
-            Map<String, Set<String>> transferredLines) {
+            Map<String, Map<String, Transfer>> transferredLines) {
         for (var detail : computed.details()) {
             var original = detail.sourceEmployeeCode();
-            if ("SALES".equals(detail.recipientRoleCode()) && detail.released() != null
+            var diagnostic = computed.diagnostic(detail);
+            boolean released = detail.released() != null;
+            boolean verifiedPayer = diagnostic != null && recipient.equals(diagnostic.closingPayerCode());
+            if ("SALES".equals(detail.recipientRoleCode()) && (released || verifiedPayer)
                     && original != null && !original.equals(recipient)) {
-                transferredLines.computeIfAbsent(original, code -> new HashSet<>()).add(detail.sourceLineId());
+                transferredLines.computeIfAbsent(original, code -> new HashMap<>())
+                        .put(detail.sourceLineId(), new Transfer(released, diagnostic));
             }
         }
     }
 
     static PayrollCommissionReviewView compare(PayrollDetailView row, ConfiguredCommissionResult computed) {
-        return compare(row, computed, Set.of());
+        return compare(row, computed, Map.of());
     }
 
-    static PayrollCommissionReviewView compare(PayrollDetailView row, ConfiguredCommissionResult computed,
-            Set<String> transferredLines) {
+    private static PayrollCommissionReviewView compare(PayrollDetailView row, ConfiguredCommissionResult computed,
+            Map<String, Transfer> transferredLines) {
         var original = row.calculation().details();
         var before = original == null ? Map.<String, PayrollCommissionDetailView>of()
                 : original.stream().collect(Collectors.toMap(d -> d.sourceLineId() + "|" + d.recipientRoleCode(), d -> d));
@@ -114,15 +121,22 @@ public final class HrPayrollCommissionReviewService {
         if (original == null) issues.add("原工资缺少提成明细，差额待核对");
         for (var key : keys) {
             var old = before.get(key); var next = after.get(key); var source = next == null ? old : next;
-            boolean transferred = next == null && "SALES".equals(source.recipientRoleCode())
-                    && transferredLines.contains(source.sourceLineId());
+            var transfer = next == null && "SALES".equals(source.recipientRoleCode())
+                    ? transferredLines.get(source.sourceLineId()) : null;
+            var diagnostic = next != null ? computed.diagnostic(next)
+                    : transfer == null ? missingLine(source) : transfer.diagnostic();
+            String basis = next != null ? next.message() : transfer == null
+                    ? "当前规则不计提或已在其他工资计提，需核对原明细"
+                    : transfer.released() ? "整单结清归属其他回款人" : "整单结清归属其他回款人，当前提成仍待核对";
+            boolean releasedTransfer = transfer != null && transfer.released();
             lines.add(new PayrollCommissionReviewView.Line(source.sourceLineId(), source.recipientRoleCode(), source.orderNo(),
                     source.productName(), source.unitCode(), source.quantity(), old == null ? null : old.released(),
-                    transferred ? BigDecimal.ZERO : next == null ? null : next.released(), next == null ? null : next.ruleName(),
-                    transferred ? "整单结清归属其他回款人"
-                            : next == null ? "当前规则不计提或已在其他工资计提，需核对原明细" : next.message()));
-            if (next == null && !transferred)
-                issues.add(source.orderNo() + "：原提成行在本次结果中缺失，请核对排除项、来源及已计提状态");
+                    releasedTransfer ? BigDecimal.ZERO : next == null ? null : next.released(),
+                    next == null ? null : next.ruleName(), basis, diagnostic));
+            if (next == null && !releasedTransfer) {
+                issues.add(source.orderNo() + "：" + (transfer != null ? basis
+                        : "原提成行在本次结果中缺失，请核对排除项、来源及已计提状态"));
+            }
         }
         var adjustment = row.calculation().scheme().commissionAdjustment();
         var subtotal = computed.released().add(adjustment == null ? BigDecimal.ZERO : adjustment);
@@ -130,6 +144,14 @@ public final class HrPayrollCommissionReviewService {
         var saved = row.calculation().commission();
         return new PayrollCommissionReviewView(row.id(), row.revision(), row.month(), row.employeeCode(), row.employeeName(),
                 row.calculation().sourceFingerprint(), saved, preview, saved == null || preview == null ? null : preview.subtract(saved),
-                subtotal, List.copyOf(lines), List.copyOf(issues));
+                subtotal, List.copyOf(lines), List.copyOf(issues), computed.orderIssues());
+    }
+
+    private static PayrollCommissionDiagnosticView missingLine(PayrollCommissionDetailView saved) {
+        var trace = saved.trace();
+        return new PayrollCommissionDiagnosticView(saved.sourceEmployeeCode(), null, null, null, null,
+                trace == null ? null : trace.orderDate(), trace == null ? null : trace.fullyPaidDate(),
+                null, null, null, null, trace == null || trace.product() == null ? null : trace.product().variantCode(),
+                "SOURCE_LINE_MISSING");
     }
 }

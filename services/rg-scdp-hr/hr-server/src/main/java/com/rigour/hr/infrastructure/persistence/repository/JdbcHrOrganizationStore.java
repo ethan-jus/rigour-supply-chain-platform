@@ -2,6 +2,7 @@ package com.rigour.hr.infrastructure.persistence.repository;
 
 import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.FIRST_ASSIGNMENT;
 import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.PAYROLL_ASSIGNMENT_START;
+import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.PAYROLL_ASSIGNMENT_START_FOR_WRITE;
 import static com.rigour.hr.infrastructure.persistence.mapper.HrPayrollReferenceMapper.PAYROLL_ENTRY_DAY_START;
 
 import com.rigour.hr.api.v1.model.*;
@@ -137,7 +138,7 @@ FROM hr_employee e JOIN hr_employee_assignment a
    AND a.employee_code=e.employee_code COLLATE utf8mb4_general_ci
 WHERE e.tenant_id=? AND e.employee_code=? AND e.deleted=0 AND e.entry_date IS NOT NULL
   AND %s
-""".formatted(PAYROLL_ENTRY_DAY_START, PAYROLL_ASSIGNMENT_START, FIRST_ASSIGNMENT),
+""".formatted(PAYROLL_ENTRY_DAY_START, PAYROLL_ASSIGNMENT_START_FOR_WRITE, FIRST_ASSIGNMENT),
                 (rs, n) -> new FirstAssignmentStart(
                         rs.getLong("id"),
                         rs.getInt("revision"),

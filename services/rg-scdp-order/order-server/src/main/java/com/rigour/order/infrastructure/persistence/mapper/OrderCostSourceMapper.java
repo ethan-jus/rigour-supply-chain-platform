@@ -20,6 +20,27 @@ import java.util.List;
 
 @Mapper
 public interface OrderCostSourceMapper extends BaseMapper<InternalSalesOrderEntity> {
+    // The registration evidence is tied to the order owner and timestamp. Cast both employee
+    // codes to the connection collation because legacy order columns can have different collations.
+    String PAYROLL_ORDER_DEPARTMENT = """
+            COALESCE(a.department_id, CASE
+                WHEN CAST(o.register_employee_code AS CHAR(50)) = CAST(o.owner_employee_code AS CHAR(50))
+                 AND o.register_order_date = o.order_date
+                 AND (a.employee_code IS NULL
+                      OR CAST(a.employee_code AS CHAR(50)) = CAST(o.owner_employee_code AS CHAR(50)))
+                THEN o.register_department_id
+            END)
+            """;
+
+    // Integration appends and preserves this dedicated CRM-generated line only when the DHB seller
+    // is absent and no owner was already assigned. A frozen owner is separately verified evidence.
+    String UNVERIFIED_PAYROLL_ORIGINAL_OWNER = """
+            CASE WHEN NULLIF(TRIM(a.employee_code),'') IS NULL
+                   AND o.source_system_code='DINGHUOBAO' AND o.synced_by='系统自动同步'
+                   AND REGEXP_LIKE(o.remark,'^订货宝订单未设置业务员，按.+城市负责人默认归属：.+$','m')
+                 THEN 1 ELSE 0 END
+            """;
+
     @Select(
 """
 SELECT CONCAT('PAYMENT:',p.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
@@ -147,7 +168,9 @@ WITH scoped AS (
  WHERE f.tenant_id=#{tenant} AND f.deleted=0 AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;#{until} GROUP BY f.order_id
 )
 SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
- COALESCE(a.employee_code,o.owner_employee_code) employeeCode,COALESCE(a.region_code,o.region_code) cityCode,a.department_id departmentId,
+ COALESCE(a.employee_code,o.owner_employee_code) employeeCode,COALESCE(a.region_code,o.region_code) cityCode,
+ """ + PAYROLL_ORDER_DEPARTMENT + """
+ AS departmentId,
  l.product_id productId,l.product_variant_id productVariantId,l.product_name_snapshot productName,l.unit_code unitCode,
  DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) orderDate,l.quantity,l.line_amount lineAmount,
  SUM(l.line_amount) OVER(PARTITION BY o.id) orderLineTotal,o.payable_amount orderAmount,
@@ -161,7 +184,7 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
        AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
        AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
            WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus
+      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus,o.order_date orderAtUtc
 FROM scoped o JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
 LEFT JOIN paid ON paid.order_id=o.id LEFT JOIN refunds ON refunds.order_id=o.id
@@ -217,9 +240,12 @@ WITH requested AS (
         <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
 ), scoped AS (
     SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.data_quality_status_code,
-           a.department_id AS original_department_id,
+""" + PAYROLL_ORDER_DEPARTMENT + """
+           AS original_department_id,
            COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
-           COALESCE(a.region_code,o.region_code) AS order_city_code
+           COALESCE(a.region_code,o.region_code) AS order_city_code,
+""" + UNVERIFIED_PAYROLL_ORIGINAL_OWNER + """
+           AS unverified_payroll_original_owner
     FROM candidate_orders c
     JOIN order_sales_order o ON o.id=c.order_id AND o.tenant_id=#{tenant}
     LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
@@ -274,7 +300,8 @@ WITH requested AS (
     WHERE c.owner_code IS NULL OR c.owner_evidence IS NULL OR c.raw_owner_code&lt;&gt;c.owner_code
     GROUP BY c.order_id,e.slot
 )
-SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS originalEmployeeCode,
+SELECT o.id AS orderId,o.order_no AS orderNo,
+       CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_employee_code END AS originalEmployeeCode,
        CAST(p.id AS CHAR) AS paymentId,p.payment_no AS paymentNo,
        CASE WHEN p.owner_evidence IS NOT NULL THEN p.owner_code END AS paymentOwnerCode,
        CASE WHEN p.owner_evidence IS NOT NULL AND p.owner_code IS NOT NULL THEN p.owner_name END AS paymentOwnerName,
@@ -307,7 +334,9 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
        END AS qualityStatus,
        o.order_city_code AS orderCityCode,TRIM(e.employee_code) AS requestedEmployeeCode,
        DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) AS orderDate,
-       o.original_department_id AS originalDepartmentId,p.cumulative AS verifiedPaidAmount
+       CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_department_id END AS originalDepartmentId,
+       p.cumulative AS verifiedPaidAmount,o.order_date AS orderAtUtc,
+       CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode
 FROM scoped o
 JOIN settled p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
 JOIN requested e ON
@@ -369,7 +398,9 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             String requestedEmployeeCode,
             LocalDate orderDate,
             Long originalDepartmentId,
-            BigDecimal verifiedPaidAmount) {}
+            BigDecimal verifiedPaidAmount,
+            LocalDateTime orderAtUtc,
+            String bookedEmployeeCode) {}
 
     record PayrollProductLine(
             long orderId,

@@ -218,8 +218,13 @@ class JdbcOrderRegisterStoreMySqlTest {
         String connector = UUID.randomUUID().toString();
         long orderId = order(tenant, "PAYROLL-OWNER", 1L, "C1", "交接客户", "HZ",
                 "A", "录入人员", "2026-09-01T00:00:00Z", 10000, 0);
-        jdbc.update("UPDATE order_sales_order SET order_status_code='SUBMITTED',data_quality_status_code='COMPLETE' WHERE id=?",
-                orderId);
+        jdbc.update("""
+                UPDATE order_sales_order
+                SET order_status_code='SUBMITTED',data_quality_status_code='COMPLETE',
+                    register_assignment_id=1,register_employee_code=owner_employee_code,
+                    register_order_date=order_date,register_department_id=23
+                WHERE tenant_id=? AND id=?
+                """, tenant, orderId);
         insertLine(tenant, orderId, 1, "台呢", "10000");
         insertPayment(tenant, "PAYROLL-A", orderId, "2026-09-20T04:00:00Z", 9000, "CHECKED", null);
         insertPayment(tenant, "PAYROLL-UNCHECKED", orderId, "2026-09-25T04:00:00Z", 2000, "RECEIVED", null);
@@ -271,6 +276,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(lineBatch.get("A")).singleElement().satisfies(line -> {
             assertThat(line.orderId()).isEqualTo(Long.toString(orderId));
             assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+            assertThat(line.departmentId()).isEqualTo(23L);
         });
         assertThat(repository.payrollSettlements(tenant, "B", october, octoberEnd))
                 .singleElement()
@@ -279,6 +285,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                             assertThat(settlement.orderAmount()).isEqualByComparingTo("10000");
                             assertThat(settlement.orderCityCode()).isEqualTo("HZ");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("A");
+                            assertThat(settlement.originalDepartmentId()).isEqualTo(23L);
                             assertThat(settlement.paymentOwnerCode()).isEqualTo("B");
                             assertThat(settlement.paymentOwnerName()).isEqualTo("李四");
                             assertThat(settlement.paymentOwnerEvidence()).isEqualTo("首次同步客户归属");
@@ -319,6 +326,69 @@ class JdbcOrderRegisterStoreMySqlTest {
             assertThat(jdbc.queryForObject("SELECT paid_amount FROM order_payment_record WHERE id=?",java.math.BigDecimal.class,id)).isEqualByComparingTo("100");
             org.assertj.core.api.Assertions.assertThatThrownBy(()->resolver.requireStableBasis(tenant,id,1L,Instant.parse("2026-09-03T00:00:00Z"))).hasMessageContaining("归属已确认");
         }
+    }
+
+    @Test
+    void cityDefaultOrderKeepsVerifiedCollectionWhileSalesEvidenceRequiresReview() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        long orderId = order(tenant, "DHB-DEFAULT", 1L, "C1", "来源客户", "NB", "CITY-MANAGER", "城市负责人",
+                "2026-11-04T03:00:00Z", 156, 0);
+        jdbc.update("""
+                UPDATE order_sales_order
+                SET order_status_code='SUBMITTED',data_quality_status_code='COMPLETE',source_system_code='DINGHUOBAO',
+                    synced_by='系统自动同步',register_assignment_id=1,register_employee_code=owner_employee_code,
+                    register_order_date=order_date,register_department_id=23,remark=?
+                WHERE tenant_id=? AND id=?
+                """, "来源业务说明\n订货宝订单未设置业务员，按宁波市城市负责人默认归属：城市负责人", tenant, orderId);
+        insertLine(tenant, orderId, 1, "方便面", "156");
+        insertPayment(tenant, "DHB-CLOSED", orderId, "2026-11-18T02:00:00Z", 156, "CHECKED", null);
+        jdbc.update("UPDATE order_payment_record SET payment_owner_code='PAYER',payment_owner_name='结清回款人',"
+                + "payment_owner_evidence='人工核实' WHERE tenant_id=? AND order_id=?", tenant, orderId);
+
+        var config = new MybatisConfiguration();
+        config.addMapper(OrderCostSourceMapper.class);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(jdbc.getDataSource());
+        factory.setConfiguration(config);
+        var mapper = new SqlSessionTemplate(factory.getObject()).getMapper(OrderCostSourceMapper.class);
+        var repository = new MybatisPlusOrderCostSourceRepository(mapper, null);
+        var november = LocalDate.of(2026, 11, 1);
+        var through = november.withDayOfMonth(30);
+        assertThat(repository.payrollLines(tenant, "CITY-MANAGER", null, through)).singleElement().satisfies(line -> {
+            assertThat(line.employeeCode()).isEqualTo("CITY-MANAGER");
+            assertThat(line.departmentId()).isEqualTo(23L);
+            assertThat(line.cityCode()).isEqualTo("NB");
+        });
+        var result = repository.payrollSettlements(tenant, "PAYER", november, through);
+        assertThat(repository.payrollSettlementsBatch(tenant, List.of("CITY-MANAGER", "PAYER"), november, through))
+                .containsEntry("CITY-MANAGER", List.of()).containsEntry("PAYER", result);
+        assertThat(result).singleElement().satisfies(settlement -> {
+            assertThat(settlement.originalEmployeeCode()).isNull();
+            assertThat(settlement.originalDepartmentId()).isNull();
+            assertThat(settlement.bookedEmployeeCode()).isEqualTo("CITY-MANAGER");
+            assertThat(settlement.orderCityCode()).isEqualTo("NB");
+            assertThat(settlement.paymentOwnerCode()).isEqualTo("PAYER");
+            assertThat(settlement.paymentOwnerEvidence()).isEqualTo("人工核实");
+            assertThat(settlement.orderAmount()).isEqualByComparingTo("156");
+            assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("156");
+            assertThat(settlement.qualityStatus()).isEqualTo("COMPLETE");
+            assertThat(settlement.lines()).hasSize(1);
+        });
+
+        jdbc.update("""
+                INSERT INTO order_attribution_snapshot(tenant_id,order_id,state,employee_code,employee_name,
+                    department_id,department_name,department_path,region_code,region_path,source_version,
+                    customer_revision,employee_revision,organization_version,resolved_at,frozen_at,revision)
+                VALUES(?,?,'FROZEN','VERIFIED-SELLER','核定销售',7,'宁波市','[]','NB','[]','REVIEW:test',
+                    0,0,0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),1)
+                """, tenant, orderId);
+        assertThat(repository.payrollSettlements(tenant, "PAYER", november, through)).singleElement().satisfies(settlement -> {
+            assertThat(settlement.originalEmployeeCode()).isEqualTo("VERIFIED-SELLER");
+            assertThat(settlement.originalDepartmentId()).isEqualTo(7L);
+            assertThat(settlement.bookedEmployeeCode()).isNull();
+            assertThat(settlement.paymentOwnerCode()).isEqualTo("PAYER");
+            assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("156");
+        });
     }
 
     @Test

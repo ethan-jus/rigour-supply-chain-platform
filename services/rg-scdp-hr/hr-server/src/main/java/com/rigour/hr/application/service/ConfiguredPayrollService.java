@@ -4,6 +4,7 @@ import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.*;
 import com.rigour.hr.domain.payroll.*;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
+import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import com.rigour.sales.api.v1.model.SalesPayrollEvidenceView;
 
 import org.springframework.stereotype.Service;
@@ -286,7 +287,8 @@ public class ConfiguredPayrollService {
             historyEmployees.add(e.employeeCode());
             if (usesSettlementOwner)
                 settlement.rows().stream()
-                        .map(row -> row.originalEmployeeCode())
+                        .map(row -> row.originalEmployeeCode() == null || row.originalEmployeeCode().isBlank()
+                                ? row.bookedEmployeeCode() : row.originalEmployeeCode())
                         .filter(code -> code != null && !code.isBlank())
                         .forEach(historyEmployees::add);
             var legacyOrders =
@@ -501,19 +503,11 @@ public class ConfiguredPayrollService {
                     if (!exempt
                             && !targetManuallySet
                             && p.processProtectionDays() != null
-                            && e.entryDate() != null) {
-                        long employedDays =
-                                month.atDay(1)
-                                        .datesUntil(month.atEndOfMonth().plusDays(1))
-                                        .filter(
-                                                d ->
-                                                        !d.isBefore(e.entryDate())
-                                                                && (e.leaveDate() == null
-                                                                        || !d.isAfter(
-                                                                                e.leaveDate())))
-                                        .count();
+                            && stage == 1) {
+                        // 仅按入职日起算首月目标。离职日不缩减当月回款目标。
+                        int targetDays = month.lengthOfMonth() - e.entryDate().getDayOfMonth() + 1;
                         target =
-                                target.multiply(BigDecimal.valueOf(employedDays))
+                                target.multiply(BigDecimal.valueOf(targetDays))
                                         .divide(
                                                 BigDecimal.valueOf(month.lengthOfMonth()),
                                                 2,
@@ -1024,7 +1018,7 @@ public class ConfiguredPayrollService {
                 selected,
                 monthly,
                 input,
-                facts,
+                facts.stream().map(OrderPayrollLineView::withoutOrderAtUtc).toList(),
                 evidence,
                 allAssignments,
                 relevantReleases,
@@ -1040,7 +1034,10 @@ public class ConfiguredPayrollService {
                 metricResults);
         String fingerprint = settlement == null
                 ? hash(fingerprintInputs)
-                : hash(List.of(fingerprintInputs, settlement));
+                // 补充查询证据不改变确认哈希结构，实际计算结论仍参与校验。
+                : hash(List.of(fingerprintInputs, new PayrollSettlementAttribution.Result(settlement.amount(),
+                        settlement.evidence(), settlement.issues(), settlement.rows().stream()
+                                .map(OrderPayrollSettlementView::forPayrollFingerprint).toList())));
         return new PayrollCalculationView(
                 base,
                 performance,
@@ -1051,7 +1048,7 @@ public class ConfiguredPayrollService {
                 gross,
                 net,
                 List.copyOf(new LinkedHashSet<>(issues)),
-                commission.details(),
+                commission.detailsWithDiagnostics(),
                 List.of(),
                 input,
                 fingerprint,

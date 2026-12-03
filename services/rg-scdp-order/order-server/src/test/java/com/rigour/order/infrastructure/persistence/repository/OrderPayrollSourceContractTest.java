@@ -63,7 +63,8 @@ public class OrderPayrollSourceContractTest {
                         + " VARCHAR(50),order_status_code VARCHAR(20),order_date"
                         + " TIMESTAMP,payable_amount DECIMAL(18,2),paid_amount"
                         + " DECIMAL(18,2),data_quality_status_code VARCHAR(30),deleted"
-                        + " INT,source_system_code VARCHAR(30))");
+                        + " INT,source_system_code VARCHAR(30),register_employee_code VARCHAR(50),"
+                        + "register_order_date TIMESTAMP(6),register_department_id BIGINT,synced_by VARCHAR(50),remark VARCHAR(1000))");
         jdbc.execute(
                 "CREATE TABLE order_sales_order_line(id BIGINT,tenant_id VARCHAR(36),order_id"
                     + " BIGINT,product_id BIGINT,product_variant_id BIGINT,product_name_snapshot"
@@ -102,7 +103,9 @@ public class OrderPayrollSourceContractTest {
         mapper = new SqlSessionTemplate(factory.getObject()).getMapper(OrderCostSourceMapper.class);
         repository = new MybatisPlusOrderCostSourceRepository(mapper, null);
         jdbc.update(
-                "INSERT INTO order_sales_order"
+                "INSERT INTO order_sales_order(id,tenant_id,order_no,owner_employee_code,region_code,"
+                        + "order_status_code,order_date,payable_amount,paid_amount,data_quality_status_code,"
+                        + "deleted,source_system_code)"
                         + " VALUES(1,'t','ORDER-1','NEW','NEW-CITY','CONFIRMED','2026-09-01"
                         + " 02:00:00',6000,6000,'COMPLETE',0,NULL)");
         jdbc.update(
@@ -148,6 +151,43 @@ public class OrderPayrollSourceContractTest {
                         mapper.payrollLines(
                                 "other", "ORIGINAL", null, LocalDateTime.of(2026, 10, 31, 16, 0)))
                 .isEmpty();
+    }
+
+    @Test
+    void bothPayrollSourcesReturnTheVerifiedDepartmentAtTheTimeOfTheOrder() {
+        paymentOwner(2, "CLOSER", "CONFIRMED");
+        jdbc.update("""
+                UPDATE order_sales_order
+                SET source_system_code='DHB',register_employee_code=owner_employee_code,
+                    register_order_date=order_date,register_department_id=9
+                """);
+
+        assertPayrollDepartment("ORIGINAL", 7L);
+        jdbc.update("UPDATE order_attribution_snapshot SET department_id=NULL");
+        assertPayrollDepartment("ORIGINAL", null);
+
+        jdbc.update("DELETE FROM order_attribution_snapshot");
+        assertPayrollDepartment("NEW", 9L);
+
+        jdbc.update("UPDATE order_sales_order SET register_order_date='2026-09-01 02:00:00.000001'");
+        assertPayrollDepartment("NEW", null);
+        jdbc.update("UPDATE order_sales_order SET register_order_date=order_date,register_employee_code='OTHER'");
+        assertPayrollDepartment("NEW", null);
+    }
+
+    private void assertPayrollDepartment(String originalEmployee, Long originalDepartment) {
+        var lines = mapper.payrollLines("t", originalEmployee, null, LocalDateTime.of(2026, 10, 31, 16, 0));
+        assertThat(lines).hasSize(2).allSatisfy(line -> {
+            assertThat(line.employeeCode()).isEqualTo(originalEmployee);
+            assertThat(line.departmentId()).isEqualTo(originalDepartment);
+            assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+        });
+        assertThat(settlements("t", "CLOSER", 10)).singleElement().satisfies(settlement -> {
+            assertThat(settlement.originalEmployeeCode()).isEqualTo(originalEmployee);
+            assertThat(settlement.originalDepartmentId()).isEqualTo(originalDepartment);
+            assertThat(settlement.paymentOwnerCode()).isEqualTo("CLOSER");
+            assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+        });
     }
 
     @Test
@@ -298,6 +338,7 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("ORIGINAL");
                             assertThat(settlement.orderCityCode()).isEqualTo("ORIGINAL-CITY");
                             assertThat(settlement.orderDate()).isEqualTo(LocalDate.of(2026, 9, 1));
+                            assertThat(settlement.orderAtUtc()).isEqualTo(LocalDateTime.of(2026, 9, 1, 2, 0));
                             assertThat(settlement.originalDepartmentId()).isEqualTo(7L);
                             assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("6000");
                             assertThat(settlement.paymentId()).isEqualTo("2");
@@ -338,6 +379,41 @@ public class OrderPayrollSourceContractTest {
                     assertThat(settlement.orderCityCode()).isEqualTo("NEW-CITY");
                     assertThat(settlement.qualityStatus()).isEqualTo("ATTRIBUTION_PENDING");
                 });
+    }
+
+    @Test
+    void cityManagerDefaultIsNotSalesEvidenceWithoutAConfirmedSnapshot() {
+        paymentOwner(1, "A", "CONFIRMED");
+        paymentOwner(2, "B", "CONFIRMED");
+        jdbc.update("DELETE FROM order_attribution_snapshot WHERE tenant_id='t' AND order_id=1");
+        String defaultNote = "订货宝订单未设置业务员，按宁波市城市负责人默认归属：城市负责人";
+        jdbc.update("""
+                UPDATE order_sales_order SET source_system_code='DINGHUOBAO',synced_by='系统自动同步',
+                  register_employee_code=owner_employee_code,register_order_date=order_date,
+                  register_department_id=23,remark=? WHERE tenant_id='t' AND id=1
+                """, "客户备注仅引用：" + defaultNote);
+        assertThat(settlements("t", "B", 10)).singleElement().satisfies(row -> {
+            assertThat(row.originalEmployeeCode()).isEqualTo("NEW");
+            assertThat(row.originalDepartmentId()).isEqualTo(23L);
+            assertThat(row.bookedEmployeeCode()).isNull();
+        });
+        jdbc.update("UPDATE order_sales_order SET remark=? WHERE tenant_id='t' AND id=1", "保留业务备注\n" + defaultNote);
+        assertThat(settlements("t", "B", 10)).singleElement().satisfies(row -> {
+            assertThat(row.originalEmployeeCode()).isNull();
+            assertThat(row.originalDepartmentId()).isNull();
+            assertThat(row.bookedEmployeeCode()).isEqualTo("NEW");
+            assertThat(row.qualityStatus()).isEqualTo("COMPLETE");
+            assertThat(row.paymentOwnerCode()).isEqualTo("B");
+            assertThat(row.verifiedPaidAmount()).isEqualByComparingTo("6000");
+            assertThat(row.orderCityCode()).isEqualTo("NEW-CITY");
+        });
+        jdbc.update("INSERT INTO order_attribution_snapshot VALUES('t',1,'VERIFIED','NEW-CITY',7,'FROZEN')");
+        assertThat(settlements("t", "B", 10)).singleElement().satisfies(row -> {
+            assertThat(row.originalEmployeeCode()).isEqualTo("VERIFIED");
+            assertThat(row.originalDepartmentId()).isEqualTo(7L);
+            assertThat(row.bookedEmployeeCode()).isNull();
+            assertThat(row.paymentOwnerCode()).isEqualTo("B");
+        });
     }
 
     @Test
@@ -421,7 +497,9 @@ public class OrderPayrollSourceContractTest {
     @Test
     void batchLinesIncludeMonthSalesOldOrdersPaidThisMonthAndSelectedArchiveOrders() {
         jdbc.update("""
-                INSERT INTO order_sales_order VALUES
+                INSERT INTO order_sales_order(id,tenant_id,order_no,owner_employee_code,region_code,
+                    order_status_code,order_date,payable_amount,paid_amount,data_quality_status_code,
+                    deleted,source_system_code) VALUES
                  (2,'t','CURRENT','B','CITY-B','CONFIRMED','2026-10-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
                  (3,'t','ARCHIVE','B','CITY-B','CONFIRMED','2026-08-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
                  (4,'t','OLD-IRRELEVANT','B','CITY-B','CONFIRMED','2026-08-15 02:00:00',1000,0,'COMPLETE',0,'DINGHUOBAO'),
@@ -440,6 +518,8 @@ public class OrderPayrollSourceContractTest {
         assertThat(batch.get("ORIGINAL")).isEqualTo(repository.payrollLines("t", "ORIGINAL", null, through));
         assertThat(batch.get("NEW")).isEmpty();
         assertThat(batch.get("B")).extracting(OrderPayrollLineView::orderNo).containsExactly("CURRENT", "ARCHIVE");
+        assertThat(batch.get("B")).extracting(OrderPayrollLineView::orderAtUtc)
+                .containsExactly(LocalDateTime.of(2026, 10, 15, 2, 0), LocalDateTime.of(2026, 8, 15, 2, 0));
     }
 
     @Test

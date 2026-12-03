@@ -8,6 +8,7 @@ import com.rigour.shared.context.*;
 import org.junit.jupiter.api.*;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
@@ -97,10 +98,18 @@ class HrPayrollCommissionReviewServiceTest {
         var empty = new ConfiguredCommissionResult(BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of());
         when(engine.calculate(eq(tenant), any(), eq(month), any(), anyList(), anyList(), anyList(), isNull(), any()))
                 .thenReturn(empty);
+        var diagnostic = new PayrollCommissionDiagnosticView("E0", "E20", "E20", 1L, "ORDER_ATTRIBUTION",
+                order.orderDate(), order.fullyPaidDate(), order.fullyPaidDate(), "v1", 1, "R1", "SKU1", null);
+        var pendingDiagnosis = new PayrollCommissionDiagnosticView("E0", "E20", "E20", 1L, "ORDER_ATTRIBUTION",
+                order.orderDate(), order.fullyPaidDate(), order.fullyPaidDate(), "v1", 1, "R1", "SKU1",
+                "PRODUCT_STANDARD_UNCONFIGURED");
+        var key = new ConfiguredCommissionResult.LineKey("41", "SALES");
         when(engine.calculate(eq(tenant), argThat(employee -> employee != null && "E20".equals(employee.employeeCode())),
                 eq(month), any(), anyList(), anyList(), anyList(), isNull(), any())).thenReturn(
-                new ConfiguredCommissionResult(amount, BigDecimal.ZERO, List.of(payerLine), List.of()),
-                new ConfiguredCommissionResult(BigDecimal.ZERO, BigDecimal.ZERO, List.of(reviewLine(null)), List.of("原规则待核定")));
+                new ConfiguredCommissionResult(amount, BigDecimal.ZERO, List.of(payerLine), List.of(),
+                        Map.of(key, diagnostic), List.of()),
+                new ConfiguredCommissionResult(BigDecimal.ZERO, BigDecimal.ZERO, List.of(reviewLine(null)),
+                        List.of("原规则待核定"), Map.of(key, pendingDiagnosis), List.of()));
 
         var report = service.previewReport(query);
         assertThat(report.records()).containsExactlyElementsOf(rows);
@@ -112,6 +121,7 @@ class HrPayrollCommissionReviewServiceTest {
         assertThat(report.facts().getFirst().lines()).singleElement().satisfies(line -> {
             assertThat(line.previewAmount()).isEqualByComparingTo("0");
             assertThat(line.basis()).isEqualTo("整单结清归属其他回款人");
+            assertThat(line.diagnostic()).isEqualTo(diagnostic);
         });
         assertThat(report.facts().getLast().previewCommission()).isEqualByComparingTo("15.60");
         assertThat(report.facts().getLast().difference()).isEqualByComparingTo("15.60");
@@ -125,7 +135,11 @@ class HrPayrollCommissionReviewServiceTest {
         var legacy = service.preview(query);
         assertThat(legacy.getFirst().previewCommission()).isNull();
         assertThat(legacy.getFirst().difference()).isNull();
-        assertThat(legacy.getFirst().lines()).singleElement().satisfies(line -> assertThat(line.previewAmount()).isNull());
+        assertThat(legacy.getFirst().lines()).singleElement().satisfies(line -> {
+            assertThat(line.previewAmount()).isNull();
+            assertThat(line.basis()).contains("当前提成仍待核对");
+            assertThat(line.diagnostic()).isEqualTo(pendingDiagnosis);
+        });
         assertThat(legacy.getLast().previewCommission()).isNull();
         assertThat(legacy.getLast().issues()).contains("原规则待核定");
         verify(workflow).exportSources(query);
@@ -145,5 +159,61 @@ class HrPayrollCommissionReviewServiceTest {
         var completed = HrPayrollCommissionReviewService.compare(row, new ConfiguredCommissionResult(new BigDecimal("40"), BigDecimal.ZERO, List.of(), List.of()));
         assertThat(completed.previewCommission()).isEqualByComparingTo("40");
         assertThat(completed.difference()).isNull();
+    }
+
+    @Test void missingClosingPayerHasOrderEvidenceWithoutInventingAProductOrRecipient() {
+        var payroll = mock(HrPayrollStore.class);
+        var source = mock(HrPayrollSource.class);
+        var month = YearMonth.of(2026, 11);
+        var fullyPaid = LocalDate.of(2026, 11, 29);
+        var orderDate = LocalDate.of(2026, 11, 1);
+        var settlement = new OrderPayrollSettlementView("42", "DH.20261101.0001", "E1", "RC1", "RC1", "E2", "待核人",
+                null, fullyPaid, fullyPaid, BigDecimal.TEN, BigDecimal.ZERO, "PAYMENT_OWNER_PENDING", List.of(),
+                "C1", orderDate, 1L, BigDecimal.TEN);
+        var attributed = new PayrollSettlementAttribution(source, payroll, "2026-11")
+                .calculateBatch("t", month, Map.of("E2", List.of(settlement))).get("E2");
+        var sale = ConfiguredCommissionService.settlementSales(attributed, List.of());
+        var preview = HrPayrollCommissionReviewService.compare(new PayrollPerformanceReportFactsTest().row(),
+                new ConfiguredCommissionResult(BigDecimal.ZERO, BigDecimal.ZERO, List.of(), sale.issues(),
+                        Map.of(), sale.orderIssues()));
+
+        assertThat(preview.previewCommission()).isNull();
+        assertThat(preview.lines()).isEmpty();
+        assertThat(preview.orderIssues()).singleElement().satisfies(issue -> {
+            assertThat(issue.orderNo()).isEqualTo(settlement.orderNo());
+            assertThat(issue.diagnostic().issueCode()).isEqualTo("CLOSING_PAYER_UNVERIFIED");
+            assertThat(issue.diagnostic().originalSellerCode()).isEqualTo("E1");
+            assertThat(issue.diagnostic().closingPayerCode()).isNull();
+            assertThat(issue.diagnostic().recipientEmployeeCode()).isNull();
+            assertThat(issue.diagnostic().skuCode()).isNull();
+            assertThat(issue.diagnostic().orderDate()).isEqualTo(orderDate);
+            assertThat(issue.diagnostic().fullyPaidDate()).isEqualTo(fullyPaid);
+        });
+        assertThat(new tools.jackson.databind.json.JsonMapper().valueToTree(attributed).has("orderIssues")).isFalse();
+    }
+
+    @Test void verifiedCollectionIsPreservedWhenOriginalSellerStillNeedsReview() {
+        var payroll = mock(HrPayrollStore.class);
+        var source = mock(HrPayrollSource.class);
+        var month = YearMonth.of(2026, 11);
+        var amount = new BigDecimal("156");
+        var settlement = new OrderPayrollSettlementView("42", "DHB-DEFAULT", null, "RC1", "RC1", "E2", "回款人",
+                "人工核实", month.atDay(18), month.atDay(18), amount, BigDecimal.ZERO, "COMPLETE",
+                List.of(new OrderPayrollSettlementView.ProductLine("L1", 1L, 1L, "方便面", "BOX", BigDecimal.ONE, amount)),
+                "NB", month.atDay(9), null, amount);
+        var attributed = new PayrollSettlementAttribution(source, payroll, "2026-11")
+                .calculateBatch("t", month, Map.of("E2", List.of(settlement))).get("E2");
+        var commission = ConfiguredCommissionService.settlementSales(attributed, List.of());
+
+        assertThat(attributed.amount()).isEqualByComparingTo(amount);
+        assertThat(attributed.evidence()).singleElement().satisfies(receipt -> {
+            assertThat(receipt.paymentOwnerCode()).isEqualTo("E2");
+            assertThat(receipt.amount()).isEqualByComparingTo(amount);
+        });
+        assertThat(commission.lines()).isEmpty();
+        assertThat(commission.orderIssues()).singleElement().satisfies(issue -> {
+            assertThat(issue.diagnostic().issueCode()).isEqualTo("ORIGINAL_SALE_UNVERIFIED");
+            assertThat(issue.diagnostic().closingPayerCode()).isEqualTo("E2");
+        });
     }
 }
