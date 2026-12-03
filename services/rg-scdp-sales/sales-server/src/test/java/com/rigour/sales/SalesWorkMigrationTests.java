@@ -419,7 +419,12 @@ class SalesWorkMigrationTests {
                 """, Integer.class);
         assertThat(evidenceColumns).isEqualTo(12);
         assertThat(evidenceUniqueColumns).isEqualTo(7);
-        assertThat(migrationCount).isEqualTo(45);
+        assertThat(migrationCount).isEqualTo(46);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                  AND table_name='sales_recording_clip' AND column_name='media_duration_ms'
+                  AND data_type='bigint' AND is_nullable='YES'
+                """, Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND ((table_name='sales_location_session' AND column_name='confirmed_track')
