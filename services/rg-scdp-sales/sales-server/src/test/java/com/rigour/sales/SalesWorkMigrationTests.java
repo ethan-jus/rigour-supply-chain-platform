@@ -419,7 +419,17 @@ class SalesWorkMigrationTests {
                 """, Integer.class);
         assertThat(evidenceColumns).isEqualTo(12);
         assertThat(evidenceUniqueColumns).isEqualTo(7);
-        assertThat(migrationCount).isEqualTo(46);
+        assertThat(migrationCount).isEqualTo(47);
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
+                  AND table_name='sales_work_interruption' AND column_name='location_session_id'
+                  AND column_type='binary(16)' AND is_nullable='YES'
+                """, Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForList("""
+                SELECT column_name FROM information_schema.statistics WHERE table_schema=DATABASE()
+                  AND table_name='sales_work_interruption' AND index_name='idx_interruption_session'
+                  ORDER BY seq_in_index
+                """, String.class)).containsExactly("tenant_id", "location_session_id", "ended_at");
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_recording_clip' AND column_name='media_duration_ms'
