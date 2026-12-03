@@ -47,7 +47,14 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
                 throw new AiClientException("VOICE_RESPONSE_INVALID");
             return voice;
         } catch(org.springframework.web.client.RestClientResponseException e) {
-            throw new AiClientException(e.getStatusCode().value()==422?"VOICE_QUALITY":"VOICE_UNAVAILABLE");
+            if (e.getStatusCode().value() != 422) throw new AiClientException("VOICE_UNAVAILABLE");
+            String reason = "VOICE_QUALITY";
+            try {
+                var detail = json.readTree(e.getResponseBodyAsByteArray()).path("detail").asText("");
+                if (java.util.Set.of("VOICE_DURATION", "VOICE_MULTIPLE", "VOICE_TOO_LITTLE_SPEECH", "VOICE_INCONSISTENT").contains(detail))
+                    reason = detail;
+            } catch (RuntimeException ignored) { /* Older inference services only report a generic quality issue. */ }
+            throw new AiClientException(reason);
         } catch(AiClientException e){throw e;} catch(RuntimeException e){throw new AiClientException("VOICE_UNAVAILABLE");}
     }
 

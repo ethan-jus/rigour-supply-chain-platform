@@ -186,6 +186,22 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void permissionInterruptionEndsVisitWithoutCreatingCheckoutEvidence() {
+        var day=attendanceService.checkIn(new CheckInCommand("lost-day","client",Instant.now(),location("120.10000","30.20000"),null,"ONLINE"));
+        var visit=visitService.createVisit(new CreateVisitCommand("lost-in",day.id(),null,"MY_STORE",storeId,null,
+                location("120.10000","30.20000"),Instant.now(),"lost-in-event"));
+        var reason=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("手机定位未授权");
+        var closed=visitService.interruptVisit(visit.id(),reason);
+        assertThat(closed.endReason()).isEqualTo("PERMISSION_LOST");
+        assertThat(closed.checkedOutAt()).isNotNull();
+        assertThat(closed.resultSubmittedAt()).isNull();
+        assertThat(visitService.interruptVisit(visit.id(),reason).checkedOutAt()).isEqualTo(closed.checkedOutAt());
+        var stop=attendanceService.managementTrack(profileId,day.businessDate()).visits().getFirst();
+        assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN");
+        assertThat(stop.checkedOutAt()).isNotNull();
+    }
+
+    @Test
     void employeeStatementsAreAppendOnlyAndReviewUsesCurrentEvidenceVersion() {
         var now=Instant.now();
         var day=attendanceService.checkIn(new CheckInCommand("case-day","client",now,location("120.1000000","30.2000000"),null,"ONLINE"));
@@ -301,9 +317,11 @@ class SalesWorkVisitIntegrationTests {
         assertThat(firstJob.speakers()).isEmpty();
         assertThat(analysisRows.claim(now.plusSeconds(2),UUID.randomUUID(),now.plusSeconds(180))).isEmpty();
         var vector=java.util.stream.IntStream.range(0,192).mapToObj(i->i==0?1.0:0.0).toList();
-        var profiles=List.of(new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(0,vector));
+        var profiles=java.util.stream.IntStream.range(0,3).mapToObj(id ->
+                new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(id,
+                        java.util.stream.IntStream.range(0,192).mapToObj(i -> i==id?1.0:0.0).toList())).toList();
         var lines=List.of(new com.rigour.sales.application.port.out.SalesAudioAiClient.TranscriptSegment(100,1400,"A的原文",0));
-        var result=new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("A的原文",lines,"paraformer-int8","request","speaker-test",profiles);
+        var result=new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("A的原文",lines,"paraformer-int8","request","pyannote3-campplus-zh-v1",profiles);
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactionManager);
         assertThatThrownBy(()->tx.execute(status->{analysisRows.transcribed(firstJob,result,now.plusSeconds(3));throw new IllegalStateException("rollback");}))
                 .isInstanceOf(IllegalStateException.class);
@@ -324,13 +342,13 @@ class SalesWorkVisitIntegrationTests {
         var enrollment=new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment("pyannote3-campplus-zh-v1",vector,12000);
         var registered=voices.save(tenantId,profileId,"陈小明",0,enrollment,now);
         assertThat(registered.registered()).isTrue();
-        voices.identifyVisits();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("陈小明");
+        assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s -> s.name())
+                .containsExactly("陈小明","客1","客2");
         assertThat(analysisRows.speakers(UUID.randomUUID(),visit.id())).isEmpty();
         assertThatThrownBy(()->voices.save(tenantId,profileId,"不应覆盖",0,enrollment,now)).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
-        voices.delete(tenantId,profileId,"陈小明",registered.revision(),now.plusSeconds(8));voices.identifyVisits();
+        voices.delete(tenantId,profileId,"陈小明",registered.revision(),now.plusSeconds(8));
         assertThat(voices.read(tenantId,profileId,"陈小明").registered()).isFalse();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("A");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
         // A visiting colleague is identified from the same tenant's registry, not the recording owner's profile.
         var colleague=UUID.randomUUID();
         jdbc.update("""
@@ -343,8 +361,14 @@ class SalesWorkVisitIntegrationTests {
         voices.delete(tenantId,colleague,"同行销售",1,now.plusSeconds(9));
         voices.save(UUID.randomUUID(),colleague,"其他公司",0,enrollment,now);
         voices.identifyVisits();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("A");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
         assertThat(analysisService.read(visit.id(),false)).isEqualTo(analysisService.read(visit.id(),true));
+        voices.save(tenantId,profileId,"陈小明",2,enrollment,now);
+        voices.save(tenantId,colleague,"同行销售",2,enrollment,now);
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("ambiguous employee match").isEqualTo("客1");
+        voices.delete(tenantId,colleague,"同行销售",3,now);
+        jdbc.update("UPDATE sales_visit_speaker_context SET model='different',voice_registry_version=NULL WHERE tenant_id=? AND visit_id=?",bin(tenantId),bin(visit.id()));
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("different embedding model").isEqualTo("客1");
     }
 
     @Test
@@ -593,6 +617,14 @@ class SalesWorkVisitIntegrationTests {
         var managementTrack = attendanceService.managementTrack(profileId, workDay.businessDate());
         assertThat(managementTrack.workDayId()).isEqualTo(workDay.id());
         assertThat(managementTrack.segments()).hasSize(2);
+        var stop = managementTrack.visits().stream().filter(item -> item.visitId().equals(poiVisit.id())).findFirst().orElseThrow();
+        assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN","CHECK_OUT");
+        for (var action : stop.actions()) {
+            var persisted = detail.checkpoints().stream().filter(c -> action.type().equals(c.checkpointType())).findFirst().orElseThrow();
+            assertThat(action.longitude()).isEqualByComparingTo(persisted.longitude());
+            assertThat(action.latitude()).isEqualByComparingTo(persisted.latitude());
+            assertThat(action.distanceMeters()).isEqualByComparingTo(persisted.distanceToTargetMeters());
+        }
         var firstSegment = managementTrack.segments().getFirst();
         assertThat(firstSegment.fromVisitId()).isNull();
         assertThat(firstSegment.toVisitId()).isEqualTo(track.visits().getFirst().visitId());
@@ -1036,7 +1068,9 @@ class SalesWorkVisitIntegrationTests {
         var day=attendanceService.checkIn(new CheckInCommand("structured-day","client",now,location("120.1","30.2"),null,"ONLINE"));
         captureStore.create(tenantId,profileId,day.id(),capture,new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context("200","100","300","TEST1",capture.toString(),policy.toString(),now,"测试店","地址",new BigDecimal("120.1"),new BigDecimal("30.2"),"GCJ02",BigDecimal.ZERO,1,"IN_PROGRESS",new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy(policy.toString(),500)),location("120.1","30.2"),null);
         var draft=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft(7,"OPEN",null,"TYPE","CONTACTED",List.of("4"),false,List.of(new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Progress("LINE",null,"COOPERATED")),null,null,null,null);
-        var command=new VisitResultCommand("CONTACTED",null,null,null,null,draft);
+        var command=new VisitResultCommand("CONTACTED",null,null,null,"店长希望周五看报价",draft);
+        assertThatThrownBy(()->visitService.submitVisitResult(capture,new VisitResultCommand("CONTACTED",null,null,null,"  ",draft))).hasMessageContaining("沟通要点");
+        assertThat(captureStore.fieldwork(tenantId,capture,false)).isNull();
         assertThatThrownBy(()->visitService.submitVisitResult(capture,new VisitResultCommand("CONTACTED",null,null,"NONE","旧客户端"))).hasMessageContaining("完整拜访信息");
         assertThatThrownBy(()->visitService.submitVisitResult(capture,command)).hasMessageContaining("门头照");
         evidenceService.uploadStorefrontPhoto(capture,new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.GREEN)),"structured-photo","APP_CAMERA",now,new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
@@ -1046,6 +1080,7 @@ class SalesWorkVisitIntegrationTests {
         var accepted=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted(draft,userId.toString(),"employee",Map.of("VISIT_CONTACT_OUTCOME:CONTACTED","已沟通","CRM_STORE_BUSINESS_STATUS:OPEN","营业中","STORE_BUSINESS_TYPE:TYPE","商业娱乐","BUSINESS_LINE:LINE","高德业务","CUSTOMER_COOP_STATUS:COOPERATED","已合作"),List.of());
         org.mockito.Mockito.doReturn(accepted).when(crmVisit).validateFieldwork("100","200",draft);
         var first=visitService.submitVisitResult(capture,command);var retry=visitService.submitVisitResult(capture,command);
+        assertThat(visitService.visit(capture).resultNote()).isEqualTo("店长希望周五看报价");
         assertThat(retry.resultSubmittedAt()).isEqualTo(first.resultSubmittedAt());assertThat(captureStore.fieldwork(tenantId,capture,false)).isEqualTo(accepted);
         assertThat(latestCrmEvidence(capture).fieldwork()).isEqualTo(accepted);
         assertThat(latestCrmEvidence(capture).resultSummary()).contains("已沟通","营业中","高德业务：已合作").doesNotContain("负责人");
@@ -1204,11 +1239,19 @@ class SalesWorkVisitIntegrationTests {
 
     @Test void cancelWithoutFormIsIdempotentAndReleasesTheActiveVisit() {
         var capture=createLifecycleCapture("cancel-day");
-        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("误入门店");
+        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("误入门店",
+                new LocationEvidence(new BigDecimal("120.1004"),new BigDecimal("30.2"),BigDecimal.TEN,"APP_NATIVE"),Instant.now());
         var cancelled=visitService.cancelVisit(capture,command);
         assertThat(cancelled.status()).isEqualTo("CANCELLED");assertThat(cancelled.resultSubmittedAt()).isNull();
         var summary=visitService.activitySummary(java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1));
         assertThat(summary.totalVisitCount()).isZero();assertThat(summary.completedVisitCount()).isZero();
+        var cancelledActions=attendanceService.track(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))).cancelledVisits();
+        assertThat(cancelledActions).singleElement().satisfies(stop -> {
+            assertThat(stop.visitId()).isEqualTo(capture);
+            assertThat(stop.actions()).extracting(a->a.type()).containsExactlyInAnyOrder("CHECK_IN","CANCEL");
+            var point=stop.actions().stream().filter(a->"CANCEL".equals(a.type())).findFirst().orElseThrow();
+            assertThat(point.distanceMeters().doubleValue()).isBetween(35.0,42.0);
+        });
         var event=latestCrmEvidence(capture);assertThat(event.cancelledAt()).isNotNull();assertThat(event.cancellationReason()).isEqualTo("误入门店");
         visitService.cancelVisit(capture,command);
         assertThat(latestCrmEvidence(capture).revision()).isEqualTo(event.revision());

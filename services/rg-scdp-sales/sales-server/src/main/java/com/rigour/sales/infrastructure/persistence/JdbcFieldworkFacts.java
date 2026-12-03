@@ -59,7 +59,7 @@ public class JdbcFieldworkFacts implements FieldworkFacts {
                                 Timestamp.from(date.plusDays(1).atStartOfDay(z).toInstant()));
         return jdbc.query(
                 """
-SELECT p.id,p.sales_no,p.hr_employee_id,p.hr_employee_code,d.id day_id,d.status,d.timezone_id,f.business_day_cutoff,
+SELECT p.id,p.created_at,p.sales_no,p.hr_employee_id,p.hr_employee_code,d.id day_id,d.status,d.timezone_id,f.business_day_cutoff,
   m.distance_meters,m.gap_count,d.id IS NOT NULL AND (m.work_day_id IS NULL OR m.source_version<d.version) pending
 FROM sales_profile p LEFT JOIN sales_work_day d ON d.tenant_id=p.tenant_id AND d.sales_profile_id=p.id AND d.business_date=:date
 LEFT JOIN sales_field_policy_version f ON f.tenant_id=d.tenant_id AND f.id=d.field_policy_version_id
@@ -86,7 +86,7 @@ WHERE p.tenant_id=:tenant AND (d.id IS NOT NULL OR (p.effective_from<:end AND (p
                                             .toInstant(),
                             (Integer) r.getObject("distance_meters"),
                             (Integer) r.getObject("gap_count"),
-                            r.getBoolean("pending"));
+                            r.getBoolean("pending"), time(r, "created_at"));
                 });
     }
 

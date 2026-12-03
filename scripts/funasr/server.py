@@ -15,7 +15,7 @@ import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, Form
 from fastapi.responses import JSONResponse
 from funasr_onnx import Paraformer, CT_Transformer
-from speakers import SpeakerDiarizer, validate_profiles, MODEL as SPEAKER_MODEL
+from speakers import SpeakerDiarizer, validate_profiles, normalized, confident_match, MODEL as SPEAKER_MODEL
 from alignment import speech_windows, timed_words, phrases, join_words, punctuate
 
 MAX_BYTES = 26_214_400
@@ -143,13 +143,23 @@ def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...)):
 def enrollment(waveform):
     duration = round(len(waveform) / 16)
     if not 15_000 <= duration <= 60_000:
-        raise HTTPException(422, "VOICE_QUALITY")
+        raise HTTPException(422, "VOICE_DURATION")
     spans, profiles = app.state.speakers.segments(waveform, [])
-    speech = sum(end-start for start, end, identity in spans if identity == 0)
+    own = [(start, end) for start, end, identity in spans if identity == 0]
+    speech = sum(end-start for start, end in own)
     total = sum(end-start for start, end, _ in spans)
-    if len(profiles) != 1 or speech < 8000 or speech < total * 0.9:
-        raise HTTPException(422, "VOICE_QUALITY")
-    return {"model": SPEAKER_MODEL, "embedding": profiles[0]["embedding"], "speechMs": speech}
+    if len(profiles) > 1 or (speech >= 8000 and speech < total * 0.9):
+        raise HTTPException(422, "VOICE_MULTIPLE")
+    if len(profiles) != 1 or speech < 8000:
+        raise HTTPException(422, "VOICE_TOO_LITTLE_SPEECH")
+    # Verify two non-overlapping portions of actual speech from the single recording.
+    clean = np.concatenate([waveform[start*16:end*16] for start, end in own])
+    middle = len(clean) // 2
+    first = app.state.speakers.embedding(clean[:middle])
+    second = app.state.speakers.embedding(clean[middle:])
+    if first is None or second is None or confident_match(second, [{"id": 0, "embedding": first}]) is None:
+        raise HTTPException(422, "VOICE_INCONSISTENT")
+    return {"model": SPEAKER_MODEL, "embedding": normalized(first + second).tolist(), "speechMs": speech}
 
 
 @app.post("/v1/voice-profile")

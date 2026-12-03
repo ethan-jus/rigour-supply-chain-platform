@@ -32,27 +32,35 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
                 Timestamp.from(now),bin(tenant),bin(profile),revision)!=1)throw new StateConflictException("声音登记已变化，请刷新后重试");
         return read(tenant,profile,name);
     }
+    private static final String PENDING = """
+            SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,c.model,
+                (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id) registry_version
+            FROM sales_visit_speaker_context c
+            WHERE c.version>0 AND (c.voice_registry_version IS NULL OR c.voice_registry_version<>
+                (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id))
+            """;
+
+    void identifyVisit(UUID tenant, UUID visit) {
+        identify(jdbc.queryForList(PENDING + " AND c.tenant_id=? AND c.visit_id=?", bin(tenant), bin(visit)));
+    }
+
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=10000)
     public void identifyVisits() {
-        var candidates=jdbc.queryForList("""
-                SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,
-                    (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id) registry_version
-                FROM sales_visit_speaker_context c JOIN sales_visit v ON v.tenant_id=c.tenant_id AND v.id=c.visit_id
-                WHERE v.status='CHECKED_OUT' AND c.version>0 AND (c.voice_registry_version IS NULL OR c.voice_registry_version<>
-                    (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id))
-                ORDER BY c.updated_at LIMIT 25
-                """);
+        identify(jdbc.queryForList(PENDING + " ORDER BY c.updated_at LIMIT 25"));
+    }
+
+    private void identify(java.util.List<java.util.Map<String,Object>> candidates) {
         var banks=new java.util.HashMap<String,java.util.List<java.util.Map<String,Object>>>();
         for(var row:candidates) {
             String tenant=java.util.HexFormat.of().formatHex((byte[])row.get("tenant_id"));
-            var bank=banks.computeIfAbsent(tenant,key->jdbc.queryForList("""
+            var bank=banks.computeIfAbsent(tenant + ":" + row.get("model"),key->jdbc.queryForList("""
                     SELECT p.sales_profile_id,p.employee_name,p.embedding_json FROM sales_voice_profile p
                     JOIN sales_profile s ON s.tenant_id=p.tenant_id AND s.id=p.sales_profile_id
-                    WHERE p.tenant_id=? AND p.embedding_json IS NOT NULL AND p.model='pyannote3-campplus-zh-v1'
+                    WHERE p.tenant_id=? AND p.embedding_json IS NOT NULL AND p.model=?
                       AND s.status='ACTIVE' AND s.effective_from<=UTC_TIMESTAMP(6)
                       AND (s.effective_to IS NULL OR s.effective_to>UTC_TIMESTAMP(6))
                     ORDER BY p.sales_profile_id
-                    """,row.get("tenant_id")));
+                    """,row.get("tenant_id"),row.get("model")));
             var vectors=bank.stream().map(p->java.util.List.of(json.readValue(p.get("embedding_json").toString(),Double[].class))).toList();
             var voices=java.util.List.of(json.readValue(row.get("profiles_json").toString(),SalesSpeechTranscriber.SpeakerProfile[].class));
             var labels=new java.util.LinkedHashMap<String,String>();

@@ -6,3 +6,7 @@ spring:
     driver-class-name: org.h2.Driver
   flyway:
     enabled: false
+
+rigour:
+  workbench:
+    voice-default-required: false

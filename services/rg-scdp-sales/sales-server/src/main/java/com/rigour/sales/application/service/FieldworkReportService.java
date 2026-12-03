@@ -47,14 +47,14 @@ public class FieldworkReportService {
             String order,
             int page,
             int size,
-            String employeeCode) {
+            String employeeCode, boolean ascending) {
         public Filters(String city, String department, boolean descendants, UUID person,
                        String status, boolean pending, String order, int page, int size) {
-            this(city, department, descendants, person, status, pending, order, page, size, null);
+            this(city, department, descendants, person, status, pending, order, page, size, null, false);
         }
     }
 
-    private record Entry(Employee employee, Set<String> stores, Set<String> contacts) {}
+    private record Entry(Employee employee, Instant createdAt, Set<String> stores, Set<String> contacts) {}
 
     private record Org(
             String name, String city, String dept, String deptName, Map<Long, String> ancestors) {
@@ -263,20 +263,7 @@ public class FieldworkReportService {
                     && (blank(f.status()) || f.status().equals(row.status()))
                     && (!f.pending() || row.pendingReviewCount() > 0)) matched.add(entry);
         }
-        Comparator<Entry> order =
-                switch (Objects.toString(f.order(), "")) {
-                    case "visits" -> Comparator.comparingInt(x -> x.employee().visitCount());
-                    case "distance" ->
-                            Comparator.comparingInt(
-                                    x ->
-                                            Objects.requireNonNullElse(
-                                                    x.employee().distanceMeters(), -1));
-                    default -> Comparator.comparingInt(x -> x.employee().pendingReviewCount());
-                };
-        matched.sort(
-                order.reversed()
-                        .thenComparing(x -> Objects.toString(x.employee().employeeName(), ""))
-                        .thenComparing(x -> x.employee().salesProfileId()));
+        matched.sort(reportOrder(f));
         people.sort(
                 Comparator.comparing(Option::name, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(Option::id));
@@ -301,6 +288,41 @@ public class FieldworkReportService {
                         .map(a -> new Option(a.getKey(), a.getValue()))
                         .toList(),
                 people);
+    }
+
+    private static Comparator<Entry> reportOrder(Filters filters) {
+        var newest = Comparator.comparing(Entry::createdAt, Comparator.reverseOrder())
+                .thenComparing(x -> x.employee().salesProfileId());
+        boolean asc = filters.ascending();
+        Comparator<Integer> numbers = asc ? Comparator.naturalOrder() : Comparator.reverseOrder();
+        Comparator<Entry> primary;
+        switch (Objects.toString(filters.order(), "")) {
+            case "created" -> { return newest; }
+            case "person", "department" -> {
+                var collator = java.text.Collator.getInstance(Locale.CHINA);
+                Comparator<String> names = collator::compare;
+                primary = Comparator.comparing(
+                        x -> "person".equals(filters.order()) ? x.employee().employeeName() : x.employee().departmentName(),
+                        Comparator.nullsLast(asc ? names : names.reversed()));
+            }
+            case "stay" -> {
+                primary = Comparator.comparingLong(x -> x.employee().staySeconds());
+                if (!asc) primary = primary.reversed();
+            }
+            case "track" -> primary = Comparator.comparing(
+                    x -> x.employee().summaryPending() ? null : x.employee().distanceMeters(), Comparator.nullsLast(numbers));
+            case "storeDistance" -> primary = Comparator.comparing(x -> x.employee().storeDistanceMeters(), Comparator.nullsLast(numbers));
+            default -> {
+                Comparator<Entry> legacy = switch (Objects.toString(filters.order(), "")) {
+                    case "visits" -> Comparator.comparingInt(x -> x.employee().visitCount());
+                    case "distance" -> Comparator.comparingInt(x -> Objects.requireNonNullElse(x.employee().distanceMeters(), -1));
+                    default -> Comparator.comparingInt(x -> x.employee().pendingReviewCount());
+                };
+                return legacy.reversed().thenComparing(x -> Objects.toString(x.employee().employeeName(), ""))
+                        .thenComparing(x -> x.employee().salesProfileId());
+            }
+        }
+        return primary.thenComparing(newest);
     }
 
     private static Entry employee(
@@ -338,6 +360,7 @@ public class FieldworkReportService {
         var donePlans = new HashSet<UUID>();
         int done = 0, valid = 0, files = 0, verified = 0;
         long millis = 0;
+        long staySeconds = 0;
         for (var fact : facts) {
             var v = visit(fact, org, source);
             visits.add(v);
@@ -346,6 +369,7 @@ public class FieldworkReportService {
             verified += v.verifiedFiles();
             millis += v.verifiedMillis();
             if (v.departed() != null) {
+                staySeconds += Math.max(0, Duration.between(v.arrived(), v.departed()).toSeconds());
                 done++;
                 if (planned.contains(v.planId())) donePlans.add(v.planId());
             }
@@ -394,8 +418,8 @@ public class FieldworkReportService {
                         visits,
                         risk ? cases.stream().map(StaffIssue::issue).toList() : List.of(),
                         cases.size(),
-                        storeDistance(facts));
-        return new Entry(row, stores, contacts);
+                        storeDistance(facts), staySeconds);
+        return new Entry(row, p.createdAt(), stores, contacts);
     }
 
     private static Integer storeDistance(List<VisitFact> facts) {

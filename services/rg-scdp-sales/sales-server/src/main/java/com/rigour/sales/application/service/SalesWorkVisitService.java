@@ -7,6 +7,7 @@ import com.rigour.sales.api.v1.model.SalesWorkApiModels.NearbyStorePageView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.NearbyStoreView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.PoiTargetCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitCheckpointView;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitActivitySummaryView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPageView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitResultCommand;
@@ -81,6 +82,7 @@ public class SalesWorkVisitService {
     private final SalesWorkAttendanceRepository attendanceRepository;
     private final SalesWorkVisitRepository visitRepository;
     private final SalesWorkVisitPlanRepository planRepository;
+    private final com.rigour.sales.application.port.out.SalesFieldworkReviewRepository reviewCases;
     private final SalesWorkQueryRepository queryRepository;
     private final AmapPoiClient amapPoiClient;
     private final JdbcSalesIdempotencyStore idempotencyStore;
@@ -103,7 +105,9 @@ public class SalesWorkVisitService {
                                  OutboxStore outboxStore,
                                  AuditSink auditSink,
                                  ObjectMapper objectMapper,
-                                 Clock clock,StoreVisitCaptureService crmCapture, WorkbenchAdmission admission) {
+                                 Clock clock,StoreVisitCaptureService crmCapture, WorkbenchAdmission admission,
+                                 com.rigour.sales.application.port.out.SalesFieldworkReviewRepository reviewCases) {
+        this.reviewCases = reviewCases;
         this.admission = admission;
         this.contextService = contextService;
         this.attendanceRepository = attendanceRepository;
@@ -167,7 +171,7 @@ public class SalesWorkVisitService {
         }
         throwIfNotReserved(reservation);
 
-        admission.checkVoice(caller.tenantId(), identity.profile().id(), identity.profile().employeeCode());
+        admission.checkAction(caller.tenantId(), identity.profile());
         VisitPlanRow requestedPlan = command.visitPlanId() == null ? null
                 : requireExecutablePlan(caller, identity, command.visitPlanId(), workDay.businessDate(),
                 policy, receivedAt, false);
@@ -355,6 +359,7 @@ public class SalesWorkVisitService {
         if (automatic && (policy.captureRules()==null || !policy.captureRules().automaticCheckout())) {
             throw badRequest("本次拜访未启用自动离店");
         }
+        if (!automatic) admission.checkAction(caller.tenantId(),identity.profile());
         if (!automatic && visit.resultSubmittedAt() == null) {
             throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE,
                     "请先填写并保存拜访结果", List.of());
@@ -428,7 +433,28 @@ public class SalesWorkVisitService {
     }
 
     @Transactional
-    public VisitView cancelVisit(UUID visitId, com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command) {
+    public VisitView interruptVisit(UUID visitId, CancelVisitCommand command) {
+        var caller = requireCaller("sales:visit:own:write");
+        String reason = required(command == null ? null : command.reason(), "异常结束原因", 200);
+        var now = clock.instant();
+        var identity = contextService.resolveIdentity(caller,now);
+        var profile = identity.profile().id();
+        visitRepository.lockSalesProfile(caller.tenantId(),profile);
+        var visit = visitRepository.findVisit(caller.tenantId(),profile,visitId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_NOT_FOUND));
+        if ("PERMISSION_LOST".equals(visit.finalReasonCode())) return visitView(caller.tenantId(),profile,visitId);
+        if (visitRepository.interruptVisit(caller.tenantId(),profile,visitId,now) != 1)
+            throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE);
+        recordOptionalExitLocation(caller.tenantId(), visit, command, "INTERRUPT", now);
+        reviewCases.detect(caller.tenantId(),profile,visit.workDayId(),visitId,"interrupted-visit:"+visitId,
+                "VISIT_INTERRUPTED","销售选择异常结束拜访","{}",now);
+        appendAudit(caller,"SALES_VISIT_INTERRUPTED",visitId,Map.of("reason",reason));
+        assessmentService.assess(caller,visitId);
+        return visitView(caller.tenantId(),profile,visitId);
+    }
+
+    @Transactional
+    public VisitView cancelVisit(UUID visitId, CancelVisitCommand command) {
         var caller = requireCaller("sales:visit:own:write");
         if (command == null) throw badRequest("取消参数不能为空");
         String reason = required(command.reason(), "取消原因", 200);
@@ -439,11 +465,36 @@ public class SalesWorkVisitService {
         if ("CANCELLED".equals(visit.status())) return visitView(caller.tenantId(), identity.profile().id(), visitId);
         if (visit.resultSubmittedAt() != null || !("CHECKED_IN".equals(visit.status()) || "CHECKED_OUT".equals(visit.status())))
             throw badRequest("仅能取消尚未提交的拜访");
-        if (!crmCapture.cancel(caller.tenantId(), visitId, reason, clock.instant()))
+        Instant now = clock.instant();
+        if (!crmCapture.cancel(caller.tenantId(), visitId, reason, now))
             throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE);
+        recordOptionalExitLocation(caller.tenantId(), visit, command, "CANCEL", now);
         appendAudit(caller, "SALES_VISIT_CANCELLED", visitId, Map.of("reason", reason));
         assessmentService.assess(caller, visitId);
         return visitView(caller.tenantId(), identity.profile().id(), visitId);
+    }
+
+    private void recordOptionalExitLocation(UUID tenantId, VisitSnapshot visit, CancelVisitCommand command, String type, Instant receivedAt) {
+        var location = command.location();
+        var sampledAt = command.locationAt();
+        if (location == null || !"APP_NATIVE".equals(location.source()) || sampledAt == null
+                || sampledAt.isBefore(visit.checkedInAt()) || sampledAt.isBefore(receivedAt.minusSeconds(30))
+                || sampledAt.isAfter(receivedAt.plusSeconds(1))) return;
+        var policy = queryRepository.findVisitPolicy(tenantId, visit.visitPolicyVersionId()).orElse(null);
+        if (policy == null || location.accuracyMeters() == null || location.accuracyMeters().signum() <= 0
+                || location.accuracyMeters().compareTo(BigDecimal.valueOf(999999)) > 0) return;
+        try {
+            validateLocation(location);
+            SalesCapturePolicyChecks.location(policy, location.accuracyMeters());
+        } catch (BusinessException invalidFix) {
+            return;
+        }
+        var target = visitRepository.findTargetSnapshot(tenantId, visit.id()).orElse(null);
+        BigDecimal distance = target == null || target.longitude() == null || target.latitude() == null ? null
+                : BigDecimal.valueOf(distanceMeters(location.longitude(), location.latitude(), target.longitude(), target.latitude()));
+        visitRepository.insertCheckpoint(UUID.randomUUID(), tenantId, visit.id(), type,
+                "visit-exit-" + visit.id(), sampledAt, receivedAt, location.longitude(), location.latitude(),
+                location.accuracyMeters(), distance, "RECEIVED");
     }
 
     public VisitPageView visits(int page, int pageSize) {
@@ -568,6 +619,9 @@ public class SalesWorkVisitService {
         }
         if(crmVisit && !structured)throw targetInvalid("请填写完整拜访信息");
         if(structured){
+            if (visit.resultSubmittedAt() == null && contacted && !StringUtils.hasText(resultNote)) {
+                throw targetInvalid("请填写本次沟通要点");
+            }
             if(visit.resultSubmittedAt()!=null && (!Objects.equals(visit.resultNote(),resultNote)||!Objects.equals(visit.contactOutcome(),contactOutcome)))throw targetInvalid("拜访结果已提交，不能重复修改");
             if(!crmCapture.saveFieldwork(caller.tenantId(),visitId,command.fieldwork())){
                 var saved=visitView(caller.tenantId(),identity.profile().id(),visitId);
@@ -606,7 +660,7 @@ public class SalesWorkVisitService {
                 visit.visitPolicyVersionId(), target == null ? null : targetView(target),
                 checkpoints.stream().map(SalesWorkVisitService::checkpointView).toList(), visit.createdAt(),
                 visit.contactOutcome(), visit.kpName(), visit.kpPhone(), visit.intentionLevel(), visit.resultNote(),
-                visit.resultSubmittedAt(), visitType, reviewStatus);
+                visit.resultSubmittedAt(), visitType, reviewStatus, visit.finalReasonCode());
     }
 
     private String visitType(UUID tenantId, UUID salesProfileId, VisitSnapshot visit) {

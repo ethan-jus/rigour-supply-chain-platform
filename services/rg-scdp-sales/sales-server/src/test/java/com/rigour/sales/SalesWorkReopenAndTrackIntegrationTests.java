@@ -232,6 +232,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
         jdbc.update("UPDATE sales_visit_target_snapshot SET store_latitude=40.001 WHERE visit_id=?",bin(last));
         var track=attendanceService.track(date);
         assertThat(track.visits()).extracting(v->v.visitId()).containsExactly(first,last);
+        assertThat(track.cancelledVisits()).extracting(v->v.visitId()).containsExactly(cancelled);
         assertThat(track.visits()).extracting(v->v.sequence()).containsExactly(1,2);
         assertThat(track.segments()).hasSize(1);
         assertThat(track.segments().getFirst().fromVisitId()).isEqualTo(first);
@@ -527,14 +528,14 @@ class SalesWorkReopenAndTrackIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"APP_GPS", "APP_IOS_LOCATION"})
+    @ValueSource(strings = {"APP_GPS", "APP_IOS_LOCATION", "APP_HARMONY_LOCATION"})
     void confirmedTrackBackfillsAcrossBatchesWithoutReprocessingAnOlderSession(String source) {
         jdbc.update("UPDATE sales_field_policy_version SET location_sample_interval_seconds=5 WHERE id=?", bin(policyVersionId));
         var lng = new BigDecimal("120.100000");
         var lat = new BigDecimal("30.200000");
         var accuracy = new BigDecimal("4");
         var location = new LocationEvidence(lng, lat, accuracy, "APP_NATIVE");
-        var now = Instant.now();
+        var now = Instant.ofEpochMilli(System.currentTimeMillis());
         var old = attendanceService.checkIn(new CheckInCommand("old-in", "client", now, location, null, null));
         assertThat(old.confirmedTrack()).isFalse();
         attendanceService.uploadLocationPoints(old.id(), new LocationBatchCommand("old-batch", List.of(
@@ -563,7 +564,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
                 List.of("new-2","new-3"), List.of("new-3","new-4"), List.of("new-4","new-5"), List.of("new-5","new-6"));
         var points = java.util.stream.IntStream.range(0, original.size()).mapToObj(index ->
                 new LocationPointCommand("new-" + index, null, null, accuracy, now.minusSeconds(45 - index * 5L),
-                        index == 7 && "APP_GPS".equals(source) ? "APP_GPS_STILL" : source,
+                        index == 7 ? "APP_GPS_STILL" : source,
                         original.get(index).longitude(), original.get(index).latitude(), "WGS84", proofs.get(index))).toList();
         var first = new LocationBatchCommand("confirmed-first", points.subList(0,2), day.locationSessionId());
         var second = new LocationBatchCommand("confirmed-second", points.subList(2,8), day.locationSessionId());
@@ -571,6 +572,14 @@ class SalesWorkReopenAndTrackIntegrationTests {
         assertThat(attendanceService.track(day.businessDate()).legs()).isEqualTo(oldTrack.legs());
         assertThat(attendanceService.uploadLocationPoints(day.id(), second).acceptedCount()).isEqualTo(6);
         assertThat(attendanceService.uploadLocationPoints(day.id(), second).acceptedCount()).isEqualTo(6);
+        var storedTimes = jdbc.query(
+                "SELECT client_occurred_at, server_received_at FROM sales_location_point WHERE location_session_id=? ORDER BY client_occurred_at",
+                (rs, row) -> {
+                    var sampledAt = rs.getTimestamp(1).toInstant();
+                    assertThat(rs.getTimestamp(2).toInstant()).isAfter(sampledAt);
+                    return sampledAt;
+                }, bin(day.locationSessionId()));
+        assertThat(storedTimes).containsExactlyElementsOf(points.stream().map(LocationPointCommand::clientOccurredAt).toList());
         verify(maps).convertGpsBatch(original.subList(0,2));
         verify(maps).convertGpsBatch(original.subList(2,8));
         var track = attendanceService.track(day.businessDate());

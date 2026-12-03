@@ -64,6 +64,7 @@ public interface SalesWorkApi {
     String VISIT_PATH = BASE_PATH + "/me/visits/{visitId}";
     String VISIT_CHECK_OUT_PATH = BASE_PATH + "/me/visits/{visitId}/check-out";
     String VISIT_COMPLETE_PATH = VISIT_PATH + "/complete";
+    String VISIT_INTERRUPT_PATH = VISIT_PATH + "/interrupt";
     String VISIT_CANCEL_PATH = VISIT_PATH + "/cancel";
     String FOLLOWUP_COMPLETE_PATH = VISIT_PLANS_PATH + "/{planId}/complete";
     String VISIT_RESULT_PATH = BASE_PATH + "/me/visits/{visitId}/result";
@@ -142,6 +143,10 @@ public interface SalesWorkApi {
     @PostMapping(VISIT_COMPLETE_PATH)
     ApiResponse<VisitView> completeVisit(@PathVariable("visitId") UUID visitId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand command);
+
+    @PostMapping(VISIT_INTERRUPT_PATH)
+    ApiResponse<VisitView> interruptVisit(@PathVariable("visitId") UUID visitId,
+            @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command);
 
     @PostMapping(VISIT_CANCEL_PATH)
     ApiResponse<VisitView> cancelVisit(@PathVariable("visitId") UUID visitId,

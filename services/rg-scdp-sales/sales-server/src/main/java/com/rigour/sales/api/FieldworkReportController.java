@@ -30,6 +30,7 @@ public class FieldworkReportController {
             @RequestParam(defaultValue = "false") boolean pendingOnly,
             @RequestParam(defaultValue = "false") boolean riskQueue,
             @RequestParam(defaultValue = "risk") String sort,
+            @RequestParam(defaultValue = "false") boolean ascending,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ApiResponse.success(
@@ -45,7 +46,7 @@ public class FieldworkReportController {
                                 sort,
                                 page,
                                 size,
-                                employeeCode),
+                                employeeCode, ascending),
                         riskQueue));
     }
 

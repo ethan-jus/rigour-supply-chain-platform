@@ -22,7 +22,13 @@ public final class StoreVisitCaptureModels {
         }
     }
     public record CaptureRules(boolean requireLocationOnOpen, Integer maximumLocationAccuracyMeters,
-            boolean automaticRecording, boolean allowPhotoImport, boolean allowRecordingImport, Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters) {
+            boolean automaticRecording, boolean allowPhotoImport, boolean allowRecordingImport, Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment) {
+        public CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,
+                boolean automaticRecording,boolean allowPhotoImport,boolean allowRecordingImport,Boolean automaticCheckout,
+                Integer automaticCheckoutRadiusMeters) {
+            this(requireLocationOnOpen,maximumLocationAccuracyMeters,automaticRecording,allowPhotoImport,allowRecordingImport,
+                    automaticCheckout,automaticCheckoutRadiusMeters,null);
+        }
         public CaptureRules { if (automaticCheckout == null) automaticCheckout = false; }
         public int checkoutRadius(int arrivalRadius) { return automaticCheckoutRadiusMeters == null ? arrivalRadius : automaticCheckoutRadiusMeters; }
         public CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,

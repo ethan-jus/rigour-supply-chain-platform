@@ -57,7 +57,7 @@ class StoreVisitCaptureServiceTest {
         verify(store,times(2)).create(eq(tenant),eq(profile),eq(day),eq(first.captureId()),argThat(c->c.checkedInAt().equals(now)&&c.storeId().equals("100")),eq(location),isNull());
     }
     @Test void missingVoiceLeavesCrmAndVisitCaptureUntouched() {
-        doThrow(new StateConflictException("先登记")).when(admission).checkVoice(tenant,profile,"E232");
+        doThrow(new StateConflictException("先登记")).when(admission).checkAction(eq(tenant),argThat(employee -> employee.id().equals(profile)));
         assertThatThrownBy(()->service.create(command)).hasMessageContaining("先登记");
         verifyNoInteractions(crm);
         verify(store,never()).create(any(),any(),any(),any(),any(),any(),any());

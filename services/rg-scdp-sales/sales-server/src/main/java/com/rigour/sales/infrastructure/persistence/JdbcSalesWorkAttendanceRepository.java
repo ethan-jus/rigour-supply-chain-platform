@@ -294,6 +294,40 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
     }
 
     @Override
+    public void savePermissionInterruption(UUID id, UUID tenant, UUID day, UUID session, String type,
+                                           Instant observed, Instant recovered, Instant received) {
+        try {
+            jdbc.update("""
+                    INSERT INTO sales_work_interruption
+                        (id,tenant_id,work_day_id,location_session_id,interruption_type,started_at,ended_at,duration_seconds,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    """,bin(id),bin(tenant),bin(day),bin(session),type,Timestamp.from(observed),
+                    recovered == null ? null : Timestamp.from(recovered),
+                    recovered == null ? null : java.time.Duration.between(observed,recovered).getSeconds(),Timestamp.from(received));
+        } catch (org.springframework.dao.DuplicateKeyException existing) {
+            if (recovered != null) jdbc.update("""
+                    UPDATE sales_work_interruption
+                       SET ended_at=?,duration_seconds=TIMESTAMPDIFF(SECOND,started_at,?)
+                     WHERE tenant_id=? AND id=? AND ended_at IS NULL AND started_at<=?
+                    """,Timestamp.from(recovered),Timestamp.from(recovered),bin(tenant),bin(id),Timestamp.from(recovered));
+            return;
+        }
+        jdbc.update("UPDATE sales_location_session SET interruption_count=interruption_count+1,version=version+1 WHERE tenant_id=? AND work_day_id=? AND id=?",
+                bin(tenant),bin(day),bin(session));
+        incrementWorkDayVersion(tenant,day);
+    }
+
+    @Override
+    public boolean hasOpenPermissionInterruption(UUID tenant, UUID profile) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM sales_work_day d JOIN sales_location_session s
+                    ON s.tenant_id=d.tenant_id AND s.work_day_id=d.id AND s.status='ACTIVE'
+                  JOIN sales_work_interruption i ON i.tenant_id=s.tenant_id AND i.location_session_id=s.id
+                  WHERE d.tenant_id=? AND d.sales_profile_id=? AND d.status='ACTIVE' AND i.ended_at IS NULL)
+                """,Boolean.class,bin(tenant),bin(profile)));
+    }
+
+    @Override
     public int incrementInterruptionCount(UUID tenantId, UUID workDayId, UUID locationSessionId) {
         return jdbc.update(
                 """

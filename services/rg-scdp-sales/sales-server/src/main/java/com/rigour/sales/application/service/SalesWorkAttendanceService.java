@@ -84,6 +84,8 @@ public class SalesWorkAttendanceService {
     private final SalesFieldworkService fieldwork;
     private final SalesWorkDayExpiryWorker expiry;
     private final AmapPoiClient maps;
+    private final WorkbenchAdmission admission;
+    private final com.rigour.sales.application.port.out.SalesFieldworkReviewRepository cases;
     @org.springframework.beans.factory.annotation.Autowired private SalesWorkVisitService automaticDeparture;
 
     public SalesWorkAttendanceService(
@@ -94,7 +96,10 @@ public class SalesWorkAttendanceService {
             OutboxStore outboxStore,
             AuditSink auditSink,
             ObjectMapper objectMapper,
-            Clock clock, SalesFieldworkService fieldwork, SalesWorkDayExpiryWorker expiry, AmapPoiClient maps) {
+            Clock clock, SalesFieldworkService fieldwork, SalesWorkDayExpiryWorker expiry, AmapPoiClient maps,
+            WorkbenchAdmission admission, com.rigour.sales.application.port.out.SalesFieldworkReviewRepository cases) {
+        this.admission = admission;
+        this.cases = cases;
         this.contextService = contextService;
         this.repository = repository;
         this.visitRepository = visitRepository;
@@ -123,6 +128,7 @@ public class SalesWorkAttendanceService {
         if (reservation.status() == Status.COMPLETED)
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        admission.checkAction(caller.tenantId(), identity.profile());
 
         LocalDate businessDate = businessDate(receivedAt, policy);
         var existing =
@@ -355,6 +361,7 @@ public class SalesWorkAttendanceService {
         if (reservation.status() == Status.COMPLETED)
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        admission.checkAction(caller.tenantId(), identity.profile());
         if (!"ACTIVE".equals(workDay.status())) {
             throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
         }
@@ -453,6 +460,11 @@ public class SalesWorkAttendanceService {
         if (reservation.status() == Status.COMPLETED)
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        if (command.episodeId() != null || command.locationSessionId() != null) {
+            recordPermissionObservation(caller.tenantId(), identity.profile().id(), workDay, command, receivedAt);
+            complete(caller, "LOCATION_INTERRUPTION", key, workDay.id().toString());
+            return view(repository.findWorkDay(caller.tenantId(),identity.profile().id(),workDay.id()).orElseThrow());
+        }
         if (!"ACTIVE".equals(workDay.status())) {
             throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
         }
@@ -658,24 +670,27 @@ public class SalesWorkAttendanceService {
                                                 row.accuracyMeters(),
                                                 row.evidenceStatus(), row.resumeReason()))
                         .toList();
-        List<VisitSnapshot> visitRows =
+        List<VisitSnapshot> allVisits =
                 visitRepository.findVisitsByWorkDay(tenantId, salesProfileId, workDay.id()).stream()
-                        .filter(visit -> !"CANCELLED".equals(visit.status()))
                         .sorted(java.util.Comparator.comparing(VisitSnapshot::checkedInAt).thenComparing(VisitSnapshot::id))
                         .toList();
+        var visitRows = allVisits.stream().filter(visit -> !"CANCELLED".equals(visit.status())).toList();
         Map<UUID, VisitTargetSnapshot> targets = new java.util.HashMap<>();
         for (VisitTargetSnapshot target :
                 visitRepository.findTargetSnapshots(
-                        tenantId, visitRows.stream().map(VisitSnapshot::id).toList())) {
+                        tenantId, allVisits.stream().map(VisitSnapshot::id).toList())) {
             targets.put(target.visitId(), target);
         }
         var revisited = visitRows.isEmpty() ? java.util.Set.<UUID>of()
                 : visitRepository.findRevisitedVisitIds(tenantId, salesProfileId, workDay.id());
+        var actions = visitRepository.findWorkDayActions(tenantId, salesProfileId, workDay.id()).stream()
+                .collect(java.util.stream.Collectors.groupingBy(SalesWorkVisitRepository.RecordedAction::visitId,
+                        java.util.stream.Collectors.mapping(SalesWorkVisitRepository.RecordedAction::action, java.util.stream.Collectors.toList())));
         List<TrackVisitView> visits = new ArrayList<>();
-        for (int index = 0; index < visitRows.size(); index++) {
-            VisitSnapshot visit = visitRows.get(index);
+        List<TrackVisitView> cancelledVisits = new ArrayList<>();
+        for (var visit : allVisits) {
+            boolean cancelled = "CANCELLED".equals(visit.status());
             VisitTargetSnapshot target = targets.get(visit.id());
-            if (target == null) continue;
             int dwellMinutes =
                     (int)
                             Math.max(
@@ -687,23 +702,33 @@ public class SalesWorkAttendanceService {
                                                             : visit.checkedOutAt())
                                             .toMinutes());
             String visitType = revisited.contains(visit.id()) ? "REVISIT" : "FIRST_VISIT";
-            visits.add(
+            (cancelled ? cancelledVisits : visits).add(
                     new TrackVisitView(
                             visit.id(),
-                            index + 1,
+                            cancelled ? 0 : visits.size() + 1,
                             visit.storeId(),
-                            target.storeName(),
-                            target.longitude(),
-                            target.latitude(),
+                            target == null ? "门店名称未留存" : target.storeName(),
+                            target == null ? null : target.longitude(),
+                            target == null ? null : target.latitude(),
                             visit.status(),
                             visit.checkedInAt(),
                             visit.checkedOutAt(),
                             dwellMinutes,
                             visitType,
-                            reviewStatus(visit), target.storeAddress()));
+                            reviewStatus(visit), target == null ? null : target.storeAddress(), visit.finalReasonCode(), actions.getOrDefault(visit.id(), List.of())));
         }
         List<TrackTravelSegmentView> segments =
                 travelSegments(visitRows, targets, metrics.observedEdges(), includeCheckInSegment ? workDay.checkedInAt() : null);
+        var latestSession = workDay.locationSessionId() == null ? null
+                : repository.findLocationSession(tenantId,workDay.id(),workDay.locationSessionId()).orElse(null);
+        Instant lastReport = latestSession == null ? null : pointRows.stream()
+                .filter(point -> latestSession.id().equals(point.sessionId()))
+                .map(SalesWorkAttendanceRepository.LocationPointRow::serverReceivedAt)
+                .filter(java.util.Objects::nonNull).max(Instant::compareTo).orElse(null);
+        Instant baseline = lastReport != null ? lastReport : latestSession == null ? null : latestSession.startedAt();
+        boolean overdue = "ACTIVE".equals(workDay.status()) && latestSession != null && "ACTIVE".equals(latestSession.status())
+                && policy.locationEnabled() && baseline != null && policy.locationUploadIntervalSeconds() > 0
+                && clock.instant().isAfter(baseline.plusSeconds(3L * policy.locationUploadIntervalSeconds()));
         return new WorkDayTrackView(
                 workDay.id(),
                 workDay.businessDate(),
@@ -715,7 +740,7 @@ public class SalesWorkAttendanceService {
                 visits,
                 segments, metrics.available(), metrics.rejected(), metrics.legs(), metrics.gaps(),
                 pointRows.stream().anyMatch(SalesWorkAttendanceRepository.LocationPointRow::confirmedTrack),
-                SalesTrackMetrics.references(pointRows, metrics));
+                SalesTrackMetrics.references(pointRows, metrics), lastReport, overdue, cancelledVisits);
     }
 
     static List<TrackTravelSegmentView> travelSegments(
@@ -790,6 +815,7 @@ public class SalesWorkAttendanceService {
         var reservation = reserve(caller, "RESUME_WORK", key, command);
         if (reservation.status() == Status.COMPLETED) return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        admission.checkAction(caller.tenantId(), identity.profile());
         ensureCurrentWorkDay(finished, pinned, receivedAt);
         if (!pinned.allowResume()) throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE, "当前规则不允许签退后恢复作业", List.of());
         validateLocation(command.location(), true);
@@ -1103,6 +1129,35 @@ public class SalesWorkAttendanceService {
             if (!Set.of("WGS84","GCJ02").contains(point.rawCoordinateSystem()==null?"":point.rawCoordinateSystem()))
                 throw badRequest("原始定位坐标系无效");
         }
+    }
+
+    private void recordPermissionObservation(UUID tenant, UUID profile, WorkDaySnapshot day,
+            InterruptionCommand command, Instant received) {
+        if (command.episodeId() == null || command.locationSessionId() == null) throw badRequest("缺少设备中断记录或定位会话");
+        var session = repository.findLocationSession(tenant, day.id(), command.locationSessionId())
+                .orElseThrow(() -> badRequest("定位会话不属于本次工作日"));
+        required(command.episodeId(),"episodeId",100);
+        var start = command.startedAt();
+        if (start.isBefore(session.startedAt().minusSeconds(60)) || start.isAfter(received.plusSeconds(60))
+                || session.endedAt() != null && start.isAfter(session.endedAt())
+                || command.endedAt() != null && command.endedAt().isAfter(received.plusSeconds(60)))
+            throw badRequest("权限检测时间不在本次作业范围内");
+        String type = normalizedType(command.interruptionType());
+        String title = switch(type) {
+            case "LOCATION_PERMISSION_REVOKED" -> "手机检测到定位授权已撤销，轨迹采集中断";
+            case "LOCATION_FOREGROUND_ONLY" -> "手机定位仅限使用期间，后台轨迹可能缺失";
+            case "LOCATION_NOT_AUTHORIZED" -> "手机检测到定位未授权，轨迹无法采集";
+            case "LOCATION_SERVICE_DISABLED" -> "手机系统定位服务已关闭，轨迹无法采集";
+            case "MICROPHONE_PERMISSION_DENIED" -> "手机检测到麦克风未授权";
+            default -> throw badRequest("无法识别的设备权限状态");
+        };
+        UUID id = UUID.nameUUIDFromBytes((tenant + ":" + day.id() + ":" + session.id() + ":" + type + ":" + command.episodeId())
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        repository.savePermissionInterruption(id,tenant,day.id(),session.id(),type,start,command.endedAt(),received);
+        String evidenceKey = "permission:" + id;
+        cases.detect(tenant,profile,day.id(),null,evidenceKey,type,title,writeJson(Map.of(
+                "observedAt",start.toString(),"receivedAt",received.toString(),"sessionId",session.id().toString())),received);
+        if (command.endedAt() != null) cases.recordRecovery(tenant,evidenceKey,command.endedAt(),received);
     }
 
     private static void validateInterruptionCommand(UUID workDayId, InterruptionCommand command) {

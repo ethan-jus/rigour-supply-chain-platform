@@ -198,6 +198,20 @@ class StoreLifecycleIntegrationTest {
         assertThatThrownBy(()->transaction(()->{source().acceptEvidence(wrong,t.plusSeconds(1800));return null;})).hasMessageContaining("身份不一致");
         assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("IN_PROGRESS");
     }
+    @Test void permissionEndReleasesActiveVisitAndDoesNotManufactureCompletedProtection() {
+        String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
+        var deadline=lifecycle.current(tenant,store).deadline();
+        var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,
+            new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),
+            new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,
+            "E1","fixture",1,t.plusSeconds(1800),v.visitedAt(),t.plusSeconds(1200),null,null,null,0,null,null,null,null,false,
+            null,null,null,null,"PERMISSION_LOST");
+        transaction(()->{source().acceptEvidence(evidence,t.plusSeconds(1800));return null;});
+        assertThat(visits.visits(s,store).getFirst().status()).isNotEqualTo("IN_PROGRESS");
+        assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(deadline);
+    }
+
     @Test void submittedResultWithoutCheckoutStillHoldsRecoveryUntilEvidenceArrives(){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
         var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));

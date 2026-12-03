@@ -81,7 +81,12 @@ class HttpFunasrSpeechTranscriberTest {
         var result=client.enroll(new byte[]{1,2,3});
         assertThat(result.embedding()).isEqualTo(vector);assertThat(result.speechMs()).isEqualTo(12000);
         assertThat(authorization).isEqualTo("Bearer "+"test-".repeat(8));
-        status=422;body="private quality detail";
+        status=422;
+        for (String reason : java.util.List.of("VOICE_DURATION","VOICE_TOO_LITTLE_SPEECH","VOICE_MULTIPLE","VOICE_INCONSISTENT")) {
+            body="{\"detail\":\"" + reason + "\"}";
+            assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,e->assertThat(e.code()).isEqualTo(reason));
+        }
+        body="private quality detail";
         assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,e->assertThat(e.code()).isEqualTo("VOICE_QUALITY")).hasMessageNotContaining("private");
     }
 

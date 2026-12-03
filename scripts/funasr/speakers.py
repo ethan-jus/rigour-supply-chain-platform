@@ -53,17 +53,23 @@ def exclusive_turns(turns, duration):
     return result
 
 
-def assign_speakers(vectors, profiles, threshold=0.45):
+def assign_speakers(vectors, profiles, threshold=MIN_FRAGMENT_SIMILARITY):
     """Match existing visit voices before allocating new IDs, in first-occurrence order."""
     validate_profiles(profiles)
     updated = [{"id": p["id"], "embedding": list(p["embedding"])} for p in profiles]
     mapping = {}
     used = set()
     # Global best matches avoid an early weak match stealing a later strong match.
-    candidates = sorted([(float(np.dot(vector, p["embedding"])), local, p["id"])
-                         for local, vector in vectors.items() for p in profiles], reverse=True)
-    for score, local, identity in candidates:
-        if score >= threshold and local not in mapping and identity not in used:
+    candidates = []
+    ambiguous = set()
+    for local, vector in vectors.items():
+        identity = confident_match(vector, profiles, threshold)
+        if identity is not None:
+            candidates.append((float(np.dot(vector, profiles[identity]["embedding"])), local, identity))
+        elif any(np.dot(vector, p["embedding"]) >= threshold for p in profiles):
+            ambiguous.add(local)
+    for _, local, identity in sorted(candidates, reverse=True):
+        if identity not in used:
             mapping[local] = identity
             used.add(identity)
     for local, vector in vectors.items():
@@ -72,7 +78,7 @@ def assign_speakers(vectors, profiles, threshold=0.45):
             # Keep the original reference stable; blend only a strong repeat observation.
             if float(np.dot(vector, updated[identity]["embedding"])) >= 0.65:
                 updated[identity]["embedding"] = normalized(np.asarray(updated[identity]["embedding"]) * 0.8 + vector * 0.2).tolist()
-        elif len(updated) < MAX_SPEAKERS:
+        elif local not in ambiguous and len(updated) < MAX_SPEAKERS:
             mapping[local] = len(updated)
             updated.append({"id": len(updated), "embedding": vector.tolist()})
     return mapping, updated
@@ -119,18 +125,14 @@ class SpeakerDiarizer:
 
     def segments(self, waveform, profiles):
         turns = exclusive_turns(self.diarizer.process(waveform).sort_by_start_time(), round(len(waveform)/16))
+        # A coarse diarizer label can span two distinct people. Keep each clean turn's
+        # evidence separate until the embeddings agree, before averaging any voices.
         vectors = {}
-        for local in dict.fromkeys(t[2] for t in turns if t[2] is not None):
-            # Very short responses and overlapping voices cannot establish an identity reliably.
-            samples = sorted([t for t in turns if t[2] == local and t[1]-t[0] >= 1500],
-                             key=lambda t: t[1]-t[0], reverse=True)[:3]
-            embeddings = []
-            for start, end, _ in samples:
+        for index, (start, end, local) in enumerate(turns):
+            if local is not None and end - start >= 1500:
                 vector = self.embedding(waveform[start*16:min(end,start+15000)*16])
                 if vector is not None:
-                    embeddings.append(vector)
-            if embeddings:
-                vectors[local] = normalized(np.mean(embeddings, axis=0))
+                    vectors[index] = vector
         # Pool only strongly matching fragments. Average linkage with distance 0.6
         # merged distinct local voices and contaminated the later name match.
         # Complete linkage requires every pair in a pooled identity to agree.
@@ -142,7 +144,7 @@ class SpeakerDiarizer:
                   for group in dict.fromkeys(groups)}
         stable = {}
         for group, vector in pooled.items():
-            durations = [end-start for start, end, local in turns if aliases.get(local) == group]
+            durations = [turns[i][1]-turns[i][0] for i in keys if aliases[i] == group]
             if sum(durations) >= MIN_IDENTITY_SPEECH_MS and max(durations) >= MIN_IDENTITY_TURN_MS:
                 stable[group] = vector
         mapping, updated = assign_speakers(stable, profiles)
@@ -151,9 +153,16 @@ class SpeakerDiarizer:
         for group, vector in pooled.items():
             if group not in mapping:
                 mapping[group] = confident_match(vector, updated)
+        local_ids = {}
+        for index, group in aliases.items():
+            local_ids.setdefault(turns[index][2], set()).add(mapping.get(group))
         identified = []
-        for start, end, local in turns:
-            identity = mapping.get(aliases.get(local))
+        for index, (start, end, local) in enumerate(turns):
+            identity = mapping.get(aliases.get(index))
+            # A short turn has no independent vector. Inherit only when every
+            # observation of that coarse speaker agrees on one visit identity.
+            if index not in aliases and len(local_ids.get(local, ())) == 1:
+                identity = next(iter(local_ids[local]))
             if identified and identified[-1][1] == start and identified[-1][2] == identity:
                 identified[-1] = (identified[-1][0], end, identity)
             else:

@@ -23,6 +23,16 @@ class SpeakerTest(unittest.TestCase):
         self.assertEqual(assign_speakers({99:voice(1), 5:voice(0), 8:voice(2)}, state)[0], second)
         self.assertEqual(assign_speakers({99:voice(1)}, [])[0], {99:0})  # another visit starts anew
 
+    def test_weak_or_ambiguous_match_in_later_clip_cannot_inherit_a_name(self):
+        state = [{"id": 0, "embedding": voice(0).tolist()}]
+        other = voice(0)*0.53 + voice(1)*np.sqrt(1-0.53**2)
+        mapping, _ = assign_speakers({8:other}, state)
+        self.assertEqual(mapping, {8:1})
+        state.append({"id": 1, "embedding": voice(1).tolist()})
+        mapping, updated = assign_speakers({8:(voice(0)+voice(1))/np.sqrt(2)}, state)
+        self.assertNotIn(8, mapping)
+        self.assertEqual(len(updated), 2)
+
     def test_two_distinct_local_voices_cannot_take_one_existing_id(self):
         _, state = assign_speakers({0:voice(0)}, [])
         mapping, _ = assign_speakers({4:voice(0), 5:voice(0)}, state)
@@ -32,9 +42,9 @@ class SpeakerTest(unittest.TestCase):
         turns=[SimpleNamespace(start=0,end=3,speaker=0),SimpleNamespace(start=2,end=4,speaker=1)]
         self.assertEqual(exclusive_turns(turns,4000),[(0,2000,0),(2000,3000,None),(3000,4000,1)])
 
-    def segment_vectors(self, vectors, durations=None):
+    def segment_vectors(self, vectors, durations=None, labels=None):
         diarizer = SpeakerDiarizer.__new__(SpeakerDiarizer)
-        turns = [SimpleNamespace(start=i*5, end=i*5+(durations[i] if durations else 4), speaker=i) for i in range(len(vectors))]
+        turns = [SimpleNamespace(start=i*5, end=i*5+(durations[i] if durations else 4), speaker=labels[i] if labels else i) for i in range(len(vectors))]
         diarizer.diarizer = Mock()
         diarizer.diarizer.process.return_value.sort_by_start_time.return_value = turns
         diarizer.extractor = Mock()
@@ -48,6 +58,12 @@ class SpeakerTest(unittest.TestCase):
         other = voice(0)*0.619 + voice(1)*np.sqrt(1-0.619**2)
         turns, profiles = self.segment_vectors([voice(0), other])
         self.assertEqual([t[2] for t in turns], [0, 1])
+        self.assertEqual(len(profiles), 2)
+
+    def test_two_sustained_people_with_one_coarse_label_remain_distinguishable(self):
+        other = voice(0)*0.53 + voice(1)*np.sqrt(1-0.53**2)
+        turns, profiles = self.segment_vectors([voice(0), other, voice(0)], labels=[0, 0, 0])
+        self.assertEqual([t[2] for t in turns], [0, 1, 0])
         self.assertEqual(len(profiles), 2)
 
     def test_strong_fragments_of_same_voice_share_identity(self):

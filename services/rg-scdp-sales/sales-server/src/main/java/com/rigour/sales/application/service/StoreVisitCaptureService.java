@@ -28,7 +28,7 @@ public class StoreVisitCaptureService {
         var active=visits.findActiveVisit(actor.tenantId(),identity.profile().id());
         if(active.isPresent()&&!capture.equals(active.get().id()))throw new StateConflictException("请先结束当前进行中的拜访");
         if(active.isEmpty() && store.link(actor.tenantId(),capture)==null)
-            admission.checkVoice(actor.tenantId(),identity.profile().id(),identity.profile().employeeCode());
+            admission.checkAction(actor.tenantId(),identity.profile());
         var v=crm.checkIn(c.storeId(),new CheckIn(c.requestId(),c.ownershipId(),c.location().longitude(),c.location().latitude(),"GCJ02",c.location().accuracyMeters(),capture.toString()));
         var snapshot=crm.context(c.storeId(),v.id());
         if(!Objects.equals(snapshot.employeeCode(),identity.profile().employeeCode())||!capture.toString().equals(snapshot.captureRef())||!"GCJ02".equals(snapshot.coordinateSystem()))throw new StateConflictException("采集人与CRM拜访不一致");

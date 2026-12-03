@@ -7,7 +7,7 @@ final class StoreVisitDisplaySql {
         CASE WHEN v.review_source='CANCELLED' THEN 'CANCELLED'
         WHEN v.status_code='EFFECTIVE' THEN 'EFFECTIVE'
         WHEN v.checked_out_at IS NOT NULL AND v.submitted_at IS NOT NULL
-          AND v.status_code IN ('SUBMITTED','INVALID') AND COALESCE(v.review_source,'') NOT IN ('RISK','WORK_DAY_CUTOFF')
+          AND v.status_code IN ('SUBMITTED','INVALID') AND COALESCE(v.review_source,'') NOT IN ('RISK','WORK_DAY_CUTOFF','PERMISSION_LOST')
         THEN CASE WHEN EXISTS(SELECT 1 FROM crm_visit_fieldwork f WHERE f.tenant_id=v.tenant_id AND f.visit_id=v.id
           AND JSON_UNQUOTE(JSON_EXTRACT(f.accepted_json,'$.draft.contactOutcome'))='CONTACTED') THEN 'COMMUNICATED' ELSE 'VISITED' END
         WHEN v.checked_out_at IS NOT NULL AND v.submitted_at IS NULL AND v.status_code='IN_PROGRESS' THEN 'PENDING_SUBMIT'

@@ -79,6 +79,10 @@ public interface SalesWorkAttendanceRepository {
             Integer durationSeconds,
             String clientDetail);
 
+    void savePermissionInterruption(UUID id, UUID tenant, UUID day, UUID session, String type,
+                                    Instant observed, Instant recovered, Instant received);
+    boolean hasOpenPermissionInterruption(UUID tenant, UUID profile);
+
     int incrementInterruptionCount(UUID tenantId, UUID workDayId, UUID locationSessionId);
 
     int finishWorkDay(UUID tenantId, UUID workDayId, Instant checkedOutAt, int verifiedWorkMinutes);

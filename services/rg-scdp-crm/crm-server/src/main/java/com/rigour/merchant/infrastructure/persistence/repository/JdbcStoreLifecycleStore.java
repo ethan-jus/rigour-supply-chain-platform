@@ -84,7 +84,7 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
     }
     // Protection follows completed visits; effective-visit metrics remain separate.
     Instant protectionVisitAt(Cycle c,Instant now) {
-        var rows=jdbc.queryForList("SELECT checkin_accepted_at FROM crm_visit WHERE tenant_id=? AND store_id=? AND ownership_id=? AND salesperson_id=? AND submitted_at IS NOT NULL AND checked_out_at IS NOT NULL AND status_code IN ('SUBMITTED','EFFECTIVE','INVALID') AND COALESCE(review_source,'') NOT IN ('CANCELLED','RISK','WORK_DAY_CUTOFF') AND checkin_accepted_at>=? AND checkin_accepted_at<=? AND submitted_at<=? AND checked_out_at<=? ORDER BY checkin_accepted_at DESC,id DESC LIMIT 1",c.tenant(),c.storeId(),c.id(),c.employeeId(),ts(c.startedAt()),ts(now),ts(now),ts(now));
+        var rows=jdbc.queryForList("SELECT checkin_accepted_at FROM crm_visit WHERE tenant_id=? AND store_id=? AND ownership_id=? AND salesperson_id=? AND submitted_at IS NOT NULL AND checked_out_at IS NOT NULL AND status_code IN ('SUBMITTED','EFFECTIVE','INVALID') AND COALESCE(review_source,'') NOT IN ('CANCELLED','RISK','WORK_DAY_CUTOFF','PERMISSION_LOST') AND checkin_accepted_at>=? AND checkin_accepted_at<=? AND submitted_at<=? AND checked_out_at<=? ORDER BY checkin_accepted_at DESC,id DESC LIMIT 1",c.tenant(),c.storeId(),c.id(),c.employeeId(),ts(c.startedAt()),ts(now),ts(now),ts(now));
         return rows.isEmpty()?null:instant(rows.getFirst().get("checkin_accepted_at"));
     }
     public void projectOrders(String tenant,String store,Instant first,Instant last,Instant now) {

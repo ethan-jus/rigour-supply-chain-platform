@@ -7,6 +7,8 @@ import com.rigour.sales.domain.VoiceIdentity;
 import com.rigour.shared.audit.*;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
+import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.api.ErrorCode;
 import java.time.*;
 import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
@@ -27,10 +29,13 @@ public class SalesVoiceProfileService {
     public Profile read() {return change(null,0,false,false);}
     public Profile register(byte[] audio,long revision,boolean consent) {
         if(!consent)throw new RequestValidationException("请确认声音登记用途后继续");
-        if(audio==null||audio.length==0||audio.length>2_097_152)throw new RequestValidationException("请录制 20–30 秒清晰的本人声音");
+        if(audio==null||audio.length==0||audio.length>2_097_152)throw sampleRejected("请重新录制约 18 秒本人说话的声音");
         return change(audio,revision,true,false);
     }
     public Profile delete(long revision) {return change(null,revision,true,true);}
+    private static BusinessException sampleRejected(String message) {
+        return new BusinessException(ErrorCode.SALES_VOICE_SAMPLE_REJECTED, message, java.util.List.of());
+    }
     private Profile change(byte[] audio,long revision,boolean write,boolean delete) {
         var caller=SalesWorkContextService.requireTenantCaller();
         AuthorizationContext.requirePermission(write?"sales:recording:own:write":"sales:context:read");
@@ -45,9 +50,15 @@ public class SalesVoiceProfileService {
             var client=speech.getIfAvailable();if(client==null)throw new RequestValidationException("声音识别服务暂不可用，请稍后重试");
             SalesVoiceEnrollmentClient.Enrollment voice;
             try{voice=client.enroll(audio);}catch(com.rigour.sales.application.port.out.SalesAudioAiClient.AiClientException e){
-                throw new RequestValidationException("VOICE_QUALITY".equals(e.code())?"录音不够清晰或有其他人声，请在安静处重新录制":"声音识别服务繁忙，请稍后重试");
+                throw switch (e.code()) {
+                    case "VOICE_DURATION" -> sampleRejected("录音时长不足或过长，请跟随倒计时录完");
+                    case "VOICE_TOO_LITTLE_SPEECH" -> sampleRejected("清晰人声不足 8 秒，请靠近手机，连续读完提示的两句话");
+                    case "VOICE_MULTIPLE" -> sampleRejected("录到了其他声音，请关闭背景播放，在安静处独自重录");
+                    case "VOICE_INCONSISTENT", "VOICE_QUALITY" -> sampleRejected("声音特征不够稳定，请靠近麦克风，用平时说话的音量再读一次");
+                    default -> new RequestValidationException("识别服务暂时不可用，稍后可用本次录音重试");
+                };
             }
-            if(!VoiceIdentity.valid(voice.embedding())||voice.speechMs()<8000)throw new RequestValidationException("请在安静处录制更清晰的本人声音");
+            if(!VoiceIdentity.valid(voice.embedding())||voice.speechMs()<8000)throw sampleRejected("有效人声不足，请靠近手机重新录制");
             result=profiles.save(caller.tenantId(),id,name,revision,voice,clock.instant());
         }
         audit.append(new AuditEvent(caller.tenantId().toString(),RequestContext.getRequestId(),caller.userId().toString(),

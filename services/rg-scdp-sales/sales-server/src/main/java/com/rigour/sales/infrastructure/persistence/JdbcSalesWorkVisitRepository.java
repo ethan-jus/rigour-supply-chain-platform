@@ -301,6 +301,15 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
     }
 
     @Override
+    public int interruptVisit(UUID tenant, UUID profile, UUID visit, Instant at) {
+        return jdbc.update("""
+                UPDATE sales_visit SET status='PENDING_REVIEW', final_reason_code='PERMISSION_LOST',
+                       checked_out_at=?, version=version+1,updated_at=?
+                 WHERE tenant_id=? AND sales_profile_id=? AND id=? AND status='CHECKED_IN'
+                """,timestamp(at),timestamp(at),bin(tenant),bin(profile),bin(visit));
+    }
+
+    @Override
     public int checkOutVisit(UUID tenantId, UUID salesProfileId, UUID visitId, Instant checkedOutAt) {
         return jdbc.update("""
                 UPDATE sales_visit
@@ -358,6 +367,23 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
                 rs.getString("store_name"), rs.getString("store_address"),
                 rs.getBigDecimal("store_longitude"), rs.getBigDecimal("store_latitude"),
                 uuid(rs, "assigned_sales_profile_id")), args.toArray());
+    }
+
+    @Override
+    public List<RecordedAction> findWorkDayActions(UUID tenantId, UUID salesProfileId, UUID workDayId) {
+        return jdbc.query("""
+                SELECT c.visit_id, c.checkpoint_type, c.client_occurred_at, c.server_received_at,
+                       c.longitude, c.latitude, c.accuracy_meters, c.distance_to_target_meters
+                  FROM sales_visit v JOIN sales_visit_checkpoint c ON c.visit_id=v.id AND c.tenant_id=v.tenant_id
+                 WHERE v.tenant_id=? AND v.sales_profile_id=? AND v.work_day_id=?
+                   AND c.checkpoint_type IN ('CHECK_IN','CHECK_OUT','INTERRUPT','CANCEL')
+                 ORDER BY c.server_received_at,c.id
+                """, (rs, n) -> new RecordedAction(uuid(rs,"visit_id"),
+                new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackVisitAction(
+                        rs.getString("checkpoint_type"), instant(rs.getTimestamp("client_occurred_at")),
+                        instant(rs.getTimestamp("server_received_at")), rs.getBigDecimal("longitude"),
+                        rs.getBigDecimal("latitude"), rs.getBigDecimal("accuracy_meters"),
+                        rs.getBigDecimal("distance_to_target_meters"))), bin(tenantId), bin(salesProfileId), bin(workDayId));
     }
 
     @Override

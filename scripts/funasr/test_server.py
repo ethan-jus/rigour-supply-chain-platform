@@ -83,20 +83,33 @@ class VoiceEnrollmentTest(unittest.TestCase):
     def test_single_speaker_returns_only_features_and_quality(self):
         features = [1.0] + [0.0] * 191
         server.app.state.speakers.segments.return_value = ([(0, 12000, 0)], [{"id": 0, "embedding": features}])
+        server.app.state.speakers.embedding.return_value = np.asarray(features)
         result = server.enrollment(self.waveform)
+        halves = [call.args[0] for call in server.app.state.speakers.embedding.call_args_list]
+        self.assertEqual([len(h) for h in halves], [96000, 96000])
+        self.assertFalse(np.shares_memory(*halves))
         self.assertEqual(result["embedding"], features)
         self.assertEqual(result["speechMs"], 12000)
         self.assertEqual(set(result), {"model", "embedding", "speechMs"})
 
     def test_short_silent_or_multiple_speakers_require_another_recording(self):
-        with self.assertRaises(server.HTTPException):
+        with self.assertRaises(server.HTTPException) as short:
             server.enrollment(self.waveform[:16000])
-        for spans, profiles in [([], []), ([(0, 6000, 0)], [{"id": 0}]),
-                                ([(0, 12000, 0), (12000, 18000, 1)], [{"id": 0}, {"id": 1}])]:
+        self.assertEqual(short.exception.detail, "VOICE_DURATION")
+        for spans, profiles, reason in [([], [], "VOICE_TOO_LITTLE_SPEECH"),
+                ([(0, 6000, 0)], [{"id": 0}], "VOICE_TOO_LITTLE_SPEECH"),
+                ([(0, 12000, 0), (12000, 18000, 1)], [{"id": 0}, {"id": 1}], "VOICE_MULTIPLE")]:
             server.app.state.speakers.segments.return_value = (spans, profiles)
             with self.assertRaises(server.HTTPException) as error:
                 server.enrollment(self.waveform)
-            self.assertEqual(error.exception.detail, "VOICE_QUALITY")
+            self.assertEqual(error.exception.detail, reason)
+
+    def test_inconsistent_halves_of_one_recording_request_another_sample(self):
+        server.app.state.speakers.segments.return_value = ([(0, 16000, 0)], [{"id": 0}])
+        server.app.state.speakers.embedding.side_effect = np.eye(192)[:2]
+        with self.assertRaises(server.HTTPException) as error:
+            server.enrollment(self.waveform)
+        self.assertEqual(error.exception.detail, "VOICE_INCONSISTENT")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,9 @@ import static org.mockito.Mockito.*;
 class WorkbenchAdmissionTest {
     final MockEnvironment environment = new MockEnvironment();
     final SalesVoiceProfileRepository voices = mock(SalesVoiceProfileRepository.class);
-    final WorkbenchAdmission admission = new WorkbenchAdmission(environment, voices);
+    final com.rigour.sales.application.port.out.SalesWorkQueryRepository rules = mock(com.rigour.sales.application.port.out.SalesWorkQueryRepository.class);
+    final com.rigour.sales.application.port.out.SalesWorkAttendanceRepository days = mock(com.rigour.sales.application.port.out.SalesWorkAttendanceRepository.class);
+    final WorkbenchAdmission admission = new WorkbenchAdmission(environment, voices, rules, days, java.time.Clock.systemUTC());
 
     @Test void buildsHaveIndependentRolloutWindows() {
         var policy = new WorkbenchReleasePolicy(environment);
@@ -39,16 +41,18 @@ class WorkbenchAdmissionTest {
     @Test void enrollmentDeletionAndManualExceptionApplyToTheCurrentEmployeeAndTenant() {
         var tenant = UUID.randomUUID();
         var profile = UUID.randomUUID();
+        var employee = new com.rigour.sales.application.port.out.SalesWorkQueryRepository.SalesProfile(profile,null,null,null,"ACTIVE",null,"E123");
+        environment.setProperty("rigour.workbench.voice-default-required","false");
         String prefix = "rigour.workbench.voice." + tenant;
         environment.setProperty(prefix + ".required", "true");
         when(voices.read(tenant, profile, "")).thenReturn(new Profile(false, "", 0, null),
                 new Profile(true, "", 1, null), new Profile(false, "", 2, null));
-        assertThatThrownBy(() -> admission.checkVoice(tenant, profile, "E123")).isInstanceOf(BusinessException.class);
-        admission.checkVoice(tenant, profile, "E123");
-        assertThatThrownBy(() -> admission.checkVoice(tenant, profile, "E123")).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> admission.checkAction(tenant, employee)).isInstanceOf(BusinessException.class);
+        admission.checkAction(tenant, employee);
+        assertThatThrownBy(() -> admission.checkAction(tenant, employee)).isInstanceOf(BusinessException.class);
         environment.setProperty(prefix + ".exempt-employees", "E123,E124");
-        admission.checkVoice(tenant, profile, "E123");
-        admission.checkVoice(UUID.randomUUID(), profile, "E123");
+        admission.checkAction(tenant, employee);
+        admission.checkAction(UUID.randomUUID(), employee);
         verify(voices, times(3)).read(tenant, profile, "");
     }
 }

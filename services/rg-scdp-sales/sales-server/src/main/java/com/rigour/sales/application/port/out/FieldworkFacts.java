@@ -16,7 +16,7 @@ public interface FieldworkFacts {
             Instant cutoff,
             Integer distance,
             Integer gaps,
-            boolean pending) {}
+            boolean pending, Instant createdAt) {}
 
     record VisitFact(Visit visit, String localStoreKey, Long crmVisitId, Long crmStoreId,
                      java.math.BigDecimal longitude, java.math.BigDecimal latitude) {

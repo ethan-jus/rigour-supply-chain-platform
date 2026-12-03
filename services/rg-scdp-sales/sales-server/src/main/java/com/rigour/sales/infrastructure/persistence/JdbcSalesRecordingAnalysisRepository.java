@@ -19,7 +19,10 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
     private final ObjectMapper json;
     private final com.rigour.sales.application.port.out.CrmVisitEvidenceOutbox evidence;
 
-    public JdbcSalesRecordingAnalysisRepository(JdbcTemplate jdbc, ObjectMapper json, com.rigour.sales.application.port.out.CrmVisitEvidenceOutbox evidence) {
+    private final JdbcSalesVoiceProfileRepository voices;
+
+    public JdbcSalesRecordingAnalysisRepository(JdbcTemplate jdbc, ObjectMapper json, com.rigour.sales.application.port.out.CrmVisitEvidenceOutbox evidence, JdbcSalesVoiceProfileRepository voices) {
+        this.voices = voices;
         this.jdbc = jdbc;
         this.json = json;
         this.evidence = evidence;
@@ -133,16 +136,22 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
 
     @Override
     public List<com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker> speakers(UUID tenant,UUID visit) {
-        var rows=jdbc.queryForList("SELECT JSON_LENGTH(profiles_json) total,speaker_names_json FROM sales_visit_speaker_context WHERE tenant_id=? AND visit_id=?",bin(tenant),bin(visit));
+        voices.identifyVisit(tenant, visit);
+        var rows=jdbc.queryForList("""
+                SELECT JSON_LENGTH(c.profiles_json) total,
+                    CASE WHEN c.voice_registry_version=(SELECT COALESCE(SUM(p.revision),0)
+                        FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id) THEN c.speaker_names_json END speaker_names_json
+                FROM sales_visit_speaker_context c WHERE c.tenant_id=? AND c.visit_id=?
+                """,bin(tenant),bin(visit));
         if(rows.isEmpty())return List.of();
         var row=rows.getFirst();int count=((Number)row.get("total")).intValue();
         var names=row.get("speaker_names_json")==null?json.createObjectNode():json.readTree(row.get("speaker_names_json").toString());
         var result=new java.util.ArrayList<com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker>();
+        int guest = 0;
         for(int id=0;id<count;id++) {
-            String label="";for(int n=id+1;n>0;n=(n-1)/26)label=(char)('A'+(n-1)%26)+label;
             var name=names.get(Integer.toString(id));boolean matched=name!=null&&!name.isNull();
             result.add(new com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker(id,
-                    matched?name.asText():label,matched?"SALESPERSON":"UNKNOWN"));
+                    matched?name.asText():"客" + (++guest),matched?"SALESPERSON":"UNKNOWN"));
         }
         return List.copyOf(result);
     }

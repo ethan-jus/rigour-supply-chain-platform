@@ -129,7 +129,7 @@ class FieldworkReportServiceTest {
                                         now.plusSeconds(3600),
                                         5800,
                                         1,
-                                        false),
+                                        false, now.minusSeconds(100)),
                                 new Profile(
                                         b,
                                         "B",
@@ -140,7 +140,7 @@ class FieldworkReportServiceTest {
                                         now.minusSeconds(1),
                                         null,
                                         null,
-                                        true)));
+                                        true, now)));
         when(directory.organization(eq(tenant), any(), anyList()))
                 .thenReturn(
                         List.of(
@@ -188,6 +188,23 @@ class FieldworkReportServiceTest {
                 java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
     }
 
+    @Test void rosterSortsBeforePaginationAndKeepsUnavailableMileageLast() {
+        for (String key : List.of("created", "person", "department", "stay", "track", "storeDistance")) {
+            for (boolean ascending : List.of(true, false)) {
+                var filters = new FieldworkReportService.Filters(null, null, false, null, null, false,
+                        key, 1, 1, null, ascending);
+                UUID first = switch (key) {
+                    case "created", "storeDistance" -> b;
+                    case "track" -> a;
+                    case "stay" -> ascending ? b : a;
+                    default -> ascending ? a : b;
+                };
+                assertThat(service.report(day, filters).items().getFirst().salesProfileId())
+                        .as("%s ascending=%s", key, ascending).isEqualTo(first);
+            }
+        }
+    }
+
     @Test void rosterSeparatesVisitsDistinctStoresEffectiveAndOrderedStoreDistance() {
         var first = locatedVisit(0, "A店", 40.0, false);
         var second = locatedVisit(10, "B店", 40.001, false);
@@ -200,6 +217,7 @@ class FieldworkReportServiceTest {
         assertThat(person.storeCount()).isEqualTo(3);
         assertThat(person.effectiveVisits()).isEqualTo(3);
         assertThat(person.storeDistanceMeters()).isEqualTo(444);
+        assertThat(person.staySeconds()).isEqualTo(360);
         assertThat(person.distanceMeters()).isEqualTo(5800);
         assertThat(report.summary().stores()).isEqualTo(3);
     }

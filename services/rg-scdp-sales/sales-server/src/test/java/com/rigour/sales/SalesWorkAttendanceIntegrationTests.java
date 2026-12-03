@@ -174,6 +174,53 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     }
 
     @Test
+    void confirmedRevocationBlocksCheckoutUntilRecoveryAndLateReplayKeepsOriginalTimes() {
+        var at = Instant.now();
+        var point = new LocationEvidence(new java.math.BigDecimal("120.1"),new java.math.BigDecimal("30.2"),
+                java.math.BigDecimal.TEN,"APP_NATIVE");
+        var day = attendanceService.checkIn(new CheckInCommand("permission-in","test-device",at,point,null,"ONLINE"));
+        var observed = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var open = new InterruptionCommand("denied-1","LOCATION_PERMISSION_REVOKED",observed,null,null,null,
+                day.locationSessionId(),"episode-1");
+        attendanceService.reportInterruption(day.id(),open);
+        attendanceService.reportInterruption(day.id(),open);
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_PERMISSION_REVOKED' AND tenant_id=?",tenantId)).isOne();
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE ended_at IS NULL AND tenant_id=?",tenantId)).isOne();
+        var checkout = new CheckOutCommand("permission-out",observed,point,null,"ONLINE");
+        assertThatThrownBy(() -> attendanceService.checkOut(day.id(),checkout)).hasMessageContaining("权限已中断");
+        var recovered = observed.plusMillis(1);
+        var close = new InterruptionCommand("restored-1","LOCATION_PERMISSION_REVOKED",observed,recovered,null,null,
+                day.locationSessionId(),"episode-1");
+        attendanceService.reportInterruption(day.id(),close);
+        assertThat(attendanceService.checkOut(day.id(),checkout).status()).isEqualTo("FINISHED");
+        attendanceService.reportInterruption(day.id(),close);
+        // An offline phone can deliver an observation made in this session after checkout.
+        var late = new InterruptionCommand("delayed-2","LOCATION_SERVICE_DISABLED",observed,observed,null,null,
+                day.locationSessionId(),"episode-2");
+        attendanceService.reportInterruption(day.id(),late);
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE tenant_id=?",tenantId)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(evidence_json,'$.recoveredAt')) FROM sales_fieldwork_case WHERE tenant_id=? AND kind='LOCATION_PERMISSION_REVOKED'",String.class,bin(tenantId)))
+                .isEqualTo(recovered.toString());
+        assertThat(count("SELECT COUNT(*) FROM sales_location_point WHERE tenant_id=?",tenantId)).isZero();
+    }
+
+    @Test
+    void foregroundOnlyAuthorizationCreatesItsOwnCaseAndAllowsRecovery() {
+        var point = new LocationEvidence(new java.math.BigDecimal("120.1"),new java.math.BigDecimal("30.2"),java.math.BigDecimal.TEN,"APP_NATIVE");
+        var day = attendanceService.checkIn(new CheckInCommand("foreground-in","test-device",Instant.now(),point,null,"ONLINE"));
+        var observed = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var limited = new InterruptionCommand("foreground-1","LOCATION_FOREGROUND_ONLY",observed,null,null,null,day.locationSessionId(),"scope-1");
+        attendanceService.reportInterruption(day.id(),limited);
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_FOREGROUND_ONLY' AND tenant_id=?",tenantId)).isOne();
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_PERMISSION_REVOKED' AND tenant_id=?",tenantId)).isZero();
+        var checkout = new CheckOutCommand("foreground-out",observed,point,null,"ONLINE");
+        assertThatThrownBy(()->attendanceService.checkOut(day.id(),checkout)).hasMessageContaining("权限已中断");
+        attendanceService.reportInterruption(day.id(),new InterruptionCommand("scope-restored","LOCATION_FOREGROUND_ONLY",observed,
+                Instant.now(),null,null,day.locationSessionId(),"scope-1"));
+        assertThat(attendanceService.checkOut(day.id(),checkout).status()).isEqualTo("FINISHED");
+    }
+
+    @Test
     void contextTargetsAndAttendanceFactsAreRealAndIdempotent() {
         assertThat(contextService.context().salesProfileId()).isEqualTo(profileId);
         assertThat(contextService.visitTargets(null, 1, 20).total()).isEqualTo(1);
