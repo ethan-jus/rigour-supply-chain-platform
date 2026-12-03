@@ -273,7 +273,7 @@ WITH visits AS (
                         + """
 ), clips AS (
   SELECT s.visit_id,c.verify_status,c.verified_duration_ms,
-    COALESCE(IF(c.verify_status='VERIFIED',NULLIF(c.verified_duration_ms,0),NULL),
+    COALESCE(NULLIF(c.media_duration_ms,0),
              NULLIF(c.client_duration_ms,0),
              IF(c.recorded_to>c.recorded_from,TIMESTAMPDIFF(MICROSECOND,c.recorded_from,c.recorded_to) DIV 1000,NULL)) playback_ms
   FROM visits v JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
@@ -288,7 +288,7 @@ WITH visits AS (
   SELECT e.visit_id,COUNT(*) total,SUM(e.evidence_status='TECHNICALLY_VERIFIED') verified
   FROM visits v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
   WHERE e.evidence_type='PHOTO' AND e.evidence_role='STOREFRONT' GROUP BY e.visit_id)
-SELECT v.*,t.store_name,t.customer_name,
+SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
   IF(v.result_submitted_at IS NULL, NULL,
      JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json, CONCAT('$.labels.',JSON_QUOTE(CONCAT('VISIT_CONTACT_OUTCOME:',
        JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
@@ -310,7 +310,7 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                     String status = r.getString("status");
                     Instant departure = time(r, "checked_out_at");
                     String assessment =
-                            departure == null
+                            departure == null && "CHECKED_IN".equals(status)
                                     ? "IN_PROGRESS"
                                     : switch (Objects.toString(
                                             r.getString("final_reason_code"), "")) {
@@ -352,7 +352,7 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                                     r.getInt("storefront_total") > 0,
                                     r.getObject("playback_duration", Long.class), r.getString("communication_result")),
                             store == null ? null : "S" + store,
-                            (Long) r.getObject("crm_visit_id"), crmStore);
+                            (Long) r.getObject("crm_visit_id"), crmStore, r.getBigDecimal("store_longitude"), r.getBigDecimal("store_latitude"));
                 });
     }
 }

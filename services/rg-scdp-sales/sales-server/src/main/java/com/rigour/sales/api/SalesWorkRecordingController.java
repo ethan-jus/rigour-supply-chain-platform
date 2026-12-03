@@ -66,4 +66,16 @@ public final class SalesWorkRecordingController {
     public ApiResponse<RecordingSessionView> recordings(@PathVariable("visitId") UUID visitId) {
         return ApiResponse.success(service.recordings(visitId));
     }
+
+    @GetMapping(SalesWorkApi.VISIT_RECORDINGS_PATH + "/playback")
+    public ApiResponse<com.rigour.sales.api.v1.model.VisitRecordingPlayback> playback(@PathVariable("visitId") UUID visitId) {
+        return ApiResponse.success(service.prepareOwnPlayback(visitId));
+    }
+    @GetMapping(SalesWorkApi.VISIT_RECORDINGS_PATH + "/playback/{version}")
+    public org.springframework.http.ResponseEntity<byte[]> playbackContent(@PathVariable("visitId") UUID visitId,@PathVariable("version") String version) {
+        var content=service.playOwnRecording(visitId,version);
+        return org.springframework.http.ResponseEntity.ok().contentType(MediaType.parseMediaType(content.mediaType()))
+                .contentLength(content.bytes().length).header("Cache-Control","no-store")
+                .header("Content-Disposition","inline; filename=\"recording.m4a\"").body(content.bytes());
+    }
 }

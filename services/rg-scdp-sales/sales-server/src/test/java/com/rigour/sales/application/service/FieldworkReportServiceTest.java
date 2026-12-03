@@ -179,6 +179,42 @@ class FieldworkReportServiceTest {
                                 Map.of()));
     }
 
+    private VisitFact locatedVisit(int minute, String store, Double latitude, boolean ongoing) {
+        var at = at("10:00").plusSeconds(minute * 60L);
+        return new VisitFact(new Visit(UUID.randomUUID(), a, day, "A", "销售甲", store, null,
+                ongoing ? "CHECKED_IN" : "CHECKED_OUT", at, ongoing ? null : at.plusSeconds(120),
+                null, null, null, null, minute, ongoing ? "IN_PROGRESS" : "VALID", null, null,
+                10, 1, 0, 0, 0, null, null, null, at, true, 0L, null), store, null, null,
+                java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
+    }
+
+    @Test void rosterSeparatesVisitsDistinctStoresEffectiveAndOrderedStoreDistance() {
+        var first = locatedVisit(0, "A店", 40.0, false);
+        var second = locatedVisit(10, "B店", 40.001, false);
+        var third = locatedVisit(20, "A店", 40.0, false);
+        var ongoing = locatedVisit(30, "C店", 40.002, true);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(ongoing, third, first, second));
+        var report = service.report(day, new FieldworkReportService.Filters(null, null, false, a, null, false, null, 1, 20));
+        var person = report.items().getFirst();
+        assertThat(person.visits()).hasSize(4);
+        assertThat(person.storeCount()).isEqualTo(3);
+        assertThat(person.effectiveVisits()).isEqualTo(3);
+        assertThat(person.storeDistanceMeters()).isEqualTo(444);
+        assertThat(person.distanceMeters()).isEqualTo(5800);
+        assertThat(report.summary().stores()).isEqualTo(3);
+    }
+
+    @Test void missingMiddleStoreDoesNotBecomeAShortcutAndLessThanTwoVisitsHasNoStoreLeg() {
+        var filters = new FieldworkReportService.Filters(null, null, false, a, null, false, null, 1, 20);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(
+                locatedVisit(0, "A店", 40.0, false), locatedVisit(10, "B店", null, false), locatedVisit(20, "C店", 40.002, true)));
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isNull();
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(locatedVisit(0, "A店", null, true)));
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isZero();
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of());
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isZero();
+    }
+
     @Test
     void eachPageRequiresItsOwnMenuBeforeReadingData() throws Exception {
         var filters = new FieldworkReportService.Filters(null, null, false, null, null, false, null, 1, 10);

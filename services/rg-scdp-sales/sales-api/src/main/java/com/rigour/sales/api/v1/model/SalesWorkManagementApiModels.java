@@ -88,7 +88,11 @@ public final class SalesWorkManagementApiModels {
     public record ManagementRecordingClipView(
             UUID clipId, int clipIndex, long objectSizeBytes,
             Long clientDurationMs, String uploadStatus, Instant createdAt,
-            String verifyStatus, Long verifiedDurationMs) {
+            String verifyStatus, Long verifiedDurationMs, Long durationMs) {
+        public ManagementRecordingClipView(UUID clipId,int clipIndex,long objectSizeBytes,Long clientDurationMs,
+                String uploadStatus,Instant createdAt,String verifyStatus,Long verifiedDurationMs) {
+            this(clipId,clipIndex,objectSizeBytes,clientDurationMs,uploadStatus,createdAt,verifyStatus,verifiedDurationMs,null);
+        }
     }
 
     public record ManagementRecordingSessionView(
@@ -96,6 +100,11 @@ public final class SalesWorkManagementApiModels {
             List<ManagementRecordingClipView> clips) {
         public ManagementRecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
+        }
+        @com.fasterxml.jackson.annotation.JsonProperty("recordingDurationMs")
+        public Long recordingDurationMs() {
+            return clips.stream().anyMatch(c->c.durationMs()==null) ? null
+                    : clips.stream().mapToLong(ManagementRecordingClipView::durationMs).sum();
         }
     }
 

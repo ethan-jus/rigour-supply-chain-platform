@@ -18,7 +18,11 @@ public interface FieldworkFacts {
             Integer gaps,
             boolean pending) {}
 
-    record VisitFact(Visit visit, String localStoreKey, Long crmVisitId, Long crmStoreId) {
+    record VisitFact(Visit visit, String localStoreKey, Long crmVisitId, Long crmStoreId,
+                     java.math.BigDecimal longitude, java.math.BigDecimal latitude) {
+        public VisitFact(Visit visit, String localStoreKey, Long crmVisitId, Long crmStoreId) {
+            this(visit, localStoreKey, crmVisitId, crmStoreId, null, null);
+        }
         public String storeKey() { return crmStoreId == null ? localStoreKey : "C" + crmStoreId; }
     }
 

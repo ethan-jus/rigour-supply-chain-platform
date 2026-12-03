@@ -84,7 +84,15 @@ public class JdbcStoreFactStore implements StoreFactStore {
         if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",Integer.class,e.tenantId(),e.visitId())>0)return;
         // A result submitted before checkout is already pending review; keep that
         // receipt so a later capture heartbeat cannot make the cycle look idle.
-        if(e.submittedAt()==null) return;
+        if(e.submittedAt()==null) {
+            // Automatic departure ends collection even when the salesperson has not submitted the form.
+            // Keep the draft editable; the query projects this as PENDING_SUBMIT, never IN_PROGRESS.
+            if(e.checkedOutAt()!=null && v.get("checked_out_at")==null && "IN_PROGRESS".equals(v.get("status_code"))) {
+                jdbc.update("UPDATE crm_visit SET checked_out_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",ts(e.checkedOutAt()),ts(now),e.tenantId(),e.visitId());
+                jdbc.update("UPDATE crm_store_summary SET revision=revision+1,visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
+            }
+            return;
+        }
         var anomalies=VisitEvidenceAssessment.anomalies(policy,e);
         boolean late=v.get("submitted_at")==null && !e.submittedAt().isBefore(instant(v.get("deadline_at")));
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);

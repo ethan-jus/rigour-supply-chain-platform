@@ -80,6 +80,18 @@ public final class SalesWorkManagementController {
                 .body(bytes);
     }
 
+    @GetMapping(SalesWorkManagementApi.REVIEW_RECORDINGS_PATH + "/playback")
+    public ApiResponse<com.rigour.sales.api.v1.model.VisitRecordingPlayback> playback(@PathVariable("visitId") UUID visitId) {
+        return ApiResponse.success(service.preparePlayback(visitId));
+    }
+    @GetMapping(SalesWorkManagementApi.REVIEW_RECORDINGS_PATH + "/playback/{version}")
+    public ResponseEntity<byte[]> playbackContent(@PathVariable("visitId") UUID visitId,@PathVariable("version") String version) {
+        var content=service.reviewRecording(visitId,version);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.mediaType()))
+                .contentLength(content.bytes().length).header(HttpHeaders.CACHE_CONTROL,"no-store")
+                .header(HttpHeaders.CONTENT_DISPOSITION,"inline; filename=\"recording.m4a\"").body(content.bytes());
+    }
+
     @GetMapping(SalesWorkManagementApi.REVIEW_EVIDENCE_PATH)
     public ApiResponse<ManagementVisitEvidenceView> reviewEvidence(
             @PathVariable("visitId") UUID visitId) {

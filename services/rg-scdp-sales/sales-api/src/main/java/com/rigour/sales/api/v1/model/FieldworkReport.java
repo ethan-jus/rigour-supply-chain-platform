@@ -91,7 +91,7 @@ public record FieldworkReport(
             List<Punch> punches,
             List<Visit> visits,
             List<Issue> issues,
-            int pendingReviewCount) {}
+            int pendingReviewCount, Integer storeDistanceMeters) {}
 
     public record Summary(
             int people,

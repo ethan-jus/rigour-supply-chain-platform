@@ -35,6 +35,8 @@ public interface SalesWorkRecordingRepository {
 
     void recordClipSource(UUID tenantId,UUID clipId,String source);
 
+    void recordMediaDuration(UUID tenantId, UUID clipId, long durationMs);
+
     int incrementSessionClipCount(UUID tenantId, UUID sessionId);
 
     /** 按已核验片段的录制区间并集重算可信时长，并识别重复、重叠和超间隙风险。 */
@@ -63,7 +65,14 @@ public interface SalesWorkRecordingRepository {
             UUID id, UUID sessionId, String clientClipId, int clipIndex, String objectKey, String mediaType,
             long objectSizeBytes, String sha256, String decodedContentHash, Long clientDurationMs,
             Long verifiedDurationMs, String uploadStatus, String verifyStatus,
-            Instant recordedFrom, Instant recordedTo, Instant createdAt) {
+            Instant recordedFrom, Instant recordedTo, Instant createdAt, Long mediaDurationMs) {
+        public RecordingClipRow(UUID id, UUID sessionId, String clientClipId, int clipIndex, String objectKey, String mediaType,
+                long objectSizeBytes, String sha256, String decodedContentHash, Long clientDurationMs,
+                Long verifiedDurationMs, String uploadStatus, String verifyStatus,
+                Instant recordedFrom, Instant recordedTo, Instant createdAt) {
+            this(id,sessionId,clientClipId,clipIndex,objectKey,mediaType,objectSizeBytes,sha256,decodedContentHash,
+                    clientDurationMs,verifiedDurationMs,uploadStatus,verifyStatus,recordedFrom,recordedTo,createdAt,null);
+        }
     }
 
     record RecordingDiscardRow(

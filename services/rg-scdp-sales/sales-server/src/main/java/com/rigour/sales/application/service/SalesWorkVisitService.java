@@ -51,6 +51,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -174,6 +175,7 @@ public class SalesWorkVisitService {
                 ? resolveTarget(caller, identity, command, policy, receivedAt)
                 : targetFromPlan(requestedPlan);
         validateLocation(command.location());
+        SalesCapturePolicyChecks.location(policy, command.location().accuracyMeters());
         double distance = distanceMeters(command.location().longitude(), command.location().latitude(),
                 target.longitude(), target.latitude());
         if (BigDecimal.valueOf(distance)
@@ -266,6 +268,50 @@ public class SalesWorkVisitService {
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public VisitView autoCheckOutVisit(UUID visitId, CheckOutVisitCommand command) {
         return checkOutVisit(visitId,command,true);
+    }
+
+    /** Uploaded native observations also close a visit when its page or departure subscription was lost. */
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW,
+            isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public void reconcileAutomaticDeparture(UUID workDayId) {
+        var caller=requireCaller("sales:visit:own:write");
+        var identity=contextService.resolveIdentity(caller,clock.instant());
+        visitRepository.lockSalesProfile(caller.tenantId(),identity.profile().id());
+        var active=visitRepository.findActiveVisit(caller.tenantId(),identity.profile().id());
+        if(active.isEmpty() || !workDayId.equals(active.get().workDayId())) return;
+        var visit=active.get();
+        var policy=queryRepository.findVisitPolicy(caller.tenantId(),visit.visitPolicyVersionId()).orElse(null);
+        if(policy==null || policy.captureRules()==null || !policy.captureRules().automaticCheckout()) return;
+        var target=visitRepository.findTargetSnapshot(caller.tenantId(),visit.id()).orElse(null);
+        if(target==null) return;
+        var outside=confirmedDeparture(attendanceRepository.findLocationPoints(caller.tenantId(),workDayId),
+                visit.checkedInAt(),policy,target);
+        if(outside==null) return;
+        String key=UUID.nameUUIDFromBytes((visit.id()+":automatic-departure").getBytes(StandardCharsets.UTF_8)).toString();
+        checkOutVisit(visit.id(),new CheckOutVisitCommand(key,outside.clientOccurredAt(),
+                new LocationEvidence(outside.longitude(),outside.latitude(),outside.accuracyMeters(),"APP_NATIVE"),key),true);
+    }
+
+    static SalesWorkAttendanceRepository.LocationPointRow confirmedDeparture(
+            List<SalesWorkAttendanceRepository.LocationPointRow> input,Instant checkedInAt,VisitPolicy policy,VisitTargetSnapshot target) {
+        var rows=input.stream().filter(p->p.clientOccurredAt()!=null && !p.clientOccurredAt().isBefore(checkedInAt))
+                .sorted(java.util.Comparator.comparing(SalesWorkAttendanceRepository.LocationPointRow::clientOccurredAt)).toList();
+        Instant since=null,last=null;UUID session=null;
+        for(var point:rows) {
+            Integer maximum=policy.captureRules().maximumLocationAccuracyMeters();
+            boolean usable=point.source()!=null && point.sessionId()!=null
+                    && Set.of("APP_GPS","APP_GPS_STILL","APP_IOS_LOCATION","APP_HARMONY_LOCATION").contains(point.source())
+                    && point.longitude()!=null && point.latitude()!=null && point.accuracyMeters()!=null
+                    && point.accuracyMeters().signum()>0 && (maximum==null || point.accuracyMeters().doubleValue()<=maximum);
+            if(!usable || distanceMeters(point.longitude(),point.latitude(),target.longitude(),target.latitude())
+                    -point.accuracyMeters().doubleValue()<=policy.captureRules().checkoutRadius(policy.checkInRadiusMeters())) {
+                since=null;last=null;continue;
+            }
+            if(since==null || !Objects.equals(session,point.sessionId()) || Duration.between(last,point.clientOccurredAt()).toSeconds()>60) since=point.clientOccurredAt();
+            session=point.sessionId();last=point.clientOccurredAt();
+            if(Duration.between(since,last).toSeconds()>=15) return point;
+        }
+        return null;
     }
 
     public com.rigour.sales.api.v1.model.SalesWorkApiModels.AutoDepartureContext autoDepartureContext(UUID visitId) {

@@ -244,6 +244,11 @@ public final class SalesWorkApiModels {
         public RecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
         }
+        @com.fasterxml.jackson.annotation.JsonProperty("recordingDurationMs")
+        public Long recordingDurationMs() {
+            return clips.stream().anyMatch(RecordingClipView::durationEstimated) ? null
+                    : clips.stream().mapToLong(RecordingClipView::durationMs).sum();
+        }
     }
 
     /** 现场门头照的技术证据；图片内容语义仍由后续AI或主管复核，不由客户端自证。 */
@@ -297,16 +302,20 @@ public final class SalesWorkApiModels {
             String visitType, String reviewStatus, String storeAddress) {
     }
 
-    /** 到站行程；管理端首段从工作日签到开始（fromSequence 为 0，fromVisitId 为空）。仅累计连续可靠采样，不补门店之间的直线距离。 */
+    /** 到站行程；管理端首段从工作日签到开始（fromSequence 为 0，fromVisitId 为空）。轨迹距离与相邻门店快照的直线距离独立返回，首段无门店直线距离。 */
     public record TrackTravelSegmentView(
             UUID fromVisitId, UUID toVisitId, int fromSequence, int toSequence,
             String fromStoreName, String toStoreName, int distanceMeters,
-            int durationMinutes, String distanceSource) {
+            int durationMinutes, String distanceSource, Integer straightDistanceMeters) {
     }
 
     public record TrackLegView(int distanceMeters, List<TrackPointView> points, boolean confirmed) {
         public TrackLegView { points = List.copyOf(points); }
         public TrackLegView(int distanceMeters, List<TrackPointView> points) { this(distanceMeters, points, false); }
+    }
+    /** Display-only connections across unconfirmed samples; never included in mileage. */
+    public record TrackReferenceView(List<TrackPointView> points) {
+        public TrackReferenceView { points = List.copyOf(points); }
     }
     public record TrackGapView(Instant from, Instant to, String reason) {}
 
@@ -316,12 +325,12 @@ public final class SalesWorkApiModels {
             List<TrackPointView> points, List<TrackPunchView> punches,
             List<TrackVisitView> visits, List<TrackTravelSegmentView> segments,
             boolean distanceAvailable, int rejectedPointCount,
-            List<TrackLegView> legs, List<TrackGapView> gaps, boolean confirmedTrack) {
+            List<TrackLegView> legs, List<TrackGapView> gaps, boolean confirmedTrack, List<TrackReferenceView> references) {
         public WorkDayTrackView(UUID workDayId, LocalDate businessDate, String status,
                 int totalDistanceMeters, int trackedDurationMinutes, List<TrackPointView> points,
                 List<TrackPunchView> punches, List<TrackVisitView> visits, List<TrackTravelSegmentView> segments) {
             this(workDayId, businessDate, status, totalDistanceMeters, trackedDurationMinutes,
-                    points, punches, visits, segments, false, 0, List.of(), List.of(), false);
+                    points, punches, visits, segments, false, 0, List.of(), List.of(), false, List.of());
         }
         public WorkDayTrackView {
             points = points == null ? List.of() : List.copyOf(points);
@@ -330,6 +339,7 @@ public final class SalesWorkApiModels {
             segments = segments == null ? List.of() : List.copyOf(segments);
             legs = legs == null ? List.of() : List.copyOf(legs);
             gaps = gaps == null ? List.of() : List.copyOf(gaps);
+            references = references == null ? List.of() : List.copyOf(references);
         }
     }
 }

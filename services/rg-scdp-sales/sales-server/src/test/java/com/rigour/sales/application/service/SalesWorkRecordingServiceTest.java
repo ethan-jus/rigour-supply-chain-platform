@@ -499,15 +499,16 @@ class SalesWorkRecordingServiceTest {
     }
 
     @Test
-    void nativeDecodedShortClipIsAcknowledgedWithoutAudioStorage() {
+    void nativeShortTailIsStoredAndCountedInTheCompleteRecording() {
         byte[] bytes=new byte[]{1,2,3};
         when(mediaVerifier.verify("audio/aac",bytes)).thenReturn(Verification.verified(29_980L,"audio/aac","short"));
         var result=service.uploadClip(visitId,new MockMultipartFile("file","short.aac","audio/aac",bytes),
                 "native-short",null,now.minusSeconds(31),now,"APP_RECORDER");
-        assertThat(result.uploadStatus()).isEqualTo("DISCARDED_NOT_STORED");
-        verify(fileStorage,never()).put(any(),any());
-        verify(recordingRepository,never()).ensureSession(any(),any(),any(),any());
-        verify(recordingRepository).insertDiscard(any(),eq(tenantId),eq(visitId),eq("native-short"),eq(29_980L),any(),any(),eq("TOO_SHORT"),any());
+        assertThat(result.uploadStatus()).isEqualTo("RECEIVED");
+        assertThat(result.durationMs()).isEqualTo(29_980L);
+        verify(fileStorage).put(any(),any());
+        verify(recordingRepository).recordMediaDuration(eq(tenantId),any(),eq(29_980L));
+        verify(recordingRepository,never()).insertDiscard(any(),any(),any(),any(),anyLong(),any(),any(),any(),any());
     }
 
     private static String sha256(byte[] bytes) {

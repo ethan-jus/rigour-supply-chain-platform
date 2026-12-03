@@ -229,6 +229,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
             jdbc.update("INSERT INTO sales_visit_target_snapshot(id,tenant_id,visit_id,target_type,store_name,store_address,store_longitude,store_latitude,captured_at) VALUES(?,?,?,'STORE','测试门店','测试地址',116,40,UTC_TIMESTAMP(6))",bin(UUID.randomUUID()),bin(tenantId),bin(visit));
         }
         jdbc.update("UPDATE sales_visit SET status='CANCELLED' WHERE id=?",bin(cancelled));
+        jdbc.update("UPDATE sales_visit_target_snapshot SET store_latitude=40.001 WHERE visit_id=?",bin(last));
         var track=attendanceService.track(date);
         assertThat(track.visits()).extracting(v->v.visitId()).containsExactly(first,last);
         assertThat(track.visits()).extracting(v->v.sequence()).containsExactly(1,2);
@@ -237,6 +238,10 @@ class SalesWorkReopenAndTrackIntegrationTests {
         assertThat(track.segments().getFirst().toVisitId()).isEqualTo(last);
         assertThat(track.segments().getFirst().fromSequence()).isEqualTo(1);
         assertThat(track.segments().getFirst().toSequence()).isEqualTo(2);
+        assertThat(track.segments().getFirst().straightDistanceMeters()).isEqualTo(111);
+        var facts = dailyFacts.visits(tenantId, date, date, new com.rigour.sales.application.port.out.SalesManagementDirectory.Access(true, Set.of()), null);
+        assertThat(facts).hasSize(2);
+        assertThat(facts.stream().filter(f -> f.visit().id().equals(last)).findFirst().orElseThrow().latitude()).isEqualByComparingTo("40.001");
         assertThat(track.distanceAvailable()).isFalse();
     }
 

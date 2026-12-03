@@ -143,7 +143,7 @@ public class SalesWorkRecordingService {
         if (recordedTo.isAfter(latestAllowed)) {
             throw invalid("录音结束时间超出本次拜访范围");
         }
-        long minimumClipDurationMs = minimumClipDurationMs();
+        long minimumClipDurationMs = "APP_RECORDER".equals(captureSource) ? 0 : minimumClipDurationMs();
         if (durationMs != null && durationMs < minimumClipDurationMs) {
             throw invalid("录音片段不足 " + properties.getMinimumClipSeconds() + " 秒，不保存且不计入有效时长");
         }
@@ -165,20 +165,6 @@ public class SalesWorkRecordingService {
         }
         Long decodedDurationMs = "VERIFIED".equals(verification.status())
                 ? verification.observedDurationMs() : null;
-        if (nativeDurationUnknown && decodedDurationMs != null && decodedDurationMs < minimumClipDurationMs) {
-            var discarded=recordingRepository.findDiscardByClientId(caller.tenantId(),visitId,normalizedClientClipId);
-            if (discarded.isPresent()) {
-                var row=discarded.get();
-                if (row.clientDurationMs()!=decodedDurationMs || !samePersistedInstant(row.recordedFrom(),recordedFrom)
-                        || !samePersistedInstant(row.recordedTo(),recordedTo)) throw invalid("clientClipId已被不同短录音登记使用");
-            } else {
-                UUID discardId=UUID.nameUUIDFromBytes((caller.tenantId()+":"+visitId+":discard:"+normalizedClientClipId).getBytes(StandardCharsets.UTF_8));
-                recordingRepository.insertDiscard(discardId,caller.tenantId(),visitId,normalizedClientClipId,
-                        decodedDurationMs,recordedFrom,recordedTo,"TOO_SHORT",receivedAt);
-                appendAudit(caller,"SALES_RECORDING_CLIP_DISCARDED_SHORT",visitId,Map.of("clientClipId",normalizedClientClipId,"durationMs",decodedDurationMs.toString(),"reason","DECODED_TOO_SHORT"));
-            }
-            return new RecordingClipView(null,null,normalizedClientClipId,0,0L,decodedDurationMs,"DISCARDED_NOT_STORED",receivedAt,decodedDurationMs,false);
-        }
         if (decodedDurationMs != null
                 && decodedDurationMs + MINIMUM_CLIP_CODEC_PADDING_TOLERANCE_MS
                 < minimumClipDurationMs) {
@@ -278,6 +264,7 @@ public class SalesWorkRecordingService {
                 verifiedDurationMs, verifyStatus,
                 recordedFrom, recordedTo, receivedAt);
         recordingRepository.recordClipSource(caller.tenantId(),clipId,captureSource);
+        if (decodedDurationMs != null) recordingRepository.recordMediaDuration(caller.tenantId(),clipId,decodedDurationMs);
         recordingRepository.incrementSessionClipCount(caller.tenantId(), sessionId);
         recordingRepository.refreshSessionVerification(
                 caller.tenantId(), sessionId, maximumClipGapSeconds, receivedAt);
@@ -297,6 +284,24 @@ public class SalesWorkRecordingService {
     }
 
     public record RecordingPlayback(String mediaType, byte[] bytes) {}
+
+    @org.springframework.beans.factory.annotation.Autowired private SalesRecordingPlaybackService playback;
+    private CallerIdentity requireOwnPlayback(UUID visitId) {
+        var caller=requireCaller("sales:recording:own:read");
+        var identity=contextService.resolveIdentity(caller,clock.instant());
+        visitRepository.findVisit(caller.tenantId(),identity.profile().id(),visitId)
+                .orElseThrow(()->new BusinessException(ErrorCode.SALES_VISIT_NOT_FOUND));
+        return caller;
+    }
+    public com.rigour.sales.api.v1.model.VisitRecordingPlayback prepareOwnPlayback(UUID visitId) {
+        return playback.prepare(requireOwnPlayback(visitId).tenantId(),visitId);
+    }
+    public RecordingPlayback playOwnRecording(UUID visitId,String version) {
+        var caller=requireOwnPlayback(visitId);
+        var bytes=playback.content(caller.tenantId(),visitId,version);
+        appendAudit(caller,"SALES_RECORDING_OWN_PLAY",visitId,Map.of("version",version));
+        return new RecordingPlayback("audio/mp4",bytes);
+    }
 
     public RecordingPlayback playOwnClip(UUID visitId, UUID clipId) {
         CallerIdentity caller = requireCaller("sales:recording:own:read");
@@ -328,12 +333,12 @@ public class SalesWorkRecordingService {
                         session.clipCount(), recordingRepository.uploadedTotalDurationMs(
                                 caller.tenantId(), session.id()), session.verifiedTotalDurationMs(),
                         policy.recordingEnabled(), policy.minimumRecordingSeconds(),
-                        properties.getMinimumClipSeconds(),
+                        0,
                         recordingRepository.findClips(caller.tenantId(), session.id()).stream()
                                 .map(SalesWorkRecordingService::clipView).toList()))
                 .orElseGet(() -> new RecordingSessionView(null, visitId, "NOT_STARTED", "PENDING", 0,
                         0L, 0L, policy.recordingEnabled(), policy.minimumRecordingSeconds(),
-                        properties.getMinimumClipSeconds(), List.of()));
+                        0, List.of()));
     }
 
     /**
@@ -399,7 +404,7 @@ public class SalesWorkRecordingService {
     private static RecordingClipView clipView(RecordingClipRow row) {
         return new RecordingClipView(row.id(), row.sessionId(), row.clientClipId(), row.clipIndex(),
                 row.objectSizeBytes(), row.clientDurationMs(), row.uploadStatus(), row.createdAt(),
-                row.verifiedDurationMs() != null ? row.verifiedDurationMs() : row.clientDurationMs() != null ? row.clientDurationMs() : Duration.between(row.recordedFrom(),row.recordedTo()).toMillis(), row.verifiedDurationMs() == null);
+                row.mediaDurationMs() != null ? row.mediaDurationMs() : row.clientDurationMs() != null ? row.clientDurationMs() : Duration.between(row.recordedFrom(),row.recordedTo()).toMillis(), row.mediaDurationMs() == null);
     }
 
     private static String normalizeClientClipId(String value) {

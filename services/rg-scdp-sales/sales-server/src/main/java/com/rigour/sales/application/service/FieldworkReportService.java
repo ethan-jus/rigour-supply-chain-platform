@@ -341,12 +341,12 @@ public class FieldworkReportService {
         for (var fact : facts) {
             var v = visit(fact, org, source);
             visits.add(v);
+            if (fact.storeKey() != null) stores.add(fact.storeKey());
             files += v.files();
             verified += v.verifiedFiles();
             millis += v.verifiedMillis();
             if (v.departed() != null) {
                 done++;
-                if (fact.storeKey() != null) stores.add(fact.storeKey());
                 if (planned.contains(v.planId())) donePlans.add(v.planId());
             }
             if ("VALID".equals(v.assessment())) valid++;
@@ -393,8 +393,25 @@ public class FieldworkReportService {
                         punches,
                         visits,
                         risk ? cases.stream().map(StaffIssue::issue).toList() : List.of(),
-                        cases.size());
+                        cases.size(),
+                        storeDistance(facts));
         return new Entry(row, stores, contacts);
+    }
+
+    private static Integer storeDistance(List<VisitFact> facts) {
+        var ordered = facts.stream()
+                .sorted(Comparator.comparing((VisitFact f) -> f.visit().arrived()).thenComparing(f -> f.visit().id()))
+                .toList();
+        int meters = 0;
+        for (int i = 1; i < ordered.size(); i++) {
+            var from = ordered.get(i - 1);
+            var to = ordered.get(i);
+            var distance = SalesTrackMetrics.storeDistance(from.longitude(), from.latitude(), to.longitude(), to.latitude());
+            // Do not jump over an unknown middle store and invent a shorter itinerary.
+            if (distance == null) return null;
+            meters += distance;
+        }
+        return meters;
     }
 
     private static Summary summarize(List<Entry> entries) {

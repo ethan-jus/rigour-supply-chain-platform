@@ -84,6 +84,7 @@ public class SalesWorkAttendanceService {
     private final SalesFieldworkService fieldwork;
     private final SalesWorkDayExpiryWorker expiry;
     private final AmapPoiClient maps;
+    @org.springframework.beans.factory.annotation.Autowired private SalesWorkVisitService automaticDeparture;
 
     public SalesWorkAttendanceService(
             SalesWorkContextService contextService,
@@ -298,6 +299,17 @@ public class SalesWorkAttendanceService {
         String reference =
                 batchReference(workDay.id(), acceptedCount, duplicateCount, 0, receivedAt);
         complete(caller, "LOCATION_BATCH", key, reference);
+        if(acceptedCount>0 && automaticDeparture!=null
+                && org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() {
+                            try { automaticDeparture.reconcileAutomaticDeparture(workDay.id()); }
+                            catch(RuntimeException failure) { org.slf4j.LoggerFactory.getLogger(SalesWorkAttendanceService.class)
+                                    .warn("Automatic departure deferred workDay={} cause={}",workDay.id(),failure.getClass().getSimpleName()); }
+                        }
+                    });
+        }
         return new LocationBatchResult(workDay.id(), acceptedCount, duplicateCount, 0, receivedAt);
     }
 
@@ -702,7 +714,8 @@ public class SalesWorkAttendanceService {
                 punches,
                 visits,
                 segments, metrics.available(), metrics.rejected(), metrics.legs(), metrics.gaps(),
-                pointRows.stream().anyMatch(SalesWorkAttendanceRepository.LocationPointRow::confirmedTrack));
+                pointRows.stream().anyMatch(SalesWorkAttendanceRepository.LocationPointRow::confirmedTrack),
+                SalesTrackMetrics.references(pointRows, metrics));
     }
 
     static List<TrackTravelSegmentView> travelSegments(
@@ -715,9 +728,9 @@ public class SalesWorkAttendanceService {
             VisitSnapshot visit = visits.get(index);
             Instant from = previous == null ? checkedInAt : previous.checkedOutAt();
             Instant to = visit.checkedInAt();
-            if (from == null || to == null || to.isBefore(from)) continue;
+            boolean hasTravelPeriod = from != null && to != null && !to.isBefore(from);
             var measured = edges.stream()
-                    .filter(edge -> !edge.from().isBefore(from) && !edge.to().isAfter(to))
+                    .filter(edge -> hasTravelPeriod && !edge.from().isBefore(from) && !edge.to().isAfter(to))
                     .mapToDouble(SalesTrackMetrics.ObservedEdge::meters).summaryStatistics();
             var origin = previous == null ? null : targets.get(previous.id());
             var destination = targets.get(visit.id());
@@ -725,14 +738,16 @@ public class SalesWorkAttendanceService {
                     previous == null ? null : previous.id(), visit.id(), index, index + 1,
                     previous == null ? "签到" : origin == null ? null : origin.storeName(),
                     destination == null ? null : destination.storeName(), (int)Math.round(measured.getSum()),
-                    (int)Duration.between(from, to).toMinutes(),
-                    measured.getCount() > 0 ? "OBSERVED_ESTIMATE" : "UNAVAILABLE"));
+                    hasTravelPeriod ? (int)Duration.between(from, to).toMinutes() : 0,
+                    measured.getCount() > 0 ? "OBSERVED_ESTIMATE" : "UNAVAILABLE",
+                    origin == null || destination == null ? null : SalesTrackMetrics.storeDistance(
+                            origin.longitude(), origin.latitude(), destination.longitude(), destination.latitude())));
         }
         return List.copyOf(segments);
     }
 
     private static String reviewStatus(VisitSnapshot visit) {
-        if (visit.checkedOutAt() == null) return "IN_PROGRESS";
+        if (visit.checkedOutAt() == null && "CHECKED_IN".equals(visit.status())) return "IN_PROGRESS";
         if (visit.finalizedAt() == null) return "PENDING_REVIEW";
         return "EFFECTIVE".equals(visit.finalReasonCode()) ? "EFFECTIVE" : "INEFFECTIVE";
     }

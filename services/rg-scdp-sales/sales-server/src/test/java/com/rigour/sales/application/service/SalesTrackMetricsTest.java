@@ -63,6 +63,65 @@ class SalesTrackMetricsTest {
         assertThat(segments.stream().mapToInt(s -> s.distanceMeters()).sum()).isEqualTo(333);
     }
 
+    @Test void storeStraightDistanceUsesSnapshotsEvenWithoutGpsOrDepartureAndDoesNotAddCheckIn() {
+        var first = visit(60, 120);
+        var second = visit(180, 240);
+        var third = visit(300, 360);
+        when(second.checkedOutAt()).thenReturn(null);
+        var a = mock(com.rigour.sales.application.port.out.SalesWorkVisitRepository.VisitTargetSnapshot.class);
+        var b = mock(com.rigour.sales.application.port.out.SalesWorkVisitRepository.VisitTargetSnapshot.class);
+        when(a.longitude()).thenReturn(BigDecimal.valueOf(116));
+        when(a.latitude()).thenReturn(BigDecimal.valueOf(40));
+        when(b.longitude()).thenReturn(BigDecimal.valueOf(116));
+        when(b.latitude()).thenReturn(BigDecimal.valueOf(40.001));
+        var segments = SalesWorkAttendanceService.travelSegments(List.of(first, second, third),
+                Map.of(first.id(), a, second.id(), b, third.id(), a), List.of(), BASE);
+        assertThat(segments).hasSize(3);
+        assertThat(segments.getFirst().straightDistanceMeters()).isNull();
+        assertThat(segments.subList(1, 3)).extracting(s -> s.straightDistanceMeters()).containsExactly(111, 111);
+        assertThat(segments).allMatch(s -> s.distanceMeters() == 0 && s.distanceSource().equals("UNAVAILABLE"));
+        assertThat(SalesTrackMetrics.storeDistance(null, BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE)).isNull();
+        assertThat(SalesTrackMetrics.storeDistance(BigDecimal.ZERO, BigDecimal.valueOf(91), BigDecimal.ONE, BigDecimal.ONE)).isNull();
+    }
+
+    @Test void referenceLinesBridgeOnlyUnmeasuredSameSessionSamplesInSamplingOrderWithoutMileage() {
+        var a = point(0,40,SESSION,"ACCEPTED");
+        var b = point(60,40.001,SESSION,"ACCEPTED");
+        var c = point(600,40.002,SESSION,"ACCEPTED");
+        var d = point(660,40.003,SESSION,"ACCEPTED");
+        var rows = List.of(d,b,a,c);
+        var metrics = SalesTrackMetrics.calculate(rows,60);
+        var references = SalesTrackMetrics.references(rows, metrics);
+        assertThat(references).hasSize(1);
+        assertThat(references.getFirst().points()).extracting(p -> p.clientOccurredAt())
+                .containsExactly(b.clientOccurredAt(), c.clientOccurredAt());
+        assertThat(metrics.distanceMeters()).isBetween(221,223);
+        assertThat(references.getFirst().points()).allMatch(p -> p.serverReceivedAt().equals(BASE.plusSeconds(3600)));
+    }
+    @Test void referencesNeverBridgeResumeUnknownSessionsOrImpossibleJumps() {
+        var a = point(0,40,SESSION,"ACCEPTED");
+        for (var b : List.of(point(600,40.001,UUID.randomUUID(),"ACCEPTED"),
+                point(600,40.001,null,"ACCEPTED"), point(1,41,SESSION,"ACCEPTED"),
+                point(600,40.001,SESSION,"REJECTED"))) {
+            var rows=List.of(a,b);
+            assertThat(SalesTrackMetrics.references(rows,SalesTrackMetrics.calculate(rows,5))).isEmpty();
+        }
+    }
+    @Test void referencesExplainUnconfirmedMovementButExcludeCoarseNetworkEvidence() {
+        var a = point(0,40,SESSION,"ACCEPTED");
+        var b = point(600,40.001,SESSION,"ACCEPTED");
+        var rows=List.of(a,b);
+        var metrics=SalesTrackMetrics.calculate(rows,5);
+        assertThat(metrics.available()).isFalse();
+        assertThat(SalesTrackMetrics.references(rows,metrics)).hasSize(1);
+        for(var coarse : List.of(
+                new LocationPointRow(b.longitude(),b.latitude(),BigDecimal.valueOf(500),b.clientOccurredAt(),b.serverReceivedAt(),"APP_NATIVE","ACCEPTED",SESSION),
+                new LocationPointRow(b.longitude(),b.latitude(),BigDecimal.TEN,b.clientOccurredAt(),b.serverReceivedAt(),"APP_NETWORK","ACCEPTED",SESSION))) {
+            var filtered=List.of(a,coarse);
+            assertThat(SalesTrackMetrics.references(filtered,SalesTrackMetrics.calculate(filtered,5))).isEmpty();
+        }
+    }
+
     private static VisitSnapshot visit(int arrival, int departure) {
         var visit = mock(VisitSnapshot.class);
         when(visit.id()).thenReturn(UUID.randomUUID());

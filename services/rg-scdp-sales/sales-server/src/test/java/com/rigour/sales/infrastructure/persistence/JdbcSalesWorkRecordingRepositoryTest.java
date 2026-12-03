@@ -39,7 +39,7 @@ class JdbcSalesWorkRecordingRepositoryTest {
         var summary = JdbcSalesWorkRecordingRepository.summarize(List.of(
                 verifiedClip("client-1", 0, "hash-1", START, 40_000),
                 verifiedClip("client-2", 1, "hash-2", START.plusSeconds(20), 40_000)),
-                30, false);
+                0, false);
 
         assertThat(summary.verifiedTotalDurationMs()).isEqualTo(60_000L);
         assertThat(summary.maximumObservedGapMs()).isZero();
@@ -53,13 +53,24 @@ class JdbcSalesWorkRecordingRepositoryTest {
                 verifiedClip("client-2", 1, "hash-2", START.plusSeconds(65), 30_000));
 
         var rejected = JdbcSalesWorkRecordingRepository.summarize(clips, 30, false);
-        var accepted = JdbcSalesWorkRecordingRepository.summarize(clips, 40, false);
+        var accepted = JdbcSalesWorkRecordingRepository.summarize(clips, 35, false);
 
         assertThat(rejected.verifiedTotalDurationMs()).isEqualTo(60_000L);
         // 客户端 recordedTo 把申报 gap 伪装成 30 秒；可信解码区间的真实 gap 是 35 秒。
         assertThat(rejected.maximumObservedGapMs()).isEqualTo(35_000L);
         assertThat(rejected.evidenceStatus()).isEqualTo("REVIEW_REQUIRED");
         assertThat(accepted.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+    }
+
+    @Test
+    void unlimitedGapCountsOnlyRecordedTimeEvenWhenTheSecondUploadArrivesFirst() {
+        var earlier = verifiedClip("earlier", 1, "hash-1", START, 240_000);
+        var later = verifiedClip("later", 0, "hash-2", START.plusSeconds(960), 360_000);
+        var summary = JdbcSalesWorkRecordingRepository.summarize(List.of(later, earlier), 0, false);
+
+        assertThat(summary.maximumObservedGapMs()).isEqualTo(720_000L);
+        assertThat(summary.verifiedTotalDurationMs()).isEqualTo(600_000L);
+        assertThat(summary.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
     }
 
     @Test
