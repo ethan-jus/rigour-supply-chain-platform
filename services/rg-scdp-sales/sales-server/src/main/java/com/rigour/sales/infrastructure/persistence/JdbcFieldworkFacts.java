@@ -134,7 +134,7 @@ WHERE a.tenant_id=:tenant AND a.action_code='RESTOCK' AND a.status=:status
 
     public List<StaffPunch> punches(UUID tenant, LocalDate date, Access scope) {
         return jdbc.query(
-                "SELECT p.id,b.event_type,b.client_occurred_at,b.server_received_at FROM"
+                "SELECT p.id,b.id AS punch_id,b.event_type,b.client_occurred_at,b.server_received_at FROM"
                     + " sales_profile p"
                         + DAY
                         + """
@@ -150,7 +150,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND b.event_type IN ('CHECK_
                                 new Punch(
                                         r.getString("event_type"),
                                         time(r, "client_occurred_at"),
-                                        time(r, "server_received_at"))));
+                                        time(r, "server_received_at"), uuid(r, "punch_id"))));
     }
 
     public List<StaffPlan> plans(UUID tenant, LocalDate date, Access scope) {

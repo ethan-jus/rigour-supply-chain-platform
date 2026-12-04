@@ -65,7 +65,7 @@ class FieldworkReportServiceTest {
     }
 
     StaffPunch punch(UUID p, String type, String t) {
-        return new StaffPunch(p, new Punch(type, at(t), at(t)));
+        return new StaffPunch(p, new Punch(type, at(t), at(t), UUID.randomUUID()));
     }
 
     VisitFact visit(

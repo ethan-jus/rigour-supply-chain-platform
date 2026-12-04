@@ -19,7 +19,8 @@ public final class SalesWorkApiModels {
                                         boolean locationEnabled, int locationIntervalMinutes,
                                         int locationSampleIntervalSeconds, int locationUploadIntervalSeconds,
                                         BigDecimal minimumLocationAccuracyMeters,
-                                        int offlineUploadDeadlineMinutes, boolean allowResume, WorkDayView workDay) {}
+                                        int offlineUploadDeadlineMinutes, boolean allowResume, WorkDayView workDay,
+                                        boolean checkInPhotoRequired, boolean checkOutPhotoRequired) {}
 
     public record FieldPolicyView(
             UUID id, String policyCode, String policyName, int versionNo, String publishStatus,
@@ -296,7 +297,8 @@ public final class SalesWorkApiModels {
     /** 签到/签退等 Punch 打点；位置为打卡时实时定位证据。 */
     public record TrackPunchView(
             String eventType, Instant clientOccurredAt, Instant serverReceivedAt,
-            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters, String evidenceStatus, String resumeReason) {
+            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters, String evidenceStatus, String resumeReason,
+            UUID punchId, Boolean photoRequired, boolean hasPhoto) {
     }
 
     /** 轨迹地图上的拜访节点；门店位置来自拜访发生时快照。 */

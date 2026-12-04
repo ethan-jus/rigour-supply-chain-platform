@@ -18,7 +18,7 @@ public record FieldworkReport(
 
     public record Period(Instant start, Instant end) {}
 
-    public record Punch(String type, Instant at, Instant received) {}
+    public record Punch(String type, Instant at, Instant received, UUID punchId) {}
 
     public record Visit(
             UUID id,

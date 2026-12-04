@@ -69,7 +69,7 @@ public class JdbcSalesWorkQueryRepository implements SalesWorkQueryRepository {
                        fpv.allow_adjustment, fpv.adjustment_deadline_hours, fpv.location_enabled,
                        fpv.location_interval_minutes, fpv.location_sample_interval_seconds,
                        fpv.location_upload_interval_seconds, fpv.minimum_location_accuracy_meters,
-                       fpv.offline_upload_deadline_minutes, fpv.effective_from
+                       fpv.offline_upload_deadline_minutes, fpv.effective_from, fp.check_in_photo_required, fp.check_out_photo_required
                   FROM sales_field_policy_version fpv
                   JOIN sales_field_policy fp ON fp.id=fpv.policy_id AND fp.tenant_id=fpv.tenant_id
                  WHERE fpv.tenant_id=? AND fpv.publish_status='PUBLISHED'
@@ -125,7 +125,7 @@ public class JdbcSalesWorkQueryRepository implements SalesWorkQueryRepository {
                        fpv.allow_adjustment, fpv.adjustment_deadline_hours, fpv.location_enabled,
                        fpv.location_interval_minutes, fpv.location_sample_interval_seconds,
                        fpv.location_upload_interval_seconds, fpv.minimum_location_accuracy_meters,
-                       fpv.offline_upload_deadline_minutes, fpv.effective_from
+                       fpv.offline_upload_deadline_minutes, fpv.effective_from, fp.check_in_photo_required, fp.check_out_photo_required
                   FROM sales_field_policy_version fpv
                   JOIN sales_field_policy fp ON fp.id=fpv.policy_id AND fp.tenant_id=fpv.tenant_id
                  WHERE fpv.tenant_id=? AND fpv.id=?
@@ -292,7 +292,8 @@ public class JdbcSalesWorkQueryRepository implements SalesWorkQueryRepository {
                 integerValue(rs.getObject("adjustment_deadline_hours")), rs.getBoolean("location_enabled"),
                 rs.getInt("location_interval_minutes"), rs.getInt("location_sample_interval_seconds"),
                 rs.getInt("location_upload_interval_seconds"), rs.getBigDecimal("minimum_location_accuracy_meters"),
-                rs.getInt("offline_upload_deadline_minutes"), instant(rs.getTimestamp("effective_from")));
+                rs.getInt("offline_upload_deadline_minutes"), instant(rs.getTimestamp("effective_from")),
+                rs.getBoolean("check_in_photo_required"), rs.getBoolean("check_out_photo_required"));
     }
 
     private static VisitTarget target(ResultSet rs) throws SQLException {

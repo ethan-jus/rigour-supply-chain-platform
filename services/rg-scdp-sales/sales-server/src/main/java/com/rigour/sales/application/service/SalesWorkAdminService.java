@@ -20,6 +20,7 @@ import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -87,6 +88,21 @@ public class SalesWorkAdminService {
 
     public List<FieldPolicyVersionView> fieldPolicies() {
         return repository.fieldPolicies(requireCaller("sales:policy:read").tenantId());
+    }
+
+    @Transactional
+    public PunchPhotoRule updatePunchPhotoRule(String code, PunchPhotoRule rule) {
+        var caller = requireCaller("sales:policy:write");
+        AuthorizationContext.requirePermission("sales:policy:publish");
+        if (rule == null || rule.checkInRequired() == null || rule.checkOutRequired() == null
+                || rule.revision() == null || rule.revision() < 0) throw invalid("打卡拍照规则不完整");
+        if (!repository.updatePunchPhotoRule(caller.tenantId(), code, rule.checkInRequired(), rule.checkOutRequired(), rule.revision()))
+            throw new com.rigour.shared.core.exception.StateConflictException("拍照规则已更新，请刷新后重试");
+        var version = repository.fieldPolicies(caller.tenantId()).stream()
+                .filter(row -> row.policy().policyCode().equals(code)).findFirst().orElseThrow();
+        appendAudit(caller, "SALES_PUNCH_PHOTO_RULE_UPDATED", "SALES_FIELD_POLICY_VERSION", version.id(),
+                Map.of("checkInRequired", rule.checkInRequired().toString(), "checkOutRequired", rule.checkOutRequired().toString()));
+        return version.punchPhotos();
     }
 
     @Transactional

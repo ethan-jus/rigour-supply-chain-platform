@@ -157,14 +157,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
             BigDecimal accuracyMeters,
             String deviceIdHash,
             String networkType,
-            UUID policyVersionId) {
+            UUID policyVersionId, boolean photoRequired, PunchPhotoObject photo) {
         jdbc.update(
                 """
                 INSERT INTO sales_punch_event
                     (id, tenant_id, work_day_id, event_type, device_event_id, client_occurred_at,
                      server_received_at, longitude, latitude, accuracy_meters, device_id_hash,
-                     network_type, evidence_status, policy_version_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, UTC_TIMESTAMP(6))
+                     network_type, evidence_status, policy_version_id, photo_required, photo_object_key, photo_media_type, photo_sha256, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
                 """,
                 bin(id),
                 bin(tenantId),
@@ -178,7 +178,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
                 accuracyMeters,
                 deviceIdHash,
                 networkType,
-                bin(policyVersionId));
+                bin(policyVersionId), photoRequired, photo == null ? null : photo.objectKey(),
+                photo == null ? null : photo.mediaType(), photo == null ? null : photo.sha256());
     }
 
     @Override
@@ -473,14 +474,24 @@ SELECT p.longitude, p.latitude, p.accuracy_meters, p.client_occurred_at, p.serve
     }
 
     @Override
+    public Optional<PunchPhotoObject> findPunchPhoto(UUID tenantId, UUID profileId, UUID punchId) {
+        return jdbc.query("""
+                SELECT p.photo_object_key, p.photo_media_type, p.photo_sha256
+                  FROM sales_punch_event p JOIN sales_work_day d ON p.tenant_id=d.tenant_id AND p.work_day_id=d.id
+                 WHERE p.tenant_id=? AND d.sales_profile_id=? AND p.id=? AND p.photo_object_key IS NOT NULL
+                """, (r, i) -> new PunchPhotoObject(r.getString(1), r.getString(2), r.getString(3)),
+                bin(tenantId), bin(profileId), bin(punchId)).stream().findFirst();
+    }
+
+    @Override
     public List<PunchEventRow> findPunchEvents(UUID tenantId, UUID workDayId) {
         return jdbc.query(
                 """
                 SELECT event_type, client_occurred_at, server_received_at, longitude, latitude,
-                       accuracy_meters, evidence_status, resume_reason
+                       accuracy_meters, evidence_status, resume_reason, id, photo_required, photo_object_key IS NOT NULL AS has_photo
                   FROM sales_punch_event
                  WHERE tenant_id=? AND work_day_id=?
-                 ORDER BY server_received_at ASC, created_at ASC
+                 ORDER BY server_received_at ASC, created_at ASC, id ASC
                 """,
                 (rs, row) ->
                         new PunchEventRow(
@@ -490,7 +501,8 @@ SELECT p.longitude, p.latitude, p.accuracy_meters, p.client_occurred_at, p.serve
                                 rs.getBigDecimal("longitude"),
                                 rs.getBigDecimal("latitude"),
                                 rs.getBigDecimal("accuracy_meters"),
-                                rs.getString("evidence_status"), rs.getString("resume_reason")),
+                                rs.getString("evidence_status"), rs.getString("resume_reason"), uuid(rs, "id"),
+                                rs.getObject("photo_required") == null ? null : rs.getBoolean("photo_required"), rs.getBoolean("has_photo")),
                 bin(tenantId),
                 bin(workDayId));
     }

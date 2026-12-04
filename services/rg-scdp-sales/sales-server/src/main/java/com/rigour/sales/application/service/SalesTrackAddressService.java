@@ -19,12 +19,17 @@ public class SalesTrackAddressService {
     public record PunchAddress(String key, String address, String status) {}
     public List<PunchAddress> ownPunchAddresses(LocalDate date) {
         // Reuse the exact tenant, employee and sensitive-track permission boundary.
-        var track = attendance.track(date);
+        return addresses(attendance.track(date).punches(), false);
+    }
+    public List<PunchAddress> managementPunchAddresses(java.util.UUID profile, LocalDate date) {
+        return addresses(attendance.managementPunches(profile, date), true);
+    }
+    private List<PunchAddress> addresses(List<com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView> punches, boolean management) {
         var result = new ArrayList<PunchAddress>();
         var resolved = new java.util.HashMap<String, AmapPoiClient.Address>();
-        for (int index = 0; index < track.punches().size(); index++) {
-            var punch = track.punches().get(index);
-            String key = "punch-" + index;
+        for (int index = 0; index < punches.size(); index++) {
+            var punch = punches.get(index);
+            String key = management ? punch.punchId().toString() : "punch-" + index;
             if (punch.longitude() == null || punch.latitude() == null) {
                 result.add(new PunchAddress(key, "", "NO_LOCATION"));
                 continue;

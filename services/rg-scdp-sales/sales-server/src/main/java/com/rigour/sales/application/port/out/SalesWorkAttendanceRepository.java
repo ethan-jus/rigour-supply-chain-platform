@@ -46,7 +46,10 @@ public interface SalesWorkAttendanceRepository {
             BigDecimal accuracyMeters,
             String deviceIdHash,
             String networkType,
-            UUID policyVersionId);
+            UUID policyVersionId, boolean photoRequired, PunchPhotoObject photo);
+
+    record PunchPhotoObject(String objectKey, String mediaType, String sha256) {}
+    Optional<PunchPhotoObject> findPunchPhoto(UUID tenantId, UUID profileId, UUID punchId);
 
     void setResumeReason(UUID tenantId, UUID workDayId, String deviceEventId, String reason);
 
@@ -167,5 +170,5 @@ public interface SalesWorkAttendanceRepository {
             BigDecimal longitude,
             BigDecimal latitude,
             BigDecimal accuracyMeters,
-            String evidenceStatus, String resumeReason) {}
+            String evidenceStatus, String resumeReason, UUID punchId, Boolean photoRequired, boolean hasPhoto) {}
 }

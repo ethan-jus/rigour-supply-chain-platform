@@ -80,6 +80,10 @@ public interface SalesWorkApi {
             @RequestParam(name = "page", defaultValue = "1") int page,
             @RequestParam(name = "pageSize", defaultValue = "20") int pageSize);
 
+    @PostMapping(path = CHECK_IN_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> checkInWithPhoto(
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
+
     @PostMapping(CHECK_IN_PATH)
     ApiResponse<WorkDayView> checkIn(@RequestBody CheckInCommand command);
 
@@ -87,9 +91,19 @@ public interface SalesWorkApi {
     ApiResponse<LocationBatchResult> uploadLocationPoints(@PathVariable("workDayId") UUID workDayId,
                                                           @RequestBody LocationBatchCommand command);
 
+    @PostMapping(path = RESUME_WORK_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> resumeWorkWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
+
     @PostMapping(RESUME_WORK_PATH)
     ApiResponse<WorkDayView> resumeWork(@PathVariable("workDayId") UUID workDayId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand command);
+
+    @PostMapping(path = CHECK_OUT_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> checkOutWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
 
     @PostMapping(CHECK_OUT_PATH)
     ApiResponse<WorkDayView> checkOut(@PathVariable("workDayId") UUID workDayId, @RequestBody CheckOutCommand command);

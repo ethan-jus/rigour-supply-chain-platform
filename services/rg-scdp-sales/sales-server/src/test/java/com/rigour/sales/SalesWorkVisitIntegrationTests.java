@@ -1039,6 +1039,63 @@ class SalesWorkVisitIntegrationTests {
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
     }
 
+    @Test
+    void punchPhotosFollowEachReceiptAndLiveRule(
+            @Autowired com.rigour.sales.application.service.SalesWorkAdminService policies,
+            @Autowired com.rigour.sales.api.SalesWorkAttendanceController controller,
+            @Autowired tools.jackson.databind.ObjectMapper json) throws Exception {
+        var location = location("120.1000000", "30.2000000");
+        var captureTime = Instant.now().minusSeconds(12).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var in = new CheckInCommand("photo-in", "camera-client", captureTime, location, null, "ONLINE");
+        var rule = new com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule(true, true, 0L);
+        var saved = policies.updatePunchPhotoRule("FIELD-VISIT-TEST", rule);
+        assertThat(saved.revision()).isEqualTo(1L);
+        assertThatThrownBy(() -> policies.updatePunchPhotoRule("FIELD-VISIT-TEST", rule)).hasMessageContaining("刷新");
+        assertThat(attendanceService.attendanceContext().checkInPhotoRequired()).isTrue();
+        assertThatThrownBy(() -> attendanceService.checkIn(in)).hasMessageContaining("现场拍照");
+        var wrong = new MockMultipartFile("file", "broken.jpg", "image/jpeg", new byte[]{0, 1});
+        assertThatThrownBy(() -> attendanceService.checkIn(in, wrong)).isInstanceOf(BusinessException.class);
+        assertThat(count("SELECT COUNT(*) FROM sales_punch_event WHERE tenant_id=?",tenantId)).isZero();
+
+        var jpeg = jpegBytes(Color.BLUE);
+        var blue = new MockMultipartFile("file", "first.jpg", "image/jpeg", jpeg);
+        var red = new MockMultipartFile("file", "second.jpg", "image/jpeg", jpegBytes(Color.RED));
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var receipt = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .multipart(com.rigour.sales.api.v1.SalesWorkApi.CHECK_IN_PATH)
+                        .file(blue).param("command", json.writeValueAsString(in)))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn().getResponse();
+        var day = attendanceService.checkIn(in, blue);
+        assertThat(json.readTree(receipt.getContentAsByteArray()).path("data").path("id").asText())
+                .isEqualTo(day.id().toString());
+        assertThatThrownBy(() -> attendanceService.checkIn(in, red)).isInstanceOf(BusinessException.class);
+        var out = new CheckOutCommand("photo-out", Instant.now(), location, null, "ONLINE");
+        assertThatThrownBy(() -> attendanceService.checkOut(day.id(), out)).hasMessageContaining("现场拍照");
+        attendanceService.checkOut(day.id(), out, red);
+        var resume = new com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand(
+                "photo-resume", "camera-client", Instant.now(), location, null, "ONLINE", "继续外勤");
+        assertThatThrownBy(() -> attendanceService.resumeWork(day.id(), resume)).hasMessageContaining("现场拍照");
+        attendanceService.resumeWork(day.id(), resume, blue);
+        attendanceService.checkOut(day.id(), new CheckOutCommand("second-out", Instant.now(), location, null, null), red);
+        var punches = attendanceService.managementTrack(profileId, day.businessDate()).punches();
+        assertThat(punches).hasSize(4).allMatch(p -> p.hasPhoto() && Boolean.TRUE.equals(p.photoRequired()));
+        assertThat(punches.stream().map(p -> p.punchId()).distinct().count()).isEqualTo(4);
+        assertThat(punches.getFirst().clientOccurredAt()).isEqualTo(captureTime);
+        assertThat(punches.getFirst().serverReceivedAt()).isAfter(captureTime);
+        assertThat(attendanceService.punchPhoto(profileId, punches.getFirst().punchId()).bytes()).isEqualTo(jpeg);
+        assertThat(attendanceService.punchPhoto(profileId, punches.get(1).punchId()).bytes()).isEqualTo(red.getBytes());
+        assertThatThrownBy(() -> attendanceService.punchPhoto(UUID.randomUUID(), punches.getFirst().punchId()))
+                .isInstanceOf(RuntimeException.class);
+        policies.updatePunchPhotoRule("FIELD-VISIT-TEST",
+                new com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule(false, true, 1L));
+        assertThat(attendanceService.attendanceContext().checkInPhotoRequired()).isFalse();
+        assertThat(attendanceService.attendanceContext().checkOutPhotoRequired()).isTrue();
+        attendanceService.resumeWork(day.id(), new com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand(
+                "without-photo", "camera-client", Instant.now(), location, null, null, "规则即时生效"));
+        assertThat(attendanceService.track(day.businessDate()).punches().getLast().photoRequired()).isFalse();
+    }
+
     private void seedFieldPolicy(Instant now) {
         jdbc.update("""
                 INSERT INTO sales_field_policy
@@ -1465,7 +1522,7 @@ class SalesWorkVisitIntegrationTests {
         try {
             CallerIdentity caller = new CallerIdentity("TENANT", userId, tenantId, userId, null,
                     UUID.randomUUID(), 1, 1, 1, Set.of("SALES"), Set.of(
-                    "sales:context:read", "sales:visit-target:read", "sales:work-day:write",
+                    "sales:policy:write", "sales:policy:publish", "sales:context:read", "sales:visit-target:read", "sales:work-day:write",
                     "sales:location:write", "sales:visit:own:read", "sales:visit:own:write", "sales:poi:read",
                     "sales:recording:own:read", "sales:recording:own:write", "sales:track:own:read",
                     "sales:evidence:own:read", "sales:evidence:own:write", "sales:evidence:sensitive:read",

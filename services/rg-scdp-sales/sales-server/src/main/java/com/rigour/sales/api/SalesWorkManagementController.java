@@ -98,6 +98,13 @@ public final class SalesWorkManagementController {
         return ApiResponse.success(service.reviewEvidence(visitId));
     }
 
+    @GetMapping(SalesWorkManagementApi.PUNCH_PHOTO_PATH)
+    public ResponseEntity<byte[]> punchPhoto(@PathVariable("profile") UUID profile, @PathVariable("punchId") UUID punchId) {
+        var content = attendanceService.punchPhoto(profile, punchId);
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(content.mediaType()))
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store").body(content.bytes());
+    }
+
     @GetMapping(SalesWorkManagementApi.REVIEW_EVIDENCE_PHOTO_PATH)
     public ResponseEntity<byte[]> reviewEvidencePhoto(
             @PathVariable("visitId") UUID visitId,

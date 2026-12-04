@@ -31,7 +31,7 @@ public class JdbcSalesWorkAdminRepository implements SalesWorkAdminRepository {
     @Override
     public List<FieldPolicyVersionView> fieldPolicies(UUID tenantId) {
         return jdbc.query("""
-                SELECT v.*,p.policy_code,p.policy_name,s.scope_type,s.scope_id
+                SELECT v.*,p.policy_code,p.policy_name,p.check_in_photo_required,p.check_out_photo_required,p.photo_rule_revision,s.scope_type,s.scope_id
                   FROM sales_field_policy_version v
                   JOIN sales_field_policy p ON p.tenant_id=v.tenant_id AND p.id=v.policy_id
                   LEFT JOIN sales_policy_scope s ON s.tenant_id=v.tenant_id
@@ -50,7 +50,18 @@ public class JdbcSalesWorkAdminRepository implements SalesWorkAdminRepository {
                         r.getInt("location_upload_interval_seconds"),
                         r.getBigDecimal("minimum_location_accuracy_meters"), r.getInt("offline_upload_deadline_minutes"),
                         r.getString("scope_type") == null ? "ALL" : r.getString("scope_type"),
-                        SalesUuidCodec.decode(r.getBytes("scope_id")), true, r.getInt("version_no"))), bin(tenantId));
+                        SalesUuidCodec.decode(r.getBytes("scope_id")), true, r.getInt("version_no")),
+                    new com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule(
+                        r.getBoolean("check_in_photo_required"), r.getBoolean("check_out_photo_required"), r.getLong("photo_rule_revision"))), bin(tenantId));
+    }
+
+    @Override
+    public boolean updatePunchPhotoRule(UUID tenantId, String code, boolean checkIn, boolean checkOut, long revision) {
+        return jdbc.update("""
+                UPDATE sales_field_policy SET check_in_photo_required=?, check_out_photo_required=?,
+                       photo_rule_revision=photo_rule_revision+1, updated_at=UTC_TIMESTAMP(6)
+                 WHERE tenant_id=? AND policy_code=? AND status='ACTIVE' AND photo_rule_revision=?
+                """, checkIn, checkOut, bin(tenantId), code, revision) == 1;
     }
 
     @Override

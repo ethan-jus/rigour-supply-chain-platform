@@ -18,26 +18,17 @@ import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
 import com.rigour.shared.file.FileMetadata;
 import com.rigour.shared.file.FileStorage;
-import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.ImageInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -54,7 +45,6 @@ import org.springframework.web.multipart.MultipartFile;
 public class SalesWorkEvidenceService {
 
     private static final Logger log = LoggerFactory.getLogger(SalesWorkEvidenceService.class);
-    private static final Set<String> SUPPORTED_IMAGE_TYPES = Set.of("image/jpeg", "image/png");
 
     private final SalesWorkEvidenceRepository evidenceRepository;
     private final SalesWorkVisitRepository visitRepository;
@@ -121,11 +111,10 @@ public class SalesWorkEvidenceService {
                             + policy.checkInRadiusMeters() + " 米", List.of());
         }
 
-        byte[] bytes = readBytes(file);
-        String mediaType = normalizeMediaType(file.getContentType());
-        validateImageSignature(mediaType, bytes);
-        validateDecodableImage(bytes);
-        String hash = sha256Hex(bytes);
+        var photo = SalesPhotoFile.read(file, properties);
+        byte[] bytes = photo.bytes();
+        String mediaType = photo.mediaType();
+        String hash = photo.sha256();
         var existing = evidenceRepository.findPhotoByClientEvidenceId(
                 caller.tenantId(), visitId, normalizedClientId);
         if (existing.isPresent()) {
@@ -214,69 +203,6 @@ public class SalesWorkEvidenceService {
                 || latitude.compareTo(BigDecimal.valueOf(90)) > 0
                 || accuracyMeters.signum() < 0) {
             throw invalid("门头照定位无效");
-        }
-    }
-
-    private static String normalizeMediaType(String value) {
-        String normalized = StringUtils.hasText(value) ? value.trim().toLowerCase() : "";
-        if (!SUPPORTED_IMAGE_TYPES.contains(normalized)) throw invalid("门头照只支持JPEG或PNG");
-        return normalized;
-    }
-
-    private static void validateImageSignature(String mediaType, byte[] bytes) {
-        boolean jpeg = bytes.length >= 3 && (bytes[0] & 0xff) == 0xff
-                && (bytes[1] & 0xff) == 0xd8 && (bytes[2] & 0xff) == 0xff;
-        boolean png = bytes.length >= 8 && (bytes[0] & 0xff) == 0x89
-                && bytes[1] == 0x50 && bytes[2] == 0x4e && bytes[3] == 0x47
-                && bytes[4] == 0x0d && bytes[5] == 0x0a && bytes[6] == 0x1a && bytes[7] == 0x0a;
-        if (("image/jpeg".equals(mediaType) && !jpeg) || ("image/png".equals(mediaType) && !png)) {
-            throw invalid("门头照文件内容与媒体类型不一致");
-        }
-    }
-
-    private void validateDecodableImage(byte[] bytes) {
-        ImageReader reader = null;
-        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            if (input == null) throw invalid("门头照无法解码");
-            var readers = ImageIO.getImageReaders(input);
-            if (!readers.hasNext()) throw invalid("门头照不是可解码的JPEG或PNG");
-            reader = readers.next();
-            reader.setInput(input, true, true);
-            int width = reader.getWidth(0);
-            int height = reader.getHeight(0);
-            long pixels = Math.multiplyExact((long) width, height);
-            if (width < properties.getMinPhotoWidth() || height < properties.getMinPhotoHeight()) {
-                throw invalid("门头照分辨率过低，请重新拍摄清晰照片");
-            }
-            if (properties.getMaxPhotoPixels() <= 0 || pixels > properties.getMaxPhotoPixels()) {
-                throw invalid("门头照像素过大，请使用飞书压缩相机重新拍摄");
-            }
-            BufferedImage decoded = reader.read(0);
-            if (decoded == null || decoded.getWidth() != width || decoded.getHeight() != height) {
-                throw invalid("门头照文件不完整，请重新拍摄");
-            }
-            decoded.flush();
-        } catch (IOException | ArithmeticException error) {
-            throw invalid("门头照文件损坏或无法完整解码");
-        } finally {
-            if (reader != null) reader.dispose();
-        }
-    }
-
-    private static byte[] readBytes(MultipartFile file) {
-        try {
-            return file.getBytes();
-        } catch (IOException error) {
-            throw new BusinessException(ErrorCode.SALES_EVIDENCE_STORAGE_FAILED,
-                    "门头照片读取失败", List.of());
-        }
-    }
-
-    private static String sha256Hex(byte[] bytes) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException error) {
-            throw new IllegalStateException("SHA-256不可用", error);
         }
     }
 
