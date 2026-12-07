@@ -18,6 +18,21 @@ class HrDhbBindingReviewServiceTest {
         return new CallerIdentity(scope,user,tenant,"TENANT".equals(scope) ? user : null,null,UUID.randomUUID(),0,0,0,Set.of(),permissions);
     }
     @AfterEach void clear() { TestAuthorizationContext.clear(); }
+    @Test void automaticBindingRequiresOrchestratorAndCompleteUniqueDirectory() {
+        var command = new com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch(UUID.randomUUID(),java.util.List.of());
+        TestAuthorizationContext.set(caller("TENANT",Set.of("integration:dhb:write")));
+        assertThatThrownBy(() -> service.reconcile(command)).isInstanceOf(AuthorizationDeniedException.class);
+        TestAuthorizationContext.set(caller("SERVICE",Set.of("integration:dhb:write")));
+        assertThatThrownBy(() -> service.reconcile(command)).isInstanceOf(AuthorizationDeniedException.class);
+        verifyNoInteractions(store);
+        TestAuthorizationContext.set(new CallerIdentity("SERVICE",user,tenant,null,null,UUID.randomUUID(),0,0,0,
+                Set.of("DHB_SYNC_ORCHESTRATOR"),Set.of("integration:dhb:write")));
+        var row = new com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch.Identity("12","a","王朋","13800000001","合肥市","{}");
+        assertThatThrownBy(() -> service.reconcile(new com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch(command.connectorId(),java.util.List.of(row,row))))
+                .isInstanceOf(IllegalArgumentException.class);
+        service.reconcile(command);
+        verify(store).reconcile(tenant.toString(),command,user.toString());
+    }
     @Test void onlyTenantUserWithUpdatePermissionCanConfirm() {
         var command = new DhbBindingReviewCommand(2,9L);
         TestAuthorizationContext.set(caller("TENANT",Set.of("hr:employee:read")));

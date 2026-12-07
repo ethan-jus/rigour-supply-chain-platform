@@ -149,6 +149,7 @@ public final class DhbSyncOrchestrationService {
     private final DhbOrchestrationLease orchestrationLease;
     private final DhbSyncOrchestrationProperties properties;
     private final Clock clock;
+    private final DhbEmployeeBindingService employeeBindings;
     private final ConcurrentMap<TenantConnector, ReentrantLock> tenantConnectorLocks = new ConcurrentHashMap<>();
 
     public DhbSyncOrchestrationService(DhbIntegrationStore store,
@@ -159,6 +160,7 @@ public final class DhbSyncOrchestrationService {
                                        BusinessDictionaryBatchClient dictionaryClient,
                                        DhbOrchestrationLease orchestrationLease,
                                        DhbSyncOrchestrationProperties properties,
+                                       DhbEmployeeBindingService employeeBindings,
                                        Clock clock) {
         this.store = store;
         this.erpClient = erpClient;
@@ -169,6 +171,7 @@ public final class DhbSyncOrchestrationService {
         this.orchestrationLease = orchestrationLease;
         this.properties = properties;
         this.clock = clock;
+        this.employeeBindings = employeeBindings;
     }
 
     /** 单页入口不运行前置目录或其他领域，缺少依赖时保留失败供该页补齐后重试。 */
@@ -305,6 +308,8 @@ public final class DhbSyncOrchestrationService {
             TargetBucket bucket, int pages, List<DhbSyncOrchestrationStepView> steps,
             java.util.function.Consumer<String> progress, boolean background) {
         if (bucket.crmTarget == null) throw new IllegalArgumentException("请先配置客户同步目标");
+        progress.accept("正在核对订货宝员工账号与HR档案关联");
+        steps.add(employeeBindings.reconcile(caller, bucket.key.connectorId()));
         progress.accept("先同步客户及当前业务员归属，再同步回款");
         var actorId = actor.userId() == null ? null : actor.principalId();
         var result = background

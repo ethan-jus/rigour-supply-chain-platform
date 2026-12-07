@@ -5,6 +5,8 @@ import java.util.List;
 
 /** Integration 按本系统档案解析订货宝人员的端口。 */
 public interface HrDhbStaffSyncClient {
+    List<com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch.Outcome> reconcileBindings(
+            CallerIdentity caller, com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch batch);
 
     default List<ResolvedEmployee> resolve(CallerIdentity caller, String sourceTenantKey,
                                            List<String> sourceStaffIds) {

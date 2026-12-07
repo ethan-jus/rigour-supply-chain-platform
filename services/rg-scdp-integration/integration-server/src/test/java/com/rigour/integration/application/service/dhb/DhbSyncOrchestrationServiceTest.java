@@ -73,10 +73,13 @@ class DhbSyncOrchestrationServiceTest {
     @Mock
     private BusinessDictionaryBatchClient dictionaryClient;
 
+    @Mock private DhbEmployeeBindingService employeeBindings;
     private DhbSyncOrchestrationService service;
 
     @BeforeEach
     void setUp() {
+        lenient().when(employeeBindings.reconcile(any(), any())).thenReturn(new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
+                "HR", "EMPLOYEE_BINDING", "SUCCEEDED", null, 0, 0, 0, Map.of(), null));
         lenient().when(crmClient.syncLatestCustomers(any(), any(), any(), anyInt(), any())).thenReturn(crmResult());
         lenient().when(crmClient.syncLatestCustomersInBackground(any(), any(), any(), anyInt(), any(), any())).thenReturn(crmResult());
         lenient().when(orderSyncService.reconcileDeletedOrders(any(), any(), anyInt(), any()))
@@ -84,7 +87,7 @@ class DhbSyncOrchestrationServiceTest {
                         "ORDER", "SOURCE_PRESENCE", "SUCCEEDED", null, 0, 0, 0, Map.of(), "来源核对完成"));
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-08-21T08:00:00Z"), ZoneOffset.UTC));
         lenient().when(store.activeProductMasterSyncTargets()).thenReturn(List.of(target(PRODUCT_TASK_ID)));
         lenient().when(store.activeSupplyChainSyncTargets()).thenReturn(List.of(target(SUPPLY_TASK_ID)));
@@ -111,7 +114,7 @@ class DhbSyncOrchestrationServiceTest {
         when(orderSyncService.runOrderPull(any(),any(),any(),org.mockito.ArgumentMatchers.anyInt(),any())).thenReturn(orderResult());
         var result=service.runScheduledChain(TENANT_ID,CONNECTOR_ID,ignored -> {});
         assertThat(result.status()).isEqualTo("SUCCEEDED_WITH_WARNINGS");
-        assertThat(result.tenants().getFirst().steps()).noneMatch(step -> "HR".equals(step.domain()))
+        assertThat(result.tenants().getFirst().steps()).anyMatch(step -> "EMPLOYEE_BINDING".equals(step.objectType()))
                 .anyMatch(step -> "SUCCEEDED".equals(step.status()) && "ORDER".equals(step.domain()));
         org.mockito.Mockito.verify(orderSyncService,org.mockito.Mockito.atLeastOnce()).runOrderPull(any(),any(),any(),org.mockito.ArgumentMatchers.anyInt(),any());
     }
@@ -342,7 +345,7 @@ class DhbSyncOrchestrationServiceTest {
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         properties.setScheduledWindowFrom("2026-08-01T00:00:00Z");
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-08-21T08:00:00Z"), ZoneOffset.UTC));
         when(orderSyncService.runOrderPull(any(), eq(ORDER_TASK_ID), argThat(command ->
                 command != null
@@ -367,7 +370,7 @@ class DhbSyncOrchestrationServiceTest {
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         properties.setScheduledWindowFrom("2026-09-01");
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-09-02T08:00:00Z"), ZoneOffset.UTC));
         Instant from = Instant.parse("2026-08-31T16:00:00Z");
         Instant to = Instant.parse("2026-09-02T07:58:00Z");
@@ -424,7 +427,7 @@ class DhbSyncOrchestrationServiceTest {
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         properties.setEnabled(true);
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-09-02T08:00:00Z"), ZoneOffset.UTC));
 
         assertThatThrownBy(service::runScheduled)
@@ -436,7 +439,7 @@ class DhbSyncOrchestrationServiceTest {
     void scheduledRunSkipsTenantWhenDistributedOrchestrationLeaseIsBusy() {
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, busyLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, busyLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-08-21T08:00:00Z"), ZoneOffset.UTC));
 
         DhbSyncOrchestrationResult result = service.runScheduled();
@@ -545,7 +548,7 @@ class DhbSyncOrchestrationServiceTest {
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
         properties.setEnabled(false);
         service = new DhbSyncOrchestrationService(store, erpClient, crmClient,
-                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties,
+                orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(), properties, employeeBindings,
                 Clock.fixed(Instant.parse("2026-08-21T08:00:00Z"), ZoneOffset.UTC));
         when(orderSyncService.runOrderPull(any(), eq(ORDER_TASK_ID), isNull(), eq(10)))
                 .thenReturn(orderResult());
@@ -621,9 +624,10 @@ class DhbSyncOrchestrationServiceTest {
         var from=Instant.parse("2026-08-01T00:00:00Z");var to=Instant.parse("2026-08-20T00:00:00Z");
         when(orderSyncService.runOrderPull(any(),eq(ORDER_TASK_ID),argThat(c->"RECEIPT".equals(c.syncScope())&&from.equals(c.from())&&to.equals(c.to())),eq(10),any())).thenReturn(orderResult());
         var result=service.runPage(manualCaller(),new com.rigour.integration.api.v1.model.DhbPageSyncCommand(com.rigour.integration.api.v1.model.DhbPageSyncCommand.Scope.RECEIPT,CONNECTOR_ID,from,to,10));
-        assertThat(result.tenants().getFirst().steps()).extracting("objectType").containsExactly("CRM_MASTER_DATA", "RECEIPT");
+        assertThat(result.tenants().getFirst().steps()).extracting("objectType").containsExactly("EMPLOYEE_BINDING", "CRM_MASTER_DATA", "RECEIPT");
         org.mockito.Mockito.verifyNoInteractions(erpClient,dictionaryClient);
-        var ordered = org.mockito.Mockito.inOrder(crmClient, orderSyncService);
+        var ordered = org.mockito.Mockito.inOrder(employeeBindings, crmClient, orderSyncService);
+        ordered.verify(employeeBindings).reconcile(any(),eq(CONNECTOR_ID));
         ordered.verify(crmClient).syncLatestCustomers(any(),eq(CONNECTOR_ID),eq(CRM_TASK_ID),eq(10),any());
         ordered.verify(orderSyncService).runOrderPull(any(),eq(ORDER_TASK_ID),any(),eq(10),any());
         org.mockito.Mockito.verify(orderSyncService).runOrderPull(any(),eq(ORDER_TASK_ID),any(),eq(10),any());
@@ -706,7 +710,7 @@ class DhbSyncOrchestrationServiceTest {
                     assertThat(c.from()).isEqualTo(Instant.parse("2026-09-03T16:00:00Z"));
                     assertThat(c.to()).isEqualTo(Instant.parse("2026-09-22T07:58:00Z"));
                 });
-        assertThat(stages).hasSize(8).anyMatch(s->s.contains("订单及明细")).anyMatch(s->s.contains("收款"));
+        assertThat(stages).hasSize(9).anyMatch(s->s.contains("订单及明细")).anyMatch(s->s.contains("收款"));
     }
 
     @Test
@@ -960,7 +964,7 @@ class DhbSyncOrchestrationServiceTest {
         properties.setIncrementalWindowFrom(incrementalFrom);
         return new DhbSyncOrchestrationService(store, erpClient, crmClient,
                 orderSyncService, objectCheckpoints, dictionaryClient, passthroughLease(),
-                properties, Clock.fixed(clockAt, ZoneOffset.UTC));
+                properties, employeeBindings, Clock.fixed(clockAt, ZoneOffset.UTC));
     }
 
     @Test

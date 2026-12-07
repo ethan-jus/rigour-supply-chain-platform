@@ -297,6 +297,8 @@ public final class IntegrationInfrastructureConfiguration {
     @Bean
     DhbSyncOrchestrationService dhbSyncOrchestrationService(
             DhbIntegrationStore store,
+            DhbClient dhbClient,
+            HrDhbStaffSyncClient hrDhbStaffSyncClient,
             ErpDhbDomainSyncClient erpClient,
             CrmDhbDomainSyncClient crmClient,
             DhbOrderSyncService orderSyncService,
@@ -307,7 +309,8 @@ public final class IntegrationInfrastructureConfiguration {
             Clock clock) {
         return new DhbSyncOrchestrationService(store, erpClient, crmClient,
                 orderSyncService, dhbObjectCheckpointStore, businessDictionaryBatchClient,
-                dhbOrchestrationLease, properties, clock);
+                dhbOrchestrationLease, properties,
+                new com.rigour.integration.application.service.dhb.DhbEmployeeBindingService(store, dhbClient, hrDhbStaffSyncClient), clock);
     }
 
     @Bean
