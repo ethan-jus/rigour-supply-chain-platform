@@ -4,12 +4,33 @@ import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.application.port.out.*;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.CheckIn;
+import com.rigour.merchant.api.v1.model.StoreWorkModels.RefreshResult;
 import com.rigour.shared.context.AuthorizationDeniedException;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import java.time.Clock;
+import java.time.Instant;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
 class StoreWorkServiceTest {
+    @Test void releasingTheCallersOwnOverdueCycleReportsOwnershipChangeBeforeVisitCreation(){
+        var pools=mock(StorePoolService.class);
+        var scope=mock(StoreScope.class);var access=mock(StoreAccessView.class);
+        when(pools.scopeForStore("crm:store:visit-write","123")).thenReturn(scope);
+        when(scope.access()).thenReturn(access);
+        when(access.tenantId()).thenReturn("tenant");when(access.employeeId()).thenReturn("8");
+        var cycles=mock(StoreLifecycleStore.class);var lifecycle=mock(StoreLifecycleService.class);
+        var cycle=new StoreLifecycleStore.Cycle("tenant","123","456","8",1,Instant.EPOCH,Instant.EPOCH,null);
+        when(cycles.current("tenant","123")).thenReturn(cycle);
+        when(lifecycle.refresh("tenant","123")).thenReturn(new RefreshResult("456","RELEASED","FOLLOW_UP",Instant.EPOCH,null));
+        var visits=mock(StoreVisitStore.class);var policies=mock(StoreVisitPolicyStore.class);
+        var service=new StoreWorkService(pools,visits,cycles,lifecycle,Clock.systemUTC(),policies);
+        assertThatThrownBy(()->service.checkIn("123",new CheckIn("test_expired_request","456",BigDecimal.ONE,BigDecimal.ONE,"GCJ02",null)))
+                .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED));
+        verifyNoInteractions(visits,policies);
+    }
     @Test void invisibleStoreCannotTriggerRecoveryOrCreateVisit(){
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);var cycles=mock(StoreLifecycleStore.class);var lifecycle=mock(StoreLifecycleService.class);
         when(pools.scopeForStore("crm:store:visit-write","123")).thenThrow(new AuthorizationDeniedException("store-area"));

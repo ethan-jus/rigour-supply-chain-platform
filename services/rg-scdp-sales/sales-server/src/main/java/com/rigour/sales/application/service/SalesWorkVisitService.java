@@ -143,12 +143,20 @@ public class SalesWorkVisitService {
         return new NearbyStorePageView(items, nearby.page(), nearby.pageSize(), nearby.total());
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public VisitView createVisit(CreateVisitCommand command) {
         CallerIdentity caller = requireCaller("sales:visit:own:write");
         validateCreateCommand(command);
         Instant receivedAt = clock.instant();
         SalesWorkContextService.SalesIdentity identity = contextService.resolveIdentity(caller, receivedAt);
+        visitRepository.lockSalesProfile(caller.tenantId(), identity.profile().id());
+        String key = key(command.idempotencyKey());
+        Reservation reservation = reserve(caller, "VISIT_CREATE", key, command);
+        if (reservation.status() == Status.COMPLETED) {
+            return replayVisit(caller, identity.profile().id(), reservation);
+        }
+        throwIfNotReserved(reservation);
+
         WorkDaySnapshot workDay = attendanceRepository
                 .findWorkDay(caller.tenantId(), identity.profile().id(), command.workDayId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
@@ -163,13 +171,6 @@ public class SalesWorkVisitService {
                 .findActiveVisitPolicy(caller.tenantId(), identity.profile().id(),
                         identity.profile().cityOrgId(), receivedAt)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_POLICY_NOT_FOUND));
-
-        String key = key(command.idempotencyKey());
-        Reservation reservation = reserve(caller, "VISIT_CREATE", key, command);
-        if (reservation.status() == Status.COMPLETED) {
-            return replayVisit(caller, identity.profile().id(), reservation);
-        }
-        throwIfNotReserved(reservation);
 
         admission.checkAction(caller.tenantId(), identity.profile());
         VisitPlanRow requestedPlan = command.visitPlanId() == null ? null
@@ -189,7 +190,6 @@ public class SalesWorkVisitService {
                             + policy.checkInRadiusMeters() + " 米", List.of());
         }
 
-        visitRepository.lockSalesProfile(caller.tenantId(), identity.profile().id());
         visitRepository.findActiveVisit(caller.tenantId(), identity.profile().id())
                 .ifPresent(active -> {
                     throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE,
@@ -304,7 +304,7 @@ public class SalesWorkVisitService {
         for(var point:rows) {
             Integer maximum=policy.captureRules().maximumLocationAccuracyMeters();
             boolean usable=point.source()!=null && point.sessionId()!=null
-                    && Set.of("APP_GPS","APP_GPS_STILL","APP_IOS_LOCATION","APP_HARMONY_LOCATION").contains(point.source())
+                    && Set.of("APP_GPS","APP_GPS_STILL","APP_ANDROID_FUSED","APP_IOS_LOCATION","APP_HARMONY_LOCATION").contains(point.source())
                     && point.longitude()!=null && point.latitude()!=null && point.accuracyMeters()!=null
                     && point.accuracyMeters().signum()>0 && (maximum==null || point.accuracyMeters().doubleValue()<=maximum);
             if(!usable || distanceMeters(point.longitude(),point.latitude(),target.longitude(),target.latitude())

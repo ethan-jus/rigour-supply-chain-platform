@@ -1548,7 +1548,7 @@ SELECT COUNT(DISTINCT o.customer_id) AS orderingCustomerCount,
        ) THEN o.customer_id END) AS annualReturningCustomerCount
   FROM bi_sales_order_fact o
  WHERE o.tenant_id = #{tenantId} AND o.deleted = 0
-   AND o.order_status_code  NOT IN ('CANCELLED','DELETED')
+   AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED')
    AND o.order_date &gt;= #{from} AND o.order_date &lt;= #{to}
 <if test="regionCode != null"> AND o.region_code""" + REGION_SCOPE + """
  </if>

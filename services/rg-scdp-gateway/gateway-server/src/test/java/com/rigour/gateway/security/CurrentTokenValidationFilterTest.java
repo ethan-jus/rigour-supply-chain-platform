@@ -36,14 +36,16 @@ class CurrentTokenValidationFilterTest {
     void clear() { SecurityContextHolder.clearContext(); }
 
     @Test
-    void oauthBootstrapOnlySkipsExactGetPaths() {
+    void publicBootstrapOnlySkipsExactGetPaths() {
         var properties=new GatewaySecurityProperties();properties.setCurrentTokenValidationEnabled(true);
         var filter=new CurrentTokenValidationFilter(RestClient.builder().build(),properties,failureWriter());
-        for(String path:List.of(CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH,CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH)) {
+        for(String path:List.of(CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH,CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH,
+                "/api/v1/sales/mobile-release/android", "/api/v1/sales/mobile-release/ios", "/api/v1/sales/mobile-release/harmony")) {
             assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET",path))).isTrue();
             assertThat(filter.shouldNotFilter(new MockHttpServletRequest("POST",path))).isFalse();
             assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET",path+"/extra"))).isFalse();
         }
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET","/api/v1/sales/me/mobile-release/android"))).isFalse();
         assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET","/api/v1/integration/thirdparty/HUOLALA/authorizations/id"))).isFalse();
         assertThat(filter.shouldNotFilter(new MockHttpServletRequest("POST","/api/v1/integration/huolala/sync"))).isFalse();
     }

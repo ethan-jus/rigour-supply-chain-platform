@@ -17,6 +17,7 @@ import com.rigour.tenant.iam.client.SupplyAuthorizationClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.*;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -25,9 +26,10 @@ import org.testcontainers.junit.jupiter.*;
 
 import java.util.*;
 
+@Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext
 @SpringBootTest
 @ActiveProfiles("test")
-@Testcontainers(disabledWithoutDocker = true)
 class CustomerMemberResponsibilityIntegrationTests {
     @Container
     static final MySQLContainer MYSQL =

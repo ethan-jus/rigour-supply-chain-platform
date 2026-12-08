@@ -14,6 +14,7 @@ import org.springframework.web.client.RestClient;
 
 class HttpFunasrSpeechTranscriberTest {
     private HttpServer server;
+    private HttpServer enrollmentServer;
     private HttpFunasrSpeechTranscriber client;
     private final UUID tenant=UUID.randomUUID();
     private final FileStorage files=mock(FileStorage.class);
@@ -33,15 +34,20 @@ class HttpFunasrSpeechTranscriberTest {
             byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type","application/json");
             exchange.sendResponseHeaders(status,bytes.length);exchange.getResponseBody().write(bytes);exchange.close();
-        });server.createContext("/v1/voice-profile",context.getHandler());server.start();
-        client=new HttpFunasrSpeechTranscriber(files,RestClient.builder(),"http://127.0.0.1:"+server.getAddress().getPort(),"test-".repeat(8));
+        });
+        enrollmentServer=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0);
+        enrollmentServer.createContext("/v1/voice-profile",context.getHandler());
+        server.start();
+        enrollmentServer.start();
+        client=new HttpFunasrSpeechTranscriber(files,RestClient.builder(),"http://127.0.0.1:"+server.getAddress().getPort(),
+                "http://127.0.0.1:"+enrollmentServer.getAddress().getPort(),"test-".repeat(8));
         when(files.open(tenant.toString(),"tenant/clip")).thenReturn(new ByteArrayInputStream("audio-bytes".getBytes(StandardCharsets.UTF_8)));
         body="""
                 {"transcript":"测试转写","segments":[{"startMs":200,"endMs":900,"text":"测试转写","speakerId":null}],
                 "model":"paraformer-large-zh-int8","requestId":"test-request","durationMs":1000,"processingMs":80,"peakRssMb":500.1,"speakerModel":"speaker-test","speakerProfiles":[]}
                 """;
     }
-    @AfterEach void close(){server.stop(0);}
+    @AfterEach void close(){server.stop(0);enrollmentServer.stop(0);}
     @Test void postsPrivateBytesWithAuthenticationAndReadsActualServerShape(){
         var result=client.transcribe(tenant,"tenant/clip",java.util.List.of());
         assertThat(result.transcript()).isEqualTo("测试转写");assertThat(result.segments()).hasSize(1);
@@ -87,7 +93,28 @@ class HttpFunasrSpeechTranscriberTest {
             assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,e->assertThat(e.code()).isEqualTo(reason));
         }
         body="private quality detail";
-        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,e->assertThat(e.code()).isEqualTo("VOICE_QUALITY")).hasMessageNotContaining("private");
+        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,e->assertThat(e.code()).isEqualTo("VOICE_RESPONSE_INVALID")).hasMessageNotContaining("private");
+    }
+
+    @Test void onlyDefinitiveAudioFailuresCanDiscardTheSubmittedRecording() {
+        status=422;
+        body="{\"detail\":\"AUDIO_INVALID_MEDIA\"}";
+        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,
+                e->assertThat(e.code()).isEqualTo("VOICE_AUDIO_INVALID"));
+        // Older model builds also used this code for decoder failures and timeouts.
+        body="{\"detail\":\"AUDIO_DECODE_FAILED\"}";
+        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,
+                e->assertThat(e.code()).isEqualTo("VOICE_RESPONSE_INVALID"));
+    }
+
+    @Test void voiceEnrollmentDistinguishesBusyServiceFromOutageAndSampleQuality() {
+        body="private provider response";
+        status=429;
+        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,
+                e->assertThat(e.code()).isEqualTo("ASR_BUSY")).hasMessageNotContaining("private");
+        status=503;
+        assertThatThrownBy(()->client.enroll(new byte[]{1})).isInstanceOfSatisfying(AiClientException.class,
+                e->assertThat(e.code()).isEqualTo("VOICE_UNAVAILABLE")).hasMessageNotContaining("private");
     }
 
     @Test void sanitizesUpstreamFailureWithoutExposingResponse(){

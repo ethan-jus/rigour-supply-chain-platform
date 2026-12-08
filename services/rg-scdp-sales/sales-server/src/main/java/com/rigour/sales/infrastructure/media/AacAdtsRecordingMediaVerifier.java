@@ -36,7 +36,7 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
     private static final Set<String> ISO_BMFF_AUDIO_BRANDS = Set.of(
             "M4A ", "M4B ", "isom", "iso2", "mp41", "mp42", "qt  ");
     private static final Set<String> PROBE_MEDIA_TYPES = Set.of(
-            "audio/aac", "audio/m4a", "audio/mp4", "application/octet-stream");
+            "audio/aac", "audio/m4a", "audio/x-m4a", "audio/mp4", "application/octet-stream");
     private static final int MAX_DECODED_FRAMES = 60_000;
     private static final int MAX_PCM_BYTES_PER_FRAME = 64 * 1024;
     private static final long MAX_CLIP_DURATION_MS = 600_000L;

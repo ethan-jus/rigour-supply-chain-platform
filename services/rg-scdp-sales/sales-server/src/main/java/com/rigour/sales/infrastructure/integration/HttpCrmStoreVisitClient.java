@@ -26,6 +26,7 @@ public class HttpCrmStoreVisitClient implements CrmStoreVisitClient {
             if(status==409){
                 try{var body=new tools.jackson.databind.ObjectMapper().readTree(response.getBody());
                     if(ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS.getCode().equals(body.path("code").asText()))code=ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS;
+                    if(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED.getCode().equals(body.path("code").asText()))code=ErrorCode.CRM_STORE_OWNERSHIP_CHANGED;
                     if(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT.getCode().equals(body.path("code").asText()))code=ErrorCode.LOCATION_ACCURACY_INSUFFICIENT;
                 }catch(RuntimeException ignored){/* Unknown upstream bodies use the safe status message. */}
             }

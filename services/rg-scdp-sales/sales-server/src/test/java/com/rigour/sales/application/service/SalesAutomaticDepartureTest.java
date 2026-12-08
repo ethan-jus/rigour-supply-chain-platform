@@ -20,7 +20,7 @@ class SalesAutomaticDepartureTest {
         return new LocationPointRow(new BigDecimal("116"),new BigDecimal(latitude),BigDecimal.valueOf(accuracy),start.plusSeconds(seconds),start.plusSeconds(3600),source,"GOOD",session);
     }
     @Test void offlineUploadUsesOriginalObservationsAndAllNativePlatformsHaveTheSameRule() {
-        for(String source:List.of("APP_GPS","APP_IOS_LOCATION","APP_HARMONY_LOCATION")) {
+        for(String source:List.of("APP_GPS","APP_ANDROID_FUSED","APP_IOS_LOCATION","APP_HARMONY_LOCATION")) {
             var last=point(25,"40.006",10,source);
             var found=SalesWorkVisitService.confirmedDeparture(List.of(last,point(10,"40.006",10,source)),start,policy,target);
             assertThat(found).isEqualTo(last);

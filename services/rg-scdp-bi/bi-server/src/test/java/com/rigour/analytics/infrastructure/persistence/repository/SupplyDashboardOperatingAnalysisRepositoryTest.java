@@ -626,6 +626,8 @@ SELECT * FROM scoped_lines
         order(8, 40L, "BJ", "S1", PREVIOUS_FROM, "10");
         jdbc.update("UPDATE bi_sales_order_fact SET tenant_id=? WHERE order_id=8", OTHER_TENANT);
         order(9, 40L, "BJ", "S1", FROM, "10");
+        order(10, 50L, "BJ", "S1", FROM, "10");
+        jdbc.update("UPDATE bi_sales_order_fact SET order_status_code='DRAFT' WHERE order_id=10");
         var retention = query(null, null, null, null).customerRetention();
         assertThat(retention.orderingCustomerCount()).isEqualTo(4L);
         assertThat(retention.returningCustomerCount()).isEqualTo(1L);
@@ -650,7 +652,7 @@ SELECT * FROM scoped_lines
     private SupplyDashboardOperatingAnalysisView query(
             String city, String owner, String type, String source) {
         jdbc.update("DELETE FROM bi_dashboard_customer_history");
-        jdbc.update("INSERT INTO bi_dashboard_customer_history SELECT tenant_id,customer_id,MIN(order_date) FROM bi_sales_order_fact WHERE deleted=0 AND order_status_code<>'CANCELLED' AND customer_id IS NOT NULL GROUP BY tenant_id,customer_id");
+        jdbc.update("INSERT INTO bi_dashboard_customer_history SELECT tenant_id,customer_id,MIN(order_date) FROM bi_sales_order_fact WHERE deleted=0 AND order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND customer_id IS NOT NULL GROUP BY tenant_id,customer_id");
         return service.operatingAnalysis(FROM, TO, city, owner, type, null, source);
     }
 

@@ -65,7 +65,7 @@ public class BiDashboardProductProjector {
 INSERT INTO bi_dashboard_customer_history(tenant_id,customer_id,first_order_date,synced_time)
 SELECT tenant_id,customer_id,MIN(order_date),? FROM bi_sales_order_fact
 WHERE tenant_id=? AND customer_id IS NOT NULL AND deleted=0
-  AND COALESCE(order_status_code,'') NOT IN ('CANCELLED','DELETED') GROUP BY tenant_id,customer_id
+  AND order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') GROUP BY tenant_id,customer_id
 """,
                 at,
                 tenant);

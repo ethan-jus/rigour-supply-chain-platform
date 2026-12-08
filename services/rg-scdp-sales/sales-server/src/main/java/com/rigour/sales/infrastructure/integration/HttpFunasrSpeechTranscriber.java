@@ -8,7 +8,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -17,19 +17,24 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.RestClient;
 
 @Component
-@ConditionalOnProperty(name="rigour.sales.fieldwork.asr-enabled",havingValue="true")
+@ConditionalOnExpression("${rigour.sales.fieldwork.asr-enabled:false} or ${rigour.sales.fieldwork.voice-enrollment-enabled:false}")
 public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient {
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(HttpFunasrSpeechTranscriber.class);
     private final FileStorage files;
     private final RestClient client;
-    private final String endpoint;
+    private final String transcriptionEndpoint;
+    private final String enrollmentEndpoint;
     private final String token;
     private final tools.jackson.databind.ObjectMapper json = new tools.jackson.databind.ObjectMapper();
 
     public HttpFunasrSpeechTranscriber(FileStorage files, RestClient.Builder builder,
             @Value("${rigour.sales.fieldwork.asr-base-url}") String base,
+            @Value("${rigour.sales.fieldwork.voice-enrollment-base-url}") String enrollmentBase,
             @Value("${rigour.sales.fieldwork.asr-token}") String token) {
         if(token==null || token.length()<32) throw new IllegalStateException("ASR access token is missing");
-        this.files=files;this.token=token;this.endpoint=base.replaceAll("/+$","")+"/v1/transcriptions";
+        this.files=files;this.token=token;
+        this.transcriptionEndpoint=base.replaceAll("/+$","")+"/v1/transcriptions";
+        this.enrollmentEndpoint=enrollmentBase.replaceAll("/+$","")+"/v1/voice-profile";
         var factory=new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(3));factory.setReadTimeout(Duration.ofSeconds(420));
         this.client=builder.requestFactory(factory).requestInterceptor((request,body,execution)->{
@@ -41,19 +46,27 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
         var parts=new LinkedMultiValueMap<String,Object>();
         parts.add("file",new ByteArrayResource(audio){@Override public String getFilename(){return "voice.audio";}});
         try {
-            var voice=client.post().uri(endpoint.replace("/transcriptions","/voice-profile")).headers(h->h.setBearerAuth(token))
+            var voice=client.post().uri(enrollmentEndpoint).headers(h->h.setBearerAuth(token))
                     .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(Enrollment.class);
             if(voice==null||!com.rigour.sales.domain.VoiceIdentity.valid(voice.embedding())||voice.model()==null||voice.model().length()>128)
                 throw new AiClientException("VOICE_RESPONSE_INVALID");
             return voice;
         } catch(org.springframework.web.client.RestClientResponseException e) {
-            if (e.getStatusCode().value() != 422) throw new AiClientException("VOICE_UNAVAILABLE");
-            String reason = "VOICE_QUALITY";
+            int status=e.getStatusCode().value();
+            if (status != 422) {
+                LOG.warn("Voice enrollment provider returned HTTP {}",status);
+                throw new AiClientException(status == 429 ? "ASR_BUSY" : "VOICE_UNAVAILABLE");
+            }
+            String reason = "VOICE_RESPONSE_INVALID";
             try {
-                var detail = json.readTree(e.getResponseBodyAsByteArray()).path("detail").asText("");
-                if (java.util.Set.of("VOICE_DURATION", "VOICE_MULTIPLE", "VOICE_TOO_LITTLE_SPEECH", "VOICE_INCONSISTENT").contains(detail))
-                    reason = detail;
-            } catch (RuntimeException ignored) { /* Older inference services only report a generic quality issue. */ }
+                String detail = json.readTree(e.getResponseBodyAsByteArray()).path("detail").asString("");
+                reason = switch (detail) {
+                    case "VOICE_DURATION", "VOICE_MULTIPLE", "VOICE_TOO_LITTLE_SPEECH", "VOICE_INCONSISTENT", "VOICE_QUALITY" -> detail;
+                    case "AUDIO_DURATION_LIMIT" -> "VOICE_DURATION";
+                    case "AUDIO_INVALID_MEDIA" -> "VOICE_AUDIO_INVALID";
+                    default -> "VOICE_RESPONSE_INVALID";
+                };
+            } catch (RuntimeException ignored) { /* An ambiguous provider error must retain the sample for retry. */ }
             throw new AiClientException(reason);
         } catch(AiClientException e){throw e;} catch(RuntimeException e){throw new AiClientException("VOICE_UNAVAILABLE");}
     }
@@ -68,7 +81,7 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
         parts.add("file",new ByteArrayResource(bytes){@Override public String getFilename(){return "clip.audio";}});
         parts.add("speaker_context",json.writeValueAsString(speakers));
         try {
-            var result=client.post().uri(endpoint).headers(h->h.setBearerAuth(token))
+            var result=client.post().uri(transcriptionEndpoint).headers(h->h.setBearerAuth(token))
                     .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(Response.class);
             if(result==null || result.transcript()==null || result.transcript().length()>100_000
                     || result.segments()==null || result.durationMs()<=0 || result.durationMs()>600_999

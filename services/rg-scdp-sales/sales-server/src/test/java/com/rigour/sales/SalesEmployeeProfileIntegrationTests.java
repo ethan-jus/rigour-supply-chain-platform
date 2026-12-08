@@ -20,6 +20,7 @@ import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -28,8 +29,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /** 一次性 MySQL；IAM/HR 在端口处替身，真实 HTTP 签名另由协议测试覆盖。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesEmployeeProfileIntegrationTests {
     @Container static final MySQLContainer MYSQL = new MySQLContainer("mysql:8.4")
             .withDatabaseName("sales_employee_profile").withUsername("test").withPassword("test");

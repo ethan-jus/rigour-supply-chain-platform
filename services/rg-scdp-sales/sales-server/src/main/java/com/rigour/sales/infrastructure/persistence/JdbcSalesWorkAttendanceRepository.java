@@ -1,5 +1,6 @@
 package com.rigour.sales.infrastructure.persistence;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import com.rigour.sales.application.port.out.SalesWorkAttendanceRepository;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -433,6 +434,27 @@ VALUES (?, ?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, 0, 0, 0, ?, JSON_ARRAY(), ?
                 interruptionCount,
                 evidenceQuality,
                 timestamp(finalizedAt));
+    }
+
+    @Override
+    public Optional<TrackHeartbeat> latestTrackHeartbeat(
+            UUID tenantId, UUID dayId, UUID profileId, UUID sessionId) {
+        return jdbc.query("""
+                SELECT e.occurred_at,e.received_at,e.sampled_at,e.event_count
+                  FROM sales_work_diagnostic_event e
+                 WHERE e.tenant_id=? AND e.work_day_id=? AND e.action='TRACK_HEARTBEAT'
+                   AND e.operation_id=? AND EXISTS (
+                       SELECT 1 FROM sales_profile p
+                        WHERE p.tenant_id=e.tenant_id AND p.id=? AND (
+                            p.platform_user_id=e.actor_id OR (p.platform_user_id IS NULL AND EXISTS (
+                                SELECT 1 FROM sales_identity_projection i
+                                 WHERE i.tenant_id=p.tenant_id AND i.employee_id=p.employee_id AND i.platform_user_id=e.actor_id
+                                   AND i.effective_from<=e.occurred_at AND (i.effective_to IS NULL OR i.effective_to>e.occurred_at)))))
+                 ORDER BY e.occurred_at DESC,e.received_at DESC LIMIT 1
+                """, (rs, n) -> new TrackHeartbeat(
+                        instant(rs.getTimestamp("occurred_at")), instant(rs.getTimestamp("received_at")),
+                        instant(rs.getTimestamp("sampled_at")), rs.getObject("event_count", Integer.class)),
+                bin(tenantId), bin(dayId), sessionId.toString(), bin(profileId)).stream().findFirst();
     }
 
     @Override

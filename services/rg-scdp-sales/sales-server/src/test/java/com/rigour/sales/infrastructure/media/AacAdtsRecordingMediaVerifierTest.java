@@ -37,7 +37,23 @@ class AacAdtsRecordingMediaVerifierTest {
 
         assertThat(result.status()).isEqualTo("VERIFIED");
         assertThat(result.observedDurationMs()).isBetween(50L, 150L);
-        assertThat(result.decodedContentHash()).startsWith("pcm-sha256-v1:").hasSize(78);
+        assertThat(result.decodedContentHash()).isEqualTo(
+                "pcm-sha256-v1:0f8063e278b14d040eebdf543a5bb2da92879bf1c492404ebe3f1338c489c1a5");
+    }
+
+    @Test
+    void decodesLargestLegalSpectralCoefficientWithoutMaskingInvalidFrames() throws Exception {
+        // One complete 16 kHz AAC-LC frame from a synthetic FFmpeg recording.
+        try (var sample = getClass().getResourceAsStream("/media/aac-lc-max-escape.adts")) {
+            byte[] frame = java.util.Objects.requireNonNull(sample).readAllBytes();
+            var verified = verifier.verify("audio/aac", frame);
+            assertThat(verified.status()).isEqualTo("VERIFIED");
+            assertThat(verified.observedDurationMs()).isEqualTo(64L);
+            assertThat(verifier.verify("audio/aac", Arrays.copyOf(frame, frame.length - 1)).status())
+                    .isEqualTo("INVALID");
+            assertThat(verifier.verify("audio/aac", zeroFramePayload(frame.clone(), 0)).status())
+                    .isEqualTo("INVALID");
+        }
     }
 
     @Test
@@ -80,7 +96,7 @@ class AacAdtsRecordingMediaVerifierTest {
                 .decodedContentHash();
 
         for (String mediaType : new String[] {
-                "audio/aac", "audio/m4a", "audio/mp4", "application/octet-stream"}) {
+                "audio/aac", "audio/m4a", "audio/x-m4a", "audio/mp4", "application/octet-stream"}) {
             var result = verifier.verify(mediaType, bytes);
             assertThat(result.status()).as("%s: %s", mediaType, result).isEqualTo("VERIFIED");
             assertThat(result.detectedMediaType()).as(mediaType).isEqualTo("audio/m4a");

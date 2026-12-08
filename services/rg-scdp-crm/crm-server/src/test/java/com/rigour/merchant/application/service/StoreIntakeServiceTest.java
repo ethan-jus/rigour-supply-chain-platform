@@ -16,7 +16,7 @@ class StoreIntakeServiceTest {
     final StoreReferenceClient references=mock(StoreReferenceClient.class);
     final StorePoolStore store=mock(StorePoolStore.class);
     final StorePoiClient pois=mock(StorePoiClient.class);
-    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois);
+    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class));
     final Poi poi=new Poi("B001","核实球馆","湖墅南路1号",null,"080113","330105",new BigDecimal("120.15"),new BigDecimal("30.28"));
     final AdminDivisionCatalog catalog=new AdminDivisionCatalog("V","test","test",List.of(
             new AdminDivisionCatalog.Node("330000","浙江省","PROVINCE",null,"EAST"),

@@ -9,6 +9,7 @@ import com.rigour.sales.api.v1.model.SalesWorkApiModels.InterruptionCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationBatchCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationEvidence;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.WorkDayView;
 import com.rigour.sales.application.service.SalesWorkAttendanceService;
 import com.rigour.sales.application.service.SalesWorkContextService;
@@ -23,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -30,6 +32,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 import java.lang.reflect.Method;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -38,8 +41,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /** 使用隔离MySQL验证阶段2从身份投影到日结候选的真实事务闭环。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesWorkAttendanceIntegrationTests {
 
     @Container
@@ -221,6 +225,36 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     }
 
     @Test
+    void allPunchesEnforcePositionAccuracyAndOnlyConfirmedActionsHaveReceipts() {
+        jdbc.update("UPDATE sales_field_policy_version SET allow_resume=1 WHERE id=?", bin(policyVersionId));
+        var now = Instant.now();
+        var atLimit = new LocationEvidence(BigDecimal.valueOf(120), BigDecimal.valueOf(30), BigDecimal.valueOf(100), "GPS");
+        var outside = new LocationEvidence(atLimit.longitude(), atLimit.latitude(), new BigDecimal("100.01"), "GPS");
+        var unknown = new LocationEvidence(atLimit.longitude(), atLimit.latitude(), null, "GPS");
+        var zero = new LocationEvidence(atLimit.longitude(), atLimit.latitude(), BigDecimal.ZERO, "GPS");
+        for (var invalid : List.of(outside, unknown, zero)) {
+            assertThatThrownBy(() -> attendanceService.checkIn(new CheckInCommand("start", "app", now, invalid, null, "ONLINE")))
+                    .isInstanceOfSatisfying(BusinessException.class, e ->
+                            assertThat(e.getErrorCode()).isEqualTo(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT));
+        }
+        var start = new CheckInCommand("start", "app", now, atLimit, null, "ONLINE");
+        var day = attendanceService.checkIn(start);
+        assertThatThrownBy(() -> attendanceService.checkOut(day.id(), new CheckOutCommand("end", now, outside, null, "ONLINE")))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT));
+        assertThat(attendanceService.checkOut(day.id(), new CheckOutCommand("end", now, atLimit, null, "ONLINE")).status())
+                .isEqualTo("FINISHED");
+        assertThatThrownBy(() -> attendanceService.resumeWork(day.id(), new ResumeWorkCommand("resume", "app", now, outside, null, "ONLINE", "继续作业")))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT));
+        assertThat(attendanceService.resumeWork(day.id(), new ResumeWorkCommand("resume", "app", now, atLimit, null, "ONLINE", "继续作业")).status())
+                .isEqualTo("ACTIVE");
+        assertThat(attendanceService.checkIn(start).id()).isEqualTo(day.id());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_punch_event WHERE work_day_id=?",
+                Integer.class, bin(day.id()))).isEqualTo(3);
+    }
+
+    @Test
     void contextTargetsAndAttendanceFactsAreRealAndIdempotent() {
         assertThat(contextService.context().salesProfileId()).isEqualTo(profileId);
         assertThat(contextService.visitTargets(null, 1, 20).total()).isEqualTo(1);
@@ -341,6 +375,61 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
         assertThat(attendanceService.uploadLocationPoints(active.id(), afterCheckout).acceptedCount()).isZero();
         assertThatThrownBy(() -> attendanceService.uploadLocationPoints(active.id(), new LocationBatchCommand("missing-session", points.points(), null)))
                 .hasMessageContaining("定位会话不能为空");
+    }
+
+    @Test void simultaneousCheckInsAndTrackBatchesReturnTheCommittedResultToEveryRetry() throws Exception {
+        var at=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var point=new LocationEvidence(new java.math.BigDecimal("120.1"),new java.math.BigDecimal("30.2"),
+                java.math.BigDecimal.TEN,"APP_NATIVE");
+        var arrival=new CheckInCommand("concurrent-punch","device",at,point,null,"ONLINE");
+        var days=concurrently(()->attendanceService.checkIn(arrival));
+        var day=days.getFirst();
+        assertThat(days).allSatisfy(r->assertThat(r.id()).isEqualTo(day.id()));
+        var batch=new LocationBatchCommand("concurrent-locations",List.of(new LocationPointCommand(
+                "sample-1",point.longitude(),point.latitude(),point.accuracyMeters(),Instant.now(),point.source())),day.locationSessionId());
+        assertThat(concurrently(()->attendanceService.uploadLocationPoints(day.id(),batch)))
+                .allSatisfy(r->assertThat(r.acceptedCount()).isEqualTo(1));
+        assertThat(count("SELECT COUNT(*) FROM sales_work_day WHERE tenant_id=?",tenantId)).isOne();
+        assertThat(count("SELECT COUNT(*) FROM sales_punch_event WHERE tenant_id=?",tenantId)).isOne();
+        assertThat(count("SELECT COUNT(*) FROM sales_location_point WHERE tenant_id=?",tenantId)).isOne();
+    }
+
+    @Autowired private com.rigour.sales.infrastructure.persistence.JdbcSalesIdempotencyStore idempotency;
+
+    @Test void tenantKeyBelongsToItsActorAndOperationUntilItExpires() throws Exception {
+        var ttl=java.time.Duration.ofHours(1);
+        var other=UUID.randomUUID();
+        assertThat(idempotency.reserveCommand(tenantId,userId,"CHECK_IN","shared","hash",ttl).status().name()).isEqualTo("RESERVED");
+        var key=new com.rigour.shared.idempotency.IdempotencyKey(tenantId.toString(),"CHECK_IN","shared");
+        var wrongKey=new com.rigour.shared.idempotency.IdempotencyKey(tenantId.toString(),"CHECK_OUT","shared");
+        idempotency.complete(wrongKey,"unrelated");
+        idempotency.release(wrongKey);
+        assertThat(idempotency.find(wrongKey)).isEmpty();
+        assertThat(idempotency.reserveCommand(tenantId,userId,"CHECK_IN","shared","hash",ttl).status().name()).isEqualTo("IN_PROGRESS");
+        idempotency.complete(key,"original");
+        assertThat(idempotency.reserveCommand(tenantId,userId,"CHECK_IN","shared","hash",ttl).reference()).isEqualTo("original");
+        assertThat(idempotency.reserveCommand(tenantId,other,"CHECK_IN","shared","hash",ttl).status().name()).isEqualTo("CONFLICT");
+        assertThat(idempotency.reserveCommand(tenantId,userId,"CHECK_OUT","shared","hash",ttl).status().name()).isEqualTo("CONFLICT");
+        jdbc.update("UPDATE sales_idempotency_record SET expires_at=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE tenant_id=? AND idempotency_key='shared'",bin(tenantId));
+        var claims=concurrently(()->idempotency.reserveCommand(tenantId,other,"CHECK_OUT","shared","new-hash",ttl));
+        assertThat(claims.stream().filter(c->c.status().name().equals("RESERVED")).count()).isOne();
+        assertThat(claims).allSatisfy(c->assertThat(c.status().name()).isIn("RESERVED","IN_PROGRESS"));
+    }
+
+    private <T> List<T> concurrently(java.util.concurrent.Callable<T> action) throws Exception {
+        int clients=8;
+        var gate=new java.util.concurrent.CyclicBarrier(clients);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(clients)){
+            var futures=new java.util.ArrayList<java.util.concurrent.Future<T>>();
+            for(int i=0;i<clients;i++)futures.add(pool.submit(()->{
+                setCaller();
+                try{gate.await(10,java.util.concurrent.TimeUnit.SECONDS);return action.call();}
+                finally{clearCaller();}
+            }));
+            var results=new java.util.ArrayList<T>();
+            for(var future:futures)results.add(future.get(30,java.util.concurrent.TimeUnit.SECONDS));
+            return results;
+        }
     }
 
     private void setCaller() {

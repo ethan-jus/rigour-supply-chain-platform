@@ -11,7 +11,7 @@ import java.util.UUID;
 class StorePoolPolicyValidationTest {
     StoreReferenceClient references=mock(StoreReferenceClient.class);
     StorePoolStore store=mock(StorePoolStore.class);
-    StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class));
+    StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class),mock(StoreLifecycleService.class));
     @Test void rejectsMissingAndInvalidDurationsBeforePublication(){
         for(int field=0;field<6;field++) {
             int[] values={36,11,90,12,120,6};values[field]=0;

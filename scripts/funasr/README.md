@@ -1,8 +1,23 @@
-# 拜访录音转写（2026-11-17）
+# 拜访录音转写与声音登记
 
-本轮仅转写原文，不生成摘要、不调用付费 AI、不判定内容相关性或拜访有效性。销售录音文件仍由 Sales 对象存储管理；FunASR 不持久保存音频或原文，不连接业务数据库。
+Sales 管理拜访录音、声音登记任务和识别结果。FunASR 从私有 HTTP 接口接收音频，在内存和临时目录中处理后返回结果。
 
-## 已部署实例
+## 双进程配置（待发布）
+
+| 用途 | Uvicorn 入口 | Sales 环境变量 | 模型 |
+|---|---|---|---|
+| 拜访录音转写 | `server:app` | `RIGOUR_SALES_ASR_BASE_URL` | 转写、标点、说话人识别 |
+| 声音登记 | `server:enrollment_app` | `RIGOUR_SALES_VOICE_ENROLLMENT_BASE_URL` | 说话人识别 |
+
+拜访转写由 `RIGOUR_SALES_ASR_ENABLED` 开关控制。声音登记可以用 `RIGOUR_SALES_VOICE_ENROLLMENT_ENABLED` 独立开启或关闭，未设置时继承原转写开关。登记关闭时提交会返回服务不可用，手机保留录音。
+
+每个入口启动一个独立进程，分别分配 CPU、内存和并发名额。两个实例可以只读挂载同一份模型文件，并使用现有私有令牌。使用 systemd 时，对应单元是 `rigour-funasr.service` 和 `rigour-voice-enrollment.service`。使用容器时，为登记增加独立的内网服务，Sales 的两个地址应分别指向对应服务。历史单实例配置见下节。
+
+拜访录音沿用原有任务队列。新版 APP 向 Sales 提交带稳定请求标识的登记录音，收到回执后查询登记进度。Sales 在 V49 创建的任务表中暂存录音。服务繁忙或暂时不可用时由后台退避重试。登记成功后更新本人档案，成功、样本不合格或撤销时清除队列中的录音。旧版 APP 的同步接口也使用独立登记进程。
+
+本地并发验收使用合成音频。先用 `scripts/funasr/test_concurrent_inference.py` 验证登记在长录音转写期间完成。需要同时核对业务队列与落库时，运行 Sales 集成测试 `SalesWorkVisitIntegrationTests#enrollmentFinishesDuringRealLongTranscription`。它使用隔离的 MySQL 和本机两个模型进程。设置 `RIGOUR_ASR_QA_AUDIO_DIR` 指向含 240 秒 `visit.m4a` 和有效单人 `enrollment.wav` 的目录，并提供 `RIGOUR_ASR_QA_TRANSCRIPTION_URL`、`RIGOUR_ASR_QA_ENROLLMENT_URL` 和测试用的 `RIGOUR_ASR_QA_TOKEN`。
+
+## 2026-11-17 单实例部署记录
 
 - Ubuntu 22.04 / x86_64，4 vCPU、7.6 GiB RAM、无 GPU。
 - `/opt/rigour-funasr`，Python 3.10 虚拟环境，依赖固定于 `requirements.txt`。
@@ -10,7 +25,7 @@
 - 仅监听 `127.0.0.1:18087`，不开放公网识别端口。凭据位于 `/etc/rigour-funasr.env`（root 0600）；不要输出或提交该文件。
 - 带字词时间戳的 Paraformer ONNX int8 + CT-Transformer 标点 + Pyannote 3 分段 + 中文 CAM++ 说话人特征，无 PyTorch、无通用大语言模型。模型来源及 SHA256 见 `models-manifest.json`；原先不带时间戳的 ASR 已被替换。
 
-## 当前本地联调
+## 历史单实例联调
 
 复用用户已登录的 SSH master：
 
@@ -42,7 +57,7 @@ pbcopy < outputs/funasr-runtime/idea-sales-environment.txt
 2. 数据库任务租约防止重复领取。每 5 秒领取一段，HTTP 推理在事务外执行，8 分钟租约、420 秒读取超时。仅处理已结束（CHECKED_OUT）的拜访，按片段顺序处理；同一拜访只能有一个有效租约。
 3. FunASR 最多接收 25 MiB、约 10 分钟的一段录音，转换为单声道 16kHz。先合并语音区间，以最多 30 秒核心窗口、两侧各 2 秒上下文转写；按字词时间戳去重，再按语句声学特征对齐说话人，不再按说话人边界切碎文字。满负载返回 429，临时文件自动删除。
 4. `sales_recording_analysis` 保存原文、时间段、`asr_model`、请求标识和状态。字词时间来自 ASR 模型，不是人工校正；新增标点必须保持识别文字不变。保存匿名 `speakerId`；无法可靠区分或重叠讲话保留空编号，不虚构身份。
-5. 网络/忙碌失败退避重试，最多 5 次；解码失败转 FAILED。过期租约结果不能覆盖新任务。无语音时保存成功的空原文，手机显示“未识别到清晰语音”。
+5. 网络或服务繁忙时退避重试，间隔从 30 秒增加到最长 16 分钟。解码失败转 FAILED。过期租约结果不能覆盖新任务。无语音时保存成功的空原文，手机显示“未识别到清晰语音”。
 6. 转写成功通过现有版本化 CRM 证据 Outbox 同步技术证据，但不构造 AI 内容结论。既有规则要求内容审核的拜访继续待核验，主管审核路径保留。
 7. V39 新增模型字段、将摘要标为未请求，并一次性重发已完成拜访的最新证据；不修改历史 Flyway。
 8. `sales_visit_speaker_context` 按 `(tenant_id, visit_id)` 保存匿名特征和版本；每段使用前段上下文，事务同时提交上下文和原文。并发领取、过期回调或事务回滚不能使编号串位。特征不进入手机/管理端接口，不跨拜访使用；未使用另一套前端缓存或识别模型。

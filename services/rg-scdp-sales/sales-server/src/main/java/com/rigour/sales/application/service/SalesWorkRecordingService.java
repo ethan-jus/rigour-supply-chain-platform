@@ -61,6 +61,7 @@ public class SalesWorkRecordingService {
 
     private static final Map<String, String> AUDIO_EXTENSIONS = Map.of(
             "audio/m4a", ".m4a",
+            "audio/x-m4a", ".m4a",
             "audio/aac", ".aac",
             "audio/mp4", ".m4a",
             "audio/mpeg", ".mp3",

@@ -115,12 +115,12 @@ public class SalesWorkAttendanceService {
         this.maps = maps;
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView checkIn(CheckInCommand command) {
         return checkIn(command, null);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView checkIn(CheckInCommand command, MultipartFile file) {
         CallerIdentity caller = requireCaller("sales:work-day:write");
         validateCheckInCommand(command);
@@ -130,13 +130,13 @@ public class SalesWorkAttendanceService {
         expiry.expireOwn(caller.tenantId(), identity.profile().id());
         FieldPolicy policy =
                 contextService.resolvePolicy(caller.tenantId(), identity.profile(), receivedAt);
-        validateLocation(command.location(), true);
         String key = key(command.idempotencyKey());
         var photo = photos.read(file);
         Reservation reservation = reserve(caller, "CHECK_IN", key, photo == null ? command : List.of(command, "initial", photo.sha256()));
         if (reservation.status() == Status.COMPLETED)
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        validatePunchLocation(command.location(), policy);
         admission.checkAction(caller.tenantId(), identity.profile());
 
         LocalDate businessDate = businessDate(receivedAt, policy);
@@ -218,7 +218,7 @@ public class SalesWorkAttendanceService {
                                 () -> new BusinessException(ErrorCode.SALES_WORK_DAY_NOT_FOUND)));
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public LocationBatchResult uploadLocationPoints(UUID workDayId, LocationBatchCommand command) {
         CallerIdentity caller = requireCaller("sales:location:write");
         validateLocationBatchCommand(workDayId, command);
@@ -352,18 +352,19 @@ public class SalesWorkAttendanceService {
         return converted;
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView checkOut(UUID workDayId, CheckOutCommand command) {
         return checkOut(workDayId, command, null);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView checkOut(UUID workDayId, CheckOutCommand command, MultipartFile file) {
         CallerIdentity caller = requireCaller("sales:work-day:write");
         validateCheckOutCommand(workDayId, command);
         Instant receivedAt = clock.instant();
         SalesWorkContextService.SalesIdentity identity =
                 contextService.resolveIdentity(caller, receivedAt);
+        visitRepository.lockSalesProfile(caller.tenantId(), identity.profile().id());
         WorkDaySnapshot workDay =
                 repository
                         .findWorkDay(caller.tenantId(), identity.profile().id(), workDayId)
@@ -372,13 +373,13 @@ public class SalesWorkAttendanceService {
         FieldPolicy policy =
                 contextService.resolvePolicyVersion(
                         caller.tenantId(), workDay.fieldPolicyVersionId());
-        validateLocation(command.location(), true);
         String key = key(command.idempotencyKey());
         var photo = photos.read(file);
         Reservation reservation = reserve(caller, "CHECK_OUT", key, photo == null ? command : List.of(command, workDayId, photo.sha256()));
         if (reservation.status() == Status.COMPLETED)
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
+        validatePunchLocation(command.location(), policy);
         admission.checkAction(caller.tenantId(), identity.profile());
         if (!"ACTIVE".equals(workDay.status())) {
             throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
@@ -461,7 +462,7 @@ public class SalesWorkAttendanceService {
                                 () -> new BusinessException(ErrorCode.SALES_WORK_DAY_NOT_FOUND)));
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView reportInterruption(UUID workDayId, InterruptionCommand command) {
         CallerIdentity caller = requireCaller("sales:location:write");
         validateInterruptionCommand(workDayId, command);
@@ -764,6 +765,9 @@ public class SalesWorkAttendanceService {
         boolean overdue = "ACTIVE".equals(workDay.status()) && latestSession != null && "ACTIVE".equals(latestSession.status())
                 && policy.locationEnabled() && baseline != null && policy.locationUploadIntervalSeconds() > 0
                 && clock.instant().isAfter(baseline.plusSeconds(3L * policy.locationUploadIntervalSeconds()));
+        var heartbeat = latestSession == null ? null : repository.latestTrackHeartbeat(tenantId, workDay.id(), workDay.salesProfileId(), latestSession.id()).orElse(null);
+        boolean heartbeatOverdue = heartbeat != null && "ACTIVE".equals(workDay.status()) && "ACTIVE".equals(latestSession.status()) && policy.locationEnabled()
+                && clock.instant().isAfter(heartbeat.observedAt().plusSeconds(3L * Math.max(60, policy.locationUploadIntervalSeconds())));
         return new WorkDayTrackView(
                 workDay.id(),
                 workDay.businessDate(),
@@ -775,7 +779,7 @@ public class SalesWorkAttendanceService {
                 visits,
                 segments, metrics.available(), metrics.rejected(), metrics.legs(), metrics.gaps(),
                 pointRows.stream().anyMatch(SalesWorkAttendanceRepository.LocationPointRow::confirmedTrack),
-                SalesTrackMetrics.references(pointRows, metrics), lastReport, overdue, cancelledVisits);
+                SalesTrackMetrics.references(pointRows, metrics), lastReport, overdue, cancelledVisits, heartbeat, heartbeatOverdue);
     }
 
     static List<TrackTravelSegmentView> travelSegments(
@@ -834,12 +838,12 @@ public class SalesWorkAttendanceService {
 
     private record Coordinate(BigDecimal longitude, BigDecimal latitude) {}
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView resumeWork(UUID workDayId, ResumeWorkCommand command) {
         return resumeWork(workDayId, command, null);
     }
 
-    @Transactional
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public WorkDayView resumeWork(UUID workDayId, ResumeWorkCommand command, MultipartFile file) {
         var caller = requireCaller("sales:work-day:write");
         if (workDayId == null || command == null || !StringUtils.hasText(command.reason()) || command.reason().trim().length() > 500)
@@ -859,7 +863,7 @@ public class SalesWorkAttendanceService {
         admission.checkAction(caller.tenantId(), identity.profile());
         ensureCurrentWorkDay(finished, pinned, receivedAt);
         if (!pinned.allowResume()) throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE, "当前规则不允许签退后恢复作业", List.of());
-        validateLocation(command.location(), true);
+        validatePunchLocation(command.location(), pinned);
         if (!"FINISHED".equals(finished.status())) {
             throw new BusinessException(
                     ErrorCode.SALES_WORK_DAY_INVALID_STATE, "当前状态不能恢复作业", List.of());
@@ -1226,11 +1230,17 @@ public class SalesWorkAttendanceService {
         validateString(command.clientDetail(), 512, "clientDetail");
     }
 
-    private static void validateLocation(LocationEvidence location, boolean enabled) {
-        if (!enabled && location == null) return;
+    private static void validatePunchLocation(LocationEvidence location, FieldPolicy policy) {
         if (location == null) throw new BusinessException(ErrorCode.SALES_LOCATION_INVALID);
         validateCoordinates(location.longitude(), location.latitude(), location.accuracyMeters());
         required(location.source(), "source", 24);
+        BigDecimal precision = location.accuracyMeters();
+        if (precision == null || precision.signum() == 0)
+            throw new BusinessException(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT, "未取得定位精度，请重新定位", List.of());
+        BigDecimal maximum = policy.minimumLocationAccuracyMeters();
+        if (maximum != null && precision.compareTo(maximum) > 0)
+            throw new BusinessException(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT,
+                    "定位误差超过 " + maximum.stripTrailingZeros().toPlainString() + " 米，请重新定位", List.of());
     }
 
     private static void validateCoordinates(

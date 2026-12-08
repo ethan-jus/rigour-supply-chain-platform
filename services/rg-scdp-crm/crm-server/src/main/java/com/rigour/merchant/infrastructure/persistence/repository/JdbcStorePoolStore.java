@@ -7,6 +7,7 @@ import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.api.v1.model.StorePoolPolicyModels;
 import com.rigour.merchant.application.port.out.StorePoolStore;
 import com.rigour.merchant.application.service.StoreScope;
+import com.rigour.merchant.application.service.StorefrontPhoto;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.sql.*;
@@ -98,6 +99,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
     @Override
     @Transactional(readOnly=true)
     public Page list(StoreScope scope,Query query,Set<String> typeCodes) {
+        if ("MINE".equals(query.view())) return loadList(scope,query,typeCodes);
         return queryCache.read(scope.access().tenantId(), "list", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 10,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadList(scope, query, typeCodes));
     }
@@ -105,10 +107,14 @@ public class JdbcStorePoolStore implements StorePoolStore {
     @Override
     public long count(StoreScope scope,Query query,Set<String> typeCodes) {
         var totalFilter=filter(scope,query,false,typeCodes);
+        if ("MINE".equals(query.view())) return countRows(totalFilter);
         return queryCache.read(scope.access().tenantId(), "store-count", mapKey(scope,totalFilter,"count"), 10,
-                new tools.jackson.core.type.TypeReference<Long>() {}, () -> Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+totalFilter.sql(),Long.class,totalFilter.args().toArray())));
+                new tools.jackson.core.type.TypeReference<Long>() {}, () -> countRows(totalFilter));
     }
 
+    private long countRows(Filter filter) {
+        return Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+filter.sql(),Long.class,filter.args().toArray()));
+    }
     private Page loadList(StoreScope scope,Query query,Set<String> typeCodes) {
         long total=count(scope,query,typeCodes);
         var f=filter(scope,query,true,typeCodes);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(query.size()+1);
@@ -192,6 +198,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
     @Override
     @Transactional(readOnly=true)
     public NearbyModels.Page<Row> nearby(StoreScope scope,Query query,Set<String> typeCodes,NearbyModels.Origin origin,String cursor) {
+        if ("MINE".equals(query.view())) return loadNearby(scope,query,typeCodes,origin,cursor);
         return queryCache.read(scope.access().tenantId(),"nearby-list",Arrays.asList(scope.access(),scope.catalog().version(),scope.departmentMembers(),query,new TreeSet<>(typeCodes),origin,cursor),10,
                 new tools.jackson.core.type.TypeReference<>(){},()->loadNearby(scope,query,typeCodes,origin,cursor));
     }
@@ -398,25 +405,66 @@ public class JdbcStorePoolStore implements StorePoolStore {
         return new LeadPage(total,List.copyOf(items),page,size);
     }
     private Lead lead(ResultSet rs)throws SQLException {
-        return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"));
+        return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null);
     }
     @Override
     @Transactional
-    public Lead submit(StoreScope scope,LeadCommand c) {
+    public Lead submit(StoreScope scope, LeadCommand command) {
+        return submit(scope, command, null);
+    }
+    @Override @Transactional
+    public Lead submit(StoreScope scope,LeadCommand c, StorefrontPhoto photo) {
         admissionLock(scope);
         var prior=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND request_id=?",(rs,n)->lead(rs),scope.access().tenantId(),c.requestId());
         if(!prior.isEmpty()) {
             int owned=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=? AND request_id=? AND created_by=? AND proposed_name=? AND proposed_address=? AND proposed_admin_area_code=? AND proposed_longitude=? AND proposed_latitude=? AND proposed_public_phone<=>? AND proposed_store_type_code<=>? AND proposed_coordinate_system=?",Integer.class,scope.access().tenantId(),c.requestId(),scope.access().userId(),c.name().strip(),c.address().strip(),c.areaCode(),c.longitude(),c.latitude(),c.publicPhone(),c.storeTypeCode(),c.coordinateSystem());
-            if(owned!=1)throw new StateConflictException("请求标识已用于其他提报");return prior.getFirst();
+            if(owned!=1)throw new StateConflictException("请求标识已用于其他提报");
+            verifyPhotoReplay(scope,prior.getFirst().id(),c.requestId(),photo);
+            return prior.getFirst();
         }
         duplicate(scope,c.name().strip(),c.address().strip(),c.areaCode(),null);
         pendingDuplicate(scope,c,null);
         long id=IdWorker.getId();Instant now=Instant.now();
         jdbc.update("INSERT INTO crm_store_lead(id,tenant_id,request_type,proposed_name,proposed_address,proposed_admin_area_code,proposed_admin_area_version,proposed_longitude,proposed_latitude,proposed_coordinate_system,proposed_public_phone,proposed_store_type_code,submitter_employee_id,status_code,submitted_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,'CREATE_STORE',?,?,?,?,?,?,?,?,?,?,'PENDING_REVIEW',?,?,?,?,?,?)",
                 id,scope.access().tenantId(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().employeeId(),Timestamp.from(now),c.requestId(),Timestamp.from(now),Timestamp.from(now),scope.access().userId(),scope.access().userId());
+        savePhoto(scope,Long.toString(id),c.requestId(),photo);
         event(scope,null,null,"LEAD",id,"SUBMITTED",c.requestId(),null);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
     }
+    private void savePhoto(StoreScope scope, String id, String request, StorefrontPhoto photo) {
+        if (photo == null) return; // A correction without a new photo keeps the existing one.
+        String tenant = scope.access().tenantId();
+        jdbc.update("INSERT INTO crm_store_lead_photo(tenant_id,lead_id,request_id,media_type,content) VALUES(?,?,?,?,?)",
+                tenant, id, request, photo.mediaType(), photo.bytes());
+        jdbc.update("UPDATE crm_store_lead SET storefront_photo_request_id=? WHERE tenant_id=? AND id=?", request, tenant, id);
+    }
+
+    private void verifyPhotoReplay(StoreScope scope, String id, String request, StorefrontPhoto photo) {
+        var stored = jdbc.query("SELECT content FROM crm_store_lead_photo WHERE tenant_id=? AND lead_id=? AND request_id=?",
+                (rs,n) -> rs.getBytes(1), scope.access().tenantId(), id, request);
+        if (stored.isEmpty() ? photo != null : photo == null || !Arrays.equals(stored.getFirst(), photo.bytes()))
+            throw new StateConflictException("同一提报请求的门头照片已变化");
+    }
+
+    @Override @Transactional(readOnly=true)
+    public StorefrontPhoto storefrontPhoto(StoreScope scope, String id) {
+        String tenant = scope.access().tenantId();
+        var leads = jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? AND proposed_admin_area_version=?",
+                (rs,n) -> lead(rs), tenant, id, scope.catalog().version());
+        if (leads.isEmpty()) throw new AuthorizationDeniedException("lead-not-visible");
+        var lead = leads.getFirst();
+        boolean review = "crm:lead:review".equals(scope.access().action());
+        if (!scope.permitsArea(lead.areaCode()) || (review ? !"PENDING_REVIEW".equals(lead.status())
+                : !scope.access().userId().equals(lead.submitterUserId())))
+            throw new AuthorizationDeniedException("lead-not-visible");
+        return jdbc.query("""
+                SELECT p.media_type,p.content FROM crm_store_lead l JOIN crm_store_lead_photo p
+                  ON p.tenant_id=l.tenant_id AND p.lead_id=l.id AND p.request_id=l.storefront_photo_request_id
+                WHERE l.tenant_id=? AND l.id=?
+                """, (rs,n) -> new StorefrontPhoto(rs.getString(1),rs.getBytes(2)), tenant,id)
+                .stream().findFirst().orElse(null);
+    }
+
     // All admissions and identity edits acquire the same tenant lock before reading duplicates.
     // Existing duplicates are retained for later verification, never silently merged by migration.
     private void admissionLock(StoreScope scope) {
@@ -515,16 +563,23 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var data=new HashMap<String,Object>();data.put("proposed_name",c.name().strip());data.put("proposed_address",c.address().strip());data.put("proposed_admin_area_code",c.areaCode());
         data.put("proposed_longitude",c.longitude());data.put("proposed_latitude",c.latitude());data.put("proposed_coordinate_system",c.coordinateSystem());data.put("proposed_public_phone",c.publicPhone());data.put("proposed_store_type_code",c.storeTypeCode());return data;
     }
-    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command) {
+    @Override @Transactional public Lead resubmit(StoreScope scope, String id, Resubmit command) {
+        return resubmit(scope,id,command,null);
+    }
+    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo) {
         admissionLock(scope);var c=command.proposal();
         var rows=jdbc.queryForList("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",scope.access().tenantId(),id);
         if(rows.isEmpty()||!scope.access().userId().equals(rows.getFirst().get("created_by")))throw new AuthorizationDeniedException("lead-owner");
         var old=rows.getFirst();
         if(!scope.permitsArea((String)old.get("proposed_admin_area_code")))throw new AuthorizationDeniedException("lead-area");
-        if(replayed(scope,c.requestId(),"RESUBMITTED","LEAD",id,command))return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+        if(replayed(scope,c.requestId(),"RESUBMITTED","LEAD",id,command)) {
+            verifyPhotoReplay(scope,id,c.requestId(),photo);
+            return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+        }
         if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
         duplicate(scope,c.name(),c.address(),c.areaCode(),null);pendingDuplicate(scope,c,id);
         jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
+        savePhoto(scope,id,c.requestId(),photo);
         event(scope,null,null,"LEAD",Long.parseLong(id),"RESUBMITTED",c.requestId(),"修改退回资料重新提报");
         rememberCommand(scope,c.requestId(),command);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();

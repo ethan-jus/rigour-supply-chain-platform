@@ -26,10 +26,14 @@ class WorkbenchAdmissionTest {
             environment.setProperty(prefix + ".minimum-build", "225");
             environment.setProperty(prefix + ".install-url", "https://example.org/workbench");
             assertThat(policy.release(platform).latestBuild()).isEqualTo(227);
+            assertThat(policy.release(platform).optionalUpdateMode()).isEqualTo(WorkbenchReleasePolicy.OptionalUpdateMode.RECOMMENDED);
             assertThatThrownBy(() -> policy.checkBuild(platform, "224")).isInstanceOf(StateConflictException.class);
             policy.checkBuild(platform, "225");
             policy.checkBuild(platform, "228");
         }
+        environment.setProperty("rigour.workbench.releases.ios.optional-update-mode","SILENT");
+        assertThat(policy.release("ios").optionalUpdateMode()).isEqualTo(WorkbenchReleasePolicy.OptionalUpdateMode.SILENT);
+        assertThat(policy.release("android").optionalUpdateMode()).isEqualTo(WorkbenchReleasePolicy.OptionalUpdateMode.RECOMMENDED);
         environment.setProperty("rigour.workbench.releases.ios.minimum-build", "224");
         policy.checkBuild("ios", "224");
         assertThatThrownBy(() -> policy.checkBuild("android", "224")).isInstanceOf(StateConflictException.class);

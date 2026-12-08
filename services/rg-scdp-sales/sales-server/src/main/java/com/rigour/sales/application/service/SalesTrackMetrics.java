@@ -156,8 +156,9 @@ final class SalesTrackMetrics {
         double total = 0, legDistance = 0;
         LocationPointRow previous = null, vertex = null;
         for (var witness : rows) {
+            if ("APP_NETWORK".equals(witness.source())) continue;
             if (!valid(witness) || witness.accuracyMeters().doubleValue() > 25) {
-                if (!"APP_NETWORK".equals(witness.source())) rejected++;
+                rejected++;
                 boolean coarseVertex = isRouteSource(witness.source())
                         && witness.accuracyMeters() != null && (valid(witness) && witness.accuracyMeters().doubleValue() > 25
                         || "LOW_ACCURACY".equals(witness.qualityStatus()));
@@ -229,7 +230,7 @@ final class SalesTrackMetrics {
     }
 
     private static boolean isRouteSource(String source) {
-        return "APP_GPS".equals(source) || "APP_IOS_LOCATION".equals(source) || "APP_HARMONY_LOCATION".equals(source);
+        return "APP_GPS".equals(source) || "APP_ANDROID_FUSED".equals(source) || "APP_IOS_LOCATION".equals(source) || "APP_HARMONY_LOCATION".equals(source);
     }
 
     private static boolean resting(LocationPointRow point) { return "APP_GPS_STILL".equals(point.source()); }

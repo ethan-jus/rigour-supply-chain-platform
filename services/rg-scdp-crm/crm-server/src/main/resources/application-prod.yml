@@ -57,6 +57,9 @@ server:
         secure: ${SESSION_COOKIE_SECURE:true}
 
 rigour:
+  crm:
+    store-lifecycle:
+      enabled: true
   supply-authorization:
     read-timeout: 300s
   context:

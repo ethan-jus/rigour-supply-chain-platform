@@ -15,6 +15,7 @@ import com.rigour.tenant.iam.client.SupplyAuthorizationClient;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.*;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -27,9 +28,10 @@ import java.time.Instant;
 import java.util.*;
 
 /** 使用真实 MySQL 迁移验证归属冻结、失败回滚、历史部门路径及多角色条件组合。 */
+@Testcontainers
+@DirtiesContext
 @SpringBootTest
 @ActiveProfiles("test")
-@Testcontainers
 class OrderAttributionAndScopeIntegrationTest {
     @Container
     static final MySQLContainer MYSQL =

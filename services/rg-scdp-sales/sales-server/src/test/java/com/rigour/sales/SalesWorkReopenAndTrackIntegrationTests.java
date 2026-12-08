@@ -42,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -50,8 +51,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /** 验证签退后重新签到（重开工作日）与本人当日轨迹查询的真实事务闭环。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesWorkReopenAndTrackIntegrationTests {
 
     @Container
@@ -64,6 +66,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
     static void databaseProperties(DynamicPropertyRegistry registry) {
         registry.add("rigour.workbench.releases.android.latest-build", () -> 226);
         registry.add("rigour.workbench.releases.android.minimum-build", () -> 225);
+        registry.add("rigour.workbench.releases.android.optional-update-mode", () -> "SILENT");
         registry.add("rigour.workbench.releases.android.install-url", () -> "https://example.org/install");
         registry.add("spring.datasource.url", () -> utcJdbcUrl(MYSQL));
         registry.add("spring.datasource.username", MYSQL::getUsername);
@@ -289,8 +292,12 @@ class SalesWorkReopenAndTrackIntegrationTests {
     @Test
     void oldBuildCanReadReleaseAndFinishWorkButCannotStartANewVisit() throws Exception {
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(web).build();
+        mvc.perform(get("/api/v1/sales/mobile-release/android"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.optionalUpdateMode").value("SILENT"))
+                .andExpect(jsonPath("$.data.minimumBuild").value(225)).andExpect(jsonPath("$.data.latestBuild").value(226));
         mvc.perform(get("/api/v1/sales/me/mobile-release/android"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.minimumBuild").value(225));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.minimumBuild").value(225))
+                .andExpect(jsonPath("$.data.latestBuild").value(225));
         mvc.perform(post("/api/v1/sales/work/store-visits")
                         .header("X-Workbench-Platform", "android").header("X-Workbench-Build", "224"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONFLICT"));
@@ -528,7 +535,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"APP_GPS", "APP_IOS_LOCATION", "APP_HARMONY_LOCATION"})
+    @ValueSource(strings = {"APP_GPS", "APP_ANDROID_FUSED", "APP_IOS_LOCATION", "APP_HARMONY_LOCATION"})
     void confirmedTrackBackfillsAcrossBatchesWithoutReprocessingAnOlderSession(String source) {
         jdbc.update("UPDATE sales_field_policy_version SET location_sample_interval_seconds=5 WHERE id=?", bin(policyVersionId));
         var lng = new BigDecimal("120.100000");

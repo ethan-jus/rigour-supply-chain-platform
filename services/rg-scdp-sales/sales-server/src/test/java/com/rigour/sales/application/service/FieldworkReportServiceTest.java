@@ -188,6 +188,56 @@ class FieldworkReportServiceTest {
                 java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
     }
 
+    private FieldworkReportService.Filters rosterFilter(String sort, boolean ascending, int page,
+            String from, String to, FieldworkReportService.VisitResult result) {
+        return new FieldworkReportService.Filters(null, null, false, null, null, false, sort, page, 1,
+                null, ascending, from == null ? null : LocalTime.parse(from),
+                to == null ? null : LocalTime.parse(to), result);
+    }
+
+    @Test void rosterUsesFirstCheckInAndIncludesBothBoundaryMinutes() {
+        when(facts.punches(tenant, day, access)).thenReturn(List.of(punch(a, "CHECK_IN", "08:45:59"),
+                punch(a, "CHECK_OUT", "12:00"), punch(a, "CHECK_IN", "13:00")));
+        var result = service.report(day, rosterFilter("checkIn", false, 1, "08:45", "08:45", null));
+        assertThat(result.items()).extracting(Employee::salesProfileId).containsExactly(a);
+        assertThat(result.summary().people()).isEqualTo(1);
+        assertThat(service.report(day, rosterFilter("checkIn", false, 1, "13:00", null, null)).total()).isZero();
+        for (boolean ascending : List.of(false, true)) {
+            assertThat(service.report(day, rosterFilter("checkIn", ascending, 2, null, null, null)).items())
+                    .extracting(Employee::salesProfileId).containsExactly(b);
+        }
+        assertThatThrownBy(() -> service.report(day, rosterFilter("checkIn", false, 1, "10:00", "09:00", null)))
+                .hasMessageContaining("签到开始时间");
+    }
+
+    @Test void rosterSeparatesNoVisitFromUnassessedAndFiltersBeforePaging() {
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(locatedVisit(1, "same", null, true)));
+        for (var result : FieldworkReportService.VisitResult.values()) {
+            var report = service.report(day, rosterFilter("visitCount", false, 1, null, null, result));
+            var expected = switch (result) {
+                case NONE -> List.of(b);
+                case NO_EFFECTIVE -> List.of(a);
+                case EFFECTIVE -> List.<UUID>of();
+            };
+            assertThat(report.items()).extracting(Employee::salesProfileId).containsExactlyElementsOf(expected);
+            assertThat(report.total()).isEqualTo(expected.size());
+        }
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(
+                locatedVisit(1, "one", null, true), locatedVisit(2, "two", null, false)));
+        assertThat(service.report(day, rosterFilter("visitCount", false, 1, null, "08:45",
+                FieldworkReportService.VisitResult.EFFECTIVE)).items()).extracting(Employee::salesProfileId)
+                .containsExactly(a);
+        for (var key : List.of("checkIn", "visitCount", "storeCount", "effectiveVisits")) {
+            for (var ascending : List.of(false, true)) {
+                var first = key.equals("checkIn") == ascending ? a : b;
+                assertThat(service.report(day, rosterFilter(key, ascending, 1, null, null, null)).items())
+                        .extracting(Employee::salesProfileId).containsExactly(first);
+                assertThat(service.report(day, rosterFilter(key, ascending, 2, null, null, null)).items())
+                        .extracting(Employee::salesProfileId).containsExactly(first.equals(a) ? b : a);
+            }
+        }
+    }
+
     @Test void rosterSortsBeforePaginationAndKeepsUnavailableMileageLast() {
         for (String key : List.of("created", "person", "department", "stay", "track", "storeDistance")) {
             for (boolean ascending : List.of(true, false)) {

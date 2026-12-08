@@ -17,8 +17,11 @@ public class WorkbenchReleasePolicy {
         this.environment = environment;
     }
 
-    public record Release(int latestBuild, int minimumBuild, String installUrl, String notes) {
+    public enum OptionalUpdateMode { RECOMMENDED, SILENT }
+
+    public record Release(int latestBuild, int minimumBuild, String installUrl, String notes, OptionalUpdateMode optionalUpdateMode) {
         public Release {
+            if (optionalUpdateMode == null) optionalUpdateMode = OptionalUpdateMode.RECOMMENDED;
             notes = notes == null ? "" : notes;
             installUrl = installUrl == null ? "" : installUrl;
             if (minimumBuild < 0 || latestBuild < minimumBuild)
@@ -34,7 +37,7 @@ public class WorkbenchReleasePolicy {
     public Release release(String platform) {
         if (!PLATFORMS.contains(platform)) throw new RequestValidationException("未知手机平台");
         return Binder.get(environment).bind("rigour.workbench.releases." + platform, Release.class)
-                .orElse(new Release(0, 0, "", ""));
+                .orElse(new Release(0, 0, "", "", OptionalUpdateMode.RECOMMENDED));
     }
 
     public void checkBuild(String platform, String version) {

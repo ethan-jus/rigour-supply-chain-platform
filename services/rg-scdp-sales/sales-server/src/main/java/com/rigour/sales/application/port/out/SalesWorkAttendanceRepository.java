@@ -1,5 +1,6 @@
 package com.rigour.sales.application.port.out;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -112,6 +113,8 @@ public interface SalesWorkAttendanceRepository {
             Instant finalizedAt,
             int summaryVersion);
 
+    Optional<TrackHeartbeat> latestTrackHeartbeat(
+            UUID tenantId, UUID dayId, UUID profileId, UUID sessionId);
     List<LocationPointRow> findLocationPoints(UUID tenantId, UUID workDayId);
 
     List<PunchEventRow> findPunchEvents(UUID tenantId, UUID workDayId);

@@ -37,6 +37,8 @@ public class FieldworkReportService {
         this.clock = clock;
     }
 
+    public enum VisitResult { NONE, NO_EFFECTIVE, EFFECTIVE }
+
     public record Filters(
             String city,
             String department,
@@ -47,14 +49,21 @@ public class FieldworkReportService {
             String order,
             int page,
             int size,
-            String employeeCode, boolean ascending) {
+            String employeeCode, boolean ascending,
+            LocalTime checkInFrom, LocalTime checkInTo, VisitResult visitResult) {
+        public Filters(String city, String department, boolean descendants, UUID person,
+                       String status, boolean pending, String order, int page, int size,
+                       String employeeCode, boolean ascending) {
+            this(city, department, descendants, person, status, pending, order, page, size,
+                    employeeCode, ascending, null, null, null);
+        }
         public Filters(String city, String department, boolean descendants, UUID person,
                        String status, boolean pending, String order, int page, int size) {
             this(city, department, descendants, person, status, pending, order, page, size, null, false);
         }
     }
 
-    private record Entry(Employee employee, Instant createdAt, Set<String> stores, Set<String> contacts) {}
+    private record Entry(Employee employee, Instant createdAt, Instant firstCheckIn, Set<String> stores, Set<String> contacts) {}
 
     private record Org(
             String name, String city, String dept, String deptName, Map<Long, String> ancestors) {
@@ -207,6 +216,8 @@ public class FieldworkReportService {
     public FieldworkReport report(LocalDate date, Filters f, boolean riskQueue) {
         if (riskQueue) AuthorizationContext.requirePermission("sales:risk:read");
         validate(date, date, f.page(), f.size());
+        if (f.checkInFrom() != null && f.checkInTo() != null && f.checkInFrom().isAfter(f.checkInTo()))
+            throw new RequestValidationException("签到开始时间不能晚于结束时间");
         if (date.isAfter(LocalDate.now(clock.withZone(ZONE))))
             throw new RequestValidationException("工作日报不能查询未来日期");
         var caller = SalesWorkContextService.requireTenantCaller();
@@ -261,7 +272,8 @@ public class FieldworkReportService {
             if ((f.person() == null || f.person().equals(p.id()))
                     && (blank(f.employeeCode()) || f.employeeCode().equalsIgnoreCase(p.code()))
                     && (blank(f.status()) || f.status().equals(row.status()))
-                    && (!f.pending() || row.pendingReviewCount() > 0)) matched.add(entry);
+                    && (!f.pending() || row.pendingReviewCount() > 0)
+                    && matchesRosterFilters(entry, f)) matched.add(entry);
         }
         matched.sort(reportOrder(f));
         people.sort(
@@ -290,6 +302,21 @@ public class FieldworkReportService {
                 people);
     }
 
+    private static boolean matchesRosterFilters(Entry entry, Filters filters) {
+        if (filters.checkInFrom() != null || filters.checkInTo() != null) {
+            if (entry.firstCheckIn() == null) return false;
+            var minute = entry.firstCheckIn().atZone(ZONE).toLocalTime().withSecond(0).withNano(0);
+            if (filters.checkInFrom() != null && minute.isBefore(filters.checkInFrom())
+                    || filters.checkInTo() != null && minute.isAfter(filters.checkInTo())) return false;
+        }
+        var employee = entry.employee();
+        return filters.visitResult() == null || switch (filters.visitResult()) {
+            case NONE -> employee.visits().isEmpty();
+            case NO_EFFECTIVE -> !employee.visits().isEmpty() && employee.effectiveVisits() == 0;
+            case EFFECTIVE -> employee.effectiveVisits() > 0;
+        };
+    }
+
     private static Comparator<Entry> reportOrder(Filters filters) {
         var newest = Comparator.comparing(Entry::createdAt, Comparator.reverseOrder())
                 .thenComparing(x -> x.employee().salesProfileId());
@@ -305,6 +332,11 @@ public class FieldworkReportService {
                         x -> "person".equals(filters.order()) ? x.employee().employeeName() : x.employee().departmentName(),
                         Comparator.nullsLast(asc ? names : names.reversed()));
             }
+            case "checkIn" -> primary = Comparator.comparing(Entry::firstCheckIn,
+                    Comparator.nullsLast(asc ? Comparator.<Instant>naturalOrder() : Comparator.reverseOrder()));
+            case "visitCount" -> primary = Comparator.comparing(x -> x.employee().visits().size(), numbers);
+            case "storeCount" -> primary = Comparator.comparing(x -> x.employee().storeCount(), numbers);
+            case "effectiveVisits" -> primary = Comparator.comparing(x -> x.employee().effectiveVisits(), numbers);
             case "stay" -> {
                 primary = Comparator.comparingLong(x -> x.employee().staySeconds());
                 if (!asc) primary = primary.reversed();
@@ -419,7 +451,12 @@ public class FieldworkReportService {
                         risk ? cases.stream().map(StaffIssue::issue).toList() : List.of(),
                         cases.size(),
                         storeDistance(facts), staySeconds);
-        return new Entry(row, p.createdAt(), stores, contacts);
+        var firstCheckIn = punches.stream()
+                .filter(punch -> "CHECK_IN".equals(punch.type()))
+                .map(punch -> punch.at() != null ? punch.at() : punch.received())
+                .filter(Objects::nonNull)
+                .min(Instant::compareTo);
+        return new Entry(row, p.createdAt(), firstCheckIn.orElse(null), stores, contacts);
     }
 
     private static Integer storeDistance(List<VisitFact> facts) {

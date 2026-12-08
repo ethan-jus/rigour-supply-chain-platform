@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -13,8 +14,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
     /** 使用一次性MySQL 8.4验证Sales Work迁移，不连接共享DEV。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesWorkMigrationTests {
 
     @Container
@@ -419,7 +421,7 @@ class SalesWorkMigrationTests {
                 """, Integer.class);
         assertThat(evidenceColumns).isEqualTo(12);
         assertThat(evidenceUniqueColumns).isEqualTo(7);
-        assertThat(migrationCount).isEqualTo(48);
+        assertThat(migrationCount).isEqualTo(51);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_work_interruption' AND column_name='location_session_id'
@@ -454,7 +456,7 @@ class SalesWorkMigrationTests {
                  AND ((table_name='sales_visit_policy_version' AND column_name='capture_rules_json' AND data_type='json')
                    OR (table_name='sales_recording_clip' AND column_name='capture_source' AND collation_name='utf8mb4_general_ci'))
                 """, Integer.class)).isEqualTo(2);
-        assertThat(tableCount).isEqualTo(59);
+        assertThat(tableCount).isEqualTo(61);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_voice_profile' AND column_name IN ('embedding_json','revision','consented_at')

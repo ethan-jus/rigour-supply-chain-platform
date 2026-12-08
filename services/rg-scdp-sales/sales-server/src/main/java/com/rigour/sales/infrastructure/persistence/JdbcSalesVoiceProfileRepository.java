@@ -21,16 +21,27 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
                 .findFirst().orElse(new Profile(false,name,0,null));
     }
     @Override @Transactional public Profile save(UUID tenant,UUID profile,String name,long revision,SalesVoiceEnrollmentClient.Enrollment voice,Instant now){
+        return save(tenant,profile,name,revision,voice,now,now);
+    }
+    @Override @Transactional public Profile save(UUID tenant,UUID profile,String name,long revision,SalesVoiceEnrollmentClient.Enrollment voice,Instant consentedAt,Instant now){
         jdbc.update("INSERT INTO sales_voice_profile(tenant_id,sales_profile_id,employee_name,updated_at) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE sales_profile_id=sales_profile_id",bin(tenant),bin(profile),name,Timestamp.from(now));
         if(jdbc.update("UPDATE sales_voice_profile SET employee_name=?,embedding_json=?,model=?,revision=revision+1,consented_at=?,updated_at=? WHERE tenant_id=? AND sales_profile_id=? AND revision=?",
-                name,json.writeValueAsString(voice.embedding()),voice.model(),Timestamp.from(now),Timestamp.from(now),bin(tenant),bin(profile),revision)!=1)
+                name,json.writeValueAsString(voice.embedding()),voice.model(),Timestamp.from(consentedAt),Timestamp.from(now),bin(tenant),bin(profile),revision)!=1)
             throw new StateConflictException("声音登记已变化，请刷新后重试");
+        cancelPending(tenant,profile);
         return read(tenant,profile,name);
     }
     @Override @Transactional public Profile delete(UUID tenant,UUID profile,String name,long revision,Instant now){
         if(jdbc.update("UPDATE sales_voice_profile SET embedding_json=NULL,model=NULL,consented_at=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND sales_profile_id=? AND revision=?",
                 Timestamp.from(now),bin(tenant),bin(profile),revision)!=1)throw new StateConflictException("声音登记已变化，请刷新后重试");
+        cancelPending(tenant,profile);
         return read(tenant,profile,name);
+    }
+    private void cancelPending(UUID tenant, UUID profile) {
+        jdbc.update("""
+                UPDATE sales_voice_enrollment_job SET status='CANCELLED',audio=NULL,lease_id=NULL
+                WHERE tenant_id=? AND sales_profile_id=? AND status IN ('QUEUED','PROCESSING','RETRYING')
+                """, bin(tenant),bin(profile));
     }
     private static final String PENDING = """
             SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,c.model,

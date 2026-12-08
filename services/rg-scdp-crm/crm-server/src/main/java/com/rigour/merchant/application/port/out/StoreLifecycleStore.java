@@ -10,6 +10,7 @@ public interface StoreLifecycleStore {
     record Cycle(String tenant, String storeId, String id, String employeeId, long revision,
             Instant startedAt, Instant deadline, Policy policy) {}
     List<Cycle> pending(int limit, Instant now);
+    List<Cycle> dueForOwner(String tenant, String employee, Instant now);
     Cycle current(String tenant, String storeId);
     RefreshResult reconcile(Cycle expected, StoreOrderFacts facts, Instant now);
     RefreshResult hold(Cycle expected, Instant now);

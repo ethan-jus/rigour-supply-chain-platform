@@ -29,15 +29,20 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
     }
 
     @Override
+    @Transactional
     public void enqueue(UUID tenantId, UUID visitId, UUID clipId, Instant now) {
+        // A late upload must see cancellation or commit before cancellation closes its job.
+        String visitStatus = jdbc.queryForObject("SELECT status FROM sales_visit WHERE tenant_id=? AND id=? FOR SHARE",
+                String.class, bin(tenantId), bin(visitId));
         jdbc.update("""
                 INSERT INTO sales_visit_speaker_context (tenant_id,visit_id,profiles_json,updated_at)
                 VALUES (?,?,'[]',?) ON DUPLICATE KEY UPDATE visit_id=visit_id
                 """,bin(tenantId),bin(visitId),ts(now));
         jdbc.update("""
-                INSERT INTO sales_recording_analysis (tenant_id,clip_id,visit_id,next_attempt_at,created_at,updated_at)
-                VALUES (?,?,?,?,?,?) ON DUPLICATE KEY UPDATE clip_id=clip_id
-                """, bin(tenantId), bin(clipId), bin(visitId), ts(now), ts(now), ts(now));
+                INSERT INTO sales_recording_analysis (tenant_id,clip_id,visit_id,status,next_attempt_at,created_at,updated_at)
+                VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE clip_id=clip_id
+                """, bin(tenantId), bin(clipId), bin(visitId), "CANCELLED".equals(visitStatus) ? "CANCELLED" : "PENDING",
+                ts(now), ts(now), ts(now));
     }
 
     @Override

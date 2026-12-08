@@ -331,6 +331,8 @@ public final class SalesWorkApiModels {
     }
     public record TrackGapView(Instant from, Instant to, String reason) {}
 
+    public record TrackHeartbeat(Instant observedAt, Instant receivedAt, Instant sampledAt, Integer pendingPoints) {}
+
     public record WorkDayTrackView(
             UUID workDayId, LocalDate businessDate, String status,
             int totalDistanceMeters, int trackedDurationMinutes,
@@ -338,12 +340,12 @@ public final class SalesWorkApiModels {
             List<TrackVisitView> visits, List<TrackTravelSegmentView> segments,
             boolean distanceAvailable, int rejectedPointCount,
             List<TrackLegView> legs, List<TrackGapView> gaps, boolean confirmedTrack, List<TrackReferenceView> references,
-            Instant lastReportAt, boolean reportOverdue, List<TrackVisitView> cancelledVisits) {
+            Instant lastReportAt, boolean reportOverdue, List<TrackVisitView> cancelledVisits, TrackHeartbeat heartbeat, boolean heartbeatOverdue) {
         public WorkDayTrackView(UUID workDayId, LocalDate businessDate, String status,
                 int totalDistanceMeters, int trackedDurationMinutes, List<TrackPointView> points,
                 List<TrackPunchView> punches, List<TrackVisitView> visits, List<TrackTravelSegmentView> segments) {
             this(workDayId, businessDate, status, totalDistanceMeters, trackedDurationMinutes,
-                    points, punches, visits, segments, false, 0, List.of(), List.of(), false, List.of(), null, false, List.of());
+                    points, punches, visits, segments, false, 0, List.of(), List.of(), false, List.of(), null, false, List.of(), null, false);
         }
         public WorkDayTrackView {
             cancelledVisits = cancelledVisits == null ? List.of() : List.copyOf(cancelledVisits);

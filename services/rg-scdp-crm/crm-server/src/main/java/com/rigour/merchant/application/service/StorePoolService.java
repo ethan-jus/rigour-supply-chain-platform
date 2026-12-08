@@ -17,8 +17,9 @@ public class StorePoolService {
     private final CrmEmployeeClient employees;
     private final StorePoolStore store;
     private final StorePoiClient pois;
-    public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store, StorePoiClient pois) {
-        this.references=references;this.employees=employees;this.store=store;this.pois=pois;
+    private final StoreLifecycleService lifecycle;
+    public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store, StorePoiClient pois, StoreLifecycleService lifecycle) {
+        this.references=references;this.employees=employees;this.store=store;this.pois=pois;this.lifecycle=lifecycle;
     }
     public static String action(String view) {
         return switch(view) {case "PUBLIC"->"crm:pool:public-read";case "MINE"->"crm:pool:private-read";case "TEAM"->"crm:pool:team-read";case "COOPERATED"->"crm:store:cooperation-read";case "ALL"->"crm:store:library-read";case "LEADS"->"crm:lead:read";case "COVERAGE"->"crm:coverage:read";default->throw new RequestValidationException("门店视图无效");};
@@ -31,6 +32,9 @@ public class StorePoolService {
     }
     public StoreScope scopeForStore(String action,String id) {
         var scope=scope(action);store.detail(scope,id);return scope;
+    }
+    Row visibleStore(StoreScope scope,String id) {
+        return store.detail(scope,id);
     }
     public com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy poolPolicy() {
         return store.currentPolicy(references.access("crm:store:manage").tenantId());
@@ -95,9 +99,13 @@ public class StorePoolService {
         boolean leaf="PREFECTURE".equals(node.level())&&scope.catalog().nodes().stream().noneMatch(n->code.equals(n.parentCode()));
         if(!"COUNTY".equals(node.level())&&!leaf)throw new RequestValidationException("请选择区县或合法的无县级建制城市");
     }
+    void refreshPrivateList(StoreScope scope) {
+        if ("crm:pool:private-read".equals(scope.access().action())) lifecycle.refreshDueForOwner(scope.access().tenantId(),scope.access().employeeId());
+    }
     public Context context(String view) {return scope(action(view)).context();}
     public Page list(Query query) {
         listView(query.view());validate(query);var scope=scope(action(query.view()));
+        refreshPrivateList(scope);
         return store.list(scope,query,typeCodes(scope,query));
     }
     public FollowupEvidencePage followupEvidence(String view, java.time.LocalDate from,
@@ -115,7 +123,9 @@ public class StorePoolService {
     public NearbyModels.Page<Row> nearby(Query query,NearbyModels.Query near) {
         if(!Set.of("PUBLIC","MINE").contains(query.view()))throw new RequestValidationException("此门店视图不支持附近排序");
         validate(query);var scope=scope(action(query.view()));
-        return store.nearby(scope,query,typeCodes(scope,query),nearbyOrigin(scope,near),near.nearCursor());
+        var origin=nearbyOrigin(scope,near);
+        refreshPrivateList(scope);
+        return store.nearby(scope,query,typeCodes(scope,query),origin,near.nearCursor());
     }
     public NearbyModels.Origin nearbyOrigin(String view,NearbyModels.Query near) {
         if(!Set.of("PUBLIC","MINE").contains(view))throw new RequestValidationException("门店视图无效");
@@ -171,7 +181,15 @@ public class StorePoolService {
                 ||window.west()>window.east()||window.south()>window.north()))throw new RequestValidationException("地图范围无效");
         if(window.zoom()!=null&&(!Double.isFinite(window.zoom())||window.zoom()<2||window.zoom()>20))throw new RequestValidationException("地图缩放级别无效");
     }
-    public Row detail(String id,String view) {id(id);listView(view);return store.detail(scope(action(view)),id);}
+    public Row detail(String id,String view) {
+        id(id);listView(view);
+        var scope=scope(action(view));
+        var row=store.detail(scope,id);
+        if ("MINE".equals(view) && lifecycle.refreshIfDue(scope.access().tenantId(), row)) {
+            return store.detail(scope,id);
+        }
+        return row;
+    }
     public List<Ownership> ownerships(String id,String view) {id(id);listView(view);store.detail(scope(action(view)),id);return store.ownerships(scope("crm:store:history-read"),id);}
     public void claim(String id,Claim command) {
         id(id);request(command.requestId());if(command.revision()<1)throw new RequestValidationException("记录版本无效");
@@ -275,10 +293,25 @@ public class StorePoolService {
         if(c.storeTypeCode()==null||!references.storeTypeCodes(access.access().tenantId()).contains(c.storeTypeCode()))throw new RequestValidationException("请选择启用的门店分类");
         return access;
     }
+    public StorefrontPhoto storefrontPhoto(String recordId, boolean review) {
+        id(recordId);
+        return store.storefrontPhoto(scope(review ? "crm:lead:review" : "crm:lead:read"), recordId);
+    }
+    public Lead submit(LeadCommand command, byte[] image) {
+        var scope = validateLead(command);
+        return store.submit(scope, command, StorefrontPhoto.fromUpload(image));
+    }
     public Lead submit(LeadCommand c) {return store.submit(validateLead(c),c);}
     public Lead resubmit(String id,Resubmit c) {
+        return store.resubmit(validateResubmission(id,c),id,c);
+    }
+    public Lead resubmit(String id, Resubmit command, byte[] image) {
+        var scope = validateResubmission(id,command);
+        return store.resubmit(scope,id,command,StorefrontPhoto.fromUpload(image));
+    }
+    private StoreScope validateResubmission(String id, Resubmit c) {
         id(id);if(c.revision()<1||c.proposal()==null)throw new RequestValidationException("提报版本无效");
-        return store.resubmit(validateLead(c.proposal()),id,c);
+        return validateLead(c.proposal());
     }
     public Lead review(String id,Review c) {
         id(id);request(c.requestId());required(c.reason(),1000,"审核说明");

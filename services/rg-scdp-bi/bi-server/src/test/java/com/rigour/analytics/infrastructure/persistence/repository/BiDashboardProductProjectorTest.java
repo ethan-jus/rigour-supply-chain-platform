@@ -85,6 +85,17 @@ class BiDashboardProductProjectorTest {
     }
 
     @Test
+    void firstPurchaseStartsWithAnEffectiveOrder() {
+        jdbc.update("UPDATE bi_sales_order_fact SET customer_id=10 WHERE tenant_id='T' AND order_id=1");
+        jdbc.update("UPDATE bi_sales_order_fact SET customer_id=10,order_status_code='DRAFT',"
+                + "order_date='2026-07-01' WHERE tenant_id='T' AND order_id=2");
+        refresh(1);
+        assertThat(jdbc.queryForObject("SELECT first_order_date FROM bi_dashboard_customer_history"
+                + " WHERE tenant_id='T' AND customer_id=10", java.time.LocalDateTime.class))
+                .isEqualTo(java.time.LocalDateTime.of(2026, 8, 1, 0, 0));
+    }
+
+    @Test
     void preservesDiscountedTotalsAndLateReceiptsWithExactRounding() {
         refresh(1);
         assertThat(

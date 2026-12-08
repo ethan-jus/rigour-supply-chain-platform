@@ -1,11 +1,17 @@
 package com.rigour.merchant.application.service;
 
+import com.rigour.merchant.api.v1.model.NearbyModels;
+import com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.*;
 import com.rigour.merchant.application.port.out.StoreVisitStore;
 import com.rigour.merchant.application.port.out.StoreLifecycleStore;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
 import com.rigour.shared.core.exception.RequestValidationException;
 import com.rigour.shared.context.AuthorizationDeniedException;
+import java.math.BigDecimal;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.springframework.stereotype.Service;
@@ -26,7 +32,10 @@ public class StoreWorkService {
     }
     private void checkExpiry(StoreScope s,String store){
         var cycle=cycles.current(s.access().tenantId(),store);
-        if(cycle!=null&&!clock.instant().isBefore(cycle.deadline()))lifecycle.refresh(s.access().tenantId(),store);
+        if(cycle==null||clock.instant().isBefore(cycle.deadline()))return;
+        var result=lifecycle.refresh(s.access().tenantId(),store);
+        if(cycle.employeeId().equals(s.access().employeeId()) && cycle.id().equals(result.ownershipId()) && "RELEASED".equals(result.outcome()))
+            throw new BusinessException(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED);
     }
     public Visit checkIn(String store,CheckIn c){
         if(c==null)throw new RequestValidationException("签到参数不能为空");id(c.ownershipId());request(c.requestId());
@@ -37,9 +46,34 @@ public class StoreWorkService {
         var maximum=policy.captureRules().maximumLocationAccuracyMeters();
         if(maximum!=null && (c.accuracyMeters()==null || c.accuracyMeters().signum()<=0 || c.accuracyMeters().doubleValue()>maximum))
             throw new com.rigour.shared.core.exception.BusinessException(com.rigour.shared.core.api.ErrorCode.LOCATION_ACCURACY_INSUFFICIENT,"当前定位精度不满足政策，请到开阔处重新定位（要求不超过"+maximum+"米）",List.of());
-        return visits.checkIn(s,store,c,policy,clock.instant());
+        var row=pools.visibleStore(s,store);
+        var conversions=new ArrayList<NearbyModels.Origin>(2);
+        if ("WGS84".equals(row.coordinateSystem()) || "WGS84".equals(c.coordinateSystem())) {
+            // A successful request can be replayed even when the conversion provider is unavailable.
+            var prior=visits.priorCheckIn(s,store,c);
+            if(prior!=null)return prior;
+            if("WGS84".equals(row.coordinateSystem()) && row.longitude()!=null && row.latitude()!=null)
+                conversions.add(convert(s,row.longitude(),row.latitude()));
+            if("WGS84".equals(c.coordinateSystem()) && conversions.stream().noneMatch(p->
+                    p.gpsLongitude()==c.longitude().doubleValue() && p.gpsLatitude()==c.latitude().doubleValue()))
+                conversions.add(convert(s,c.longitude(),c.latitude()));
+        }
+        return visits.checkIn(s,store,c,policy,clock.instant(),conversions);
     }
-    public com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context capture(String store,String visit){id(visit);return visits.captureContext(scope(store,"crm:store:visit-write"),store,visit);}
+    private NearbyModels.Origin convert(StoreScope scope,BigDecimal longitude,BigDecimal latitude) {
+        return pools.nearbyOrigin(scope,new NearbyModels.Query(longitude.doubleValue(),latitude.doubleValue(),"WGS84",null));
+    }
+    public Context capture(String store,String visit) {
+        id(visit);
+        var s=scope(store,"crm:store:visit-write");
+        var ctx=visits.captureContext(s,store,visit);
+        if(!"WGS84".equals(ctx.coordinateSystem()))return ctx;
+        // Older visits have only the original store point. Never substitute today's master coordinates.
+        var point=convert(s,ctx.longitude(),ctx.latitude());
+        return new Context(ctx.visitId(),ctx.storeId(),ctx.ownershipId(),ctx.employeeCode(),ctx.captureRef(),
+                ctx.policyId(),ctx.checkedInAt(),ctx.storeName(),ctx.address(),BigDecimal.valueOf(point.gcjLongitude()),
+                BigDecimal.valueOf(point.gcjLatitude()),"GCJ02",ctx.distanceMeters(),ctx.revision(),ctx.status(),ctx.policy());
+    }
     public String evidenceAccess(String store,String visit){id(visit);return visits.evidenceCapture(scope(store,"crm:store:history-read"),store,visit);}
     public Visit submit(String store,String visit,SubmitVisit c){
         id(visit);if(c==null)throw new RequestValidationException("提交参数不能为空");text(c.resultSummary(),2000,"拜访结果");

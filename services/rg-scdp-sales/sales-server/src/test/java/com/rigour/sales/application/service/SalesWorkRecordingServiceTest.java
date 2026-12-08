@@ -44,6 +44,8 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.mock.web.MockMultipartFile;
 
@@ -235,8 +237,9 @@ class SalesWorkRecordingServiceTest {
         verify(recordingRepository, never()).incrementSessionClipCount(any(), any());
     }
 
-    @Test
-    void sameDecodedPcmWithDifferentContainerBytesDoesNotAccumulateAgain() {
+    @ParameterizedTest
+    @ValueSource(strings = {"audio/m4a", "audio/x-m4a"})
+    void sameDecodedPcmWithDifferentContainerBytesDoesNotAccumulateAgain(String mediaType) {
         Instant recordedTo = now.minusSeconds(10);
         Instant recordedFrom = recordedTo.minusSeconds(35);
         byte[] changedContainerBytes = new byte[] {0x11, 0x22, 0x44};
@@ -245,13 +248,13 @@ class SalesWorkRecordingServiceTest {
                 "tenant/clip.aac", "audio/aac", 3L, "other-file-sha", decodedContentHash,
                 35_000L, 35_000L, "RECEIVED", "VERIFIED",
                 recordedFrom, recordedTo, now.minusSeconds(5));
-        when(mediaVerifier.verify("audio/m4a", changedContainerBytes))
+        when(mediaVerifier.verify(mediaType, changedContainerBytes))
                 .thenReturn(Verification.verified(35_000L, "audio/m4a", decodedContentHash));
         when(recordingRepository.findClipByDecodedContentHash(
                 tenantId, sessionId, decodedContentHash)).thenReturn(Optional.of(existing));
 
         var result = service.uploadClip(visitId,
-                new MockMultipartFile("file", "repacked.m4a", "audio/m4a", changedContainerBytes),
+                new MockMultipartFile("file", "repacked.m4a", mediaType, changedContainerBytes),
                 "changed-container", 35_000L, recordedFrom, recordedTo);
 
         assertThat(result.clipId()).isEqualTo(existing.id());

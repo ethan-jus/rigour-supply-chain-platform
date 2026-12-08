@@ -28,6 +28,11 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
     @Override public List<Cycle> pending(int limit, Instant now) {
         return jdbc.query(CYCLES+" WHERE o.ended_at IS NULL AND o.next_check_at<=? ORDER BY o.next_check_at,o.id LIMIT ?",this::cycle,ts(now),Math.min(limit,100));
     }
+    @Override public List<Cycle> dueForOwner(String tenant, String employee, Instant now) {
+        return jdbc.query(CYCLES + " WHERE o.tenant_id=? AND o.owner_employee_id=? AND o.ended_at IS NULL"
+                + " AND o.deadline_at<=? AND (o.hold_reason IS NULL OR o.hold_until<=?) ORDER BY o.store_id",
+                this::cycle, tenant, employee, ts(now), ts(now));
+    }
     @Override public Cycle current(String tenant,String store) {
         var rows=jdbc.query(CYCLES+" WHERE o.tenant_id=? AND o.store_id=? AND o.ended_at IS NULL",this::cycle,tenant,store);
         return rows.isEmpty()?null:rows.getFirst();
