@@ -272,14 +272,16 @@ WITH visits AS (
                         + person
                         + """
 ), clips AS (
-  SELECT s.visit_id,s.silent_duration_ms,s.verified_total_duration_ms,c.verify_status,c.verified_duration_ms,
+  SELECT s.visit_id,s.silent_duration_ms,s.verified_total_duration_ms,s.evidence_status recording_status,c.voice_measured_ms,c.no_speech_ms,c.verify_status,c.verified_duration_ms,
     COALESCE(NULLIF(c.media_duration_ms,0),
              NULLIF(c.client_duration_ms,0),
              IF(c.recorded_to>c.recorded_from,TIMESTAMPDIFF(MICROSECOND,c.recorded_from,c.recorded_to) DIV 1000,NULL)) playback_ms
   FROM visits v JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
   JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
 ), recordings AS (
-  SELECT visit_id,COUNT(*) files,MAX(silent_duration_ms) silent_ms,
+  SELECT visit_id,COUNT(*) files,MAX(recording_status) recording_status,MAX(silent_duration_ms) silent_ms,
+    IF(COUNT(no_speech_ms)=COUNT(*),SUM(voice_measured_ms),NULL) measured_ms,
+    IF(COUNT(no_speech_ms)=COUNT(*),SUM(no_speech_ms),NULL) no_speech_ms,
     SUM(verify_status='VERIFIED' AND verified_duration_ms IS NOT NULL) verified_files,
     MAX(verified_total_duration_ms) duration,
     IF(COUNT(playback_ms)=COUNT(*),SUM(playback_ms),NULL) playback_duration
@@ -294,8 +296,11 @@ SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
        JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
   plan.objective,r.version_no,r.minimum_dwell_minutes,
   (SELECT MAX(cp.server_received_at) FROM sales_visit_checkpoint cp WHERE cp.tenant_id=v.tenant_id AND cp.visit_id=v.id) received_at,
+  CASE WHEN v.checked_out_at IS NOT NULL AND r.recording_enabled AND rec.recording_status='TECHNICALLY_VERIFIED'
+             AND rec.duration >= r.minimum_recording_seconds*1000
+       THEN v.recording_no_speech_limit END voice_limit,
   sf.verified photos,sf.total storefront_total,
-  rec.files,rec.verified_files,rec.duration,rec.playback_duration,rec.silent_ms
+  rec.files,rec.verified_files,rec.duration,rec.playback_duration,rec.silent_ms,rec.measured_ms,rec.no_speech_ms
 FROM visits v LEFT JOIN sales_visit_target_snapshot t ON t.tenant_id=v.tenant_id AND t.visit_id=v.id
 LEFT JOIN sales_visit_plan plan ON plan.tenant_id=v.tenant_id AND plan.id=v.visit_plan_id
 LEFT JOIN sales_visit_policy_version r ON r.tenant_id=v.tenant_id AND r.id=v.visit_policy_version_id
@@ -315,7 +320,8 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                                     : switch (Objects.toString(
                                             r.getString("final_reason_code"), "")) {
                                         case "EFFECTIVE" -> "VALID";
-                                        case "INEFFECTIVE", "INVALID" -> "INVALID";
+                                        case "INEFFECTIVE", "INVALID" -> "CONTACTED".equals(r.getString("contact_outcome"))
+                                                ? "COMMUNICATED" : "VISITED";
                                         default -> "PENDING";
                                     };
                     return new VisitFact(
@@ -350,7 +356,7 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                                     null,
                                     time(r, "received_at"),
                                     r.getInt("storefront_total") > 0,
-                                    r.getObject("playback_duration", Long.class), r.getString("communication_result"), r.getObject("silent_ms", Long.class), null),
+                                    r.getObject("playback_duration", Long.class), r.getString("communication_result"), r.getObject("silent_ms", Long.class), null, com.rigour.sales.api.v1.model.RecordingVoiceActivity.summary(r.getObject("measured_ms", Long.class), r.getObject("no_speech_ms", Long.class), r.getObject("voice_limit", Integer.class))),
                             store == null ? null : "S" + store,
                             (Long) r.getObject("crm_visit_id"), crmStore, r.getBigDecimal("store_longitude"), r.getBigDecimal("store_latitude"));
                 });

@@ -139,8 +139,11 @@ class SpeakerDiarizer:
             return interior_speaker
         return None
 
+    def speech_turns(self, waveform):
+        return exclusive_turns(self.diarizer.process(waveform).sort_by_start_time(), round(len(waveform)/16))
+
     def segments(self, waveform, profiles):
-        turns = exclusive_turns(self.diarizer.process(waveform).sort_by_start_time(), round(len(waveform)/16))
+        turns = self.speech_turns(waveform)
         # A coarse diarizer label can span two distinct people. Keep each clean turn's
         # evidence separate until the embeddings agree, before averaging any voices.
         vectors = {}

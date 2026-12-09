@@ -131,7 +131,7 @@ public class SalesWorkManagementService {
         requireReviewTarget(caller, visitId);
         var session = recordingRepository.findSession(caller.tenantId(), visitId);
         if (session.isEmpty()) {
-            return new ManagementRecordingSessionView(visitId, 0, 0L, List.of(), null);
+            return new ManagementRecordingSessionView(visitId, 0, 0L, List.of(), null, null);
         }
         var clips = recordingRepository.findClips(caller.tenantId(), session.get().id());
         var views = clips.stream()
@@ -141,7 +141,7 @@ public class SalesWorkManagementService {
                 .toList();
         return new ManagementRecordingSessionView(visitId, views.size(),
                 recordingRepository.uploadedTotalDurationMs(caller.tenantId(), session.get().id()), views,
-                SalesWorkRecordingService.recordingSilence(clips));
+                SalesWorkRecordingService.recordingSilence(clips), recordingRepository.voiceActivity(caller.tenantId(), visitId));
     }
 
     @org.springframework.beans.factory.annotation.Autowired private SalesRecordingPlaybackService playback;

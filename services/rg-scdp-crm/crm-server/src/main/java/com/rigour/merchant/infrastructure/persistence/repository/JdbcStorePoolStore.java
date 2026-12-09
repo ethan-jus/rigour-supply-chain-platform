@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.api.v1.model.StorePoolPolicyModels;
 import com.rigour.merchant.application.port.out.StorePoolStore;
+import com.rigour.merchant.application.port.out.StorefrontRecognition;
 import com.rigour.merchant.application.service.StoreScope;
 import com.rigour.merchant.application.service.StorefrontPhoto;
 import com.rigour.shared.context.AuthorizationDeniedException;
@@ -407,13 +408,8 @@ public class JdbcStorePoolStore implements StorePoolStore {
     private Lead lead(ResultSet rs)throws SQLException {
         return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null);
     }
-    @Override
-    @Transactional
-    public Lead submit(StoreScope scope, LeadCommand command) {
-        return submit(scope, command, null);
-    }
     @Override @Transactional
-    public Lead submit(StoreScope scope,LeadCommand c, StorefrontPhoto photo) {
+    public Lead submit(StoreScope scope,LeadCommand c, StorefrontPhoto photo, StorefrontRecognition.Result sign) {
         admissionLock(scope);
         var prior=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND request_id=?",(rs,n)->lead(rs),scope.access().tenantId(),c.requestId());
         if(!prior.isEmpty()) {
@@ -422,15 +418,108 @@ public class JdbcStorePoolStore implements StorePoolStore {
             verifyPhotoReplay(scope,prior.getFirst().id(),c.requestId(),photo);
             return prior.getFirst();
         }
-        duplicate(scope,c.name().strip(),c.address().strip(),c.areaCode(),null);
+        validateSign(sign, photo != null);
         pendingDuplicate(scope,c,null);
         long id=IdWorker.getId();Instant now=Instant.now();
         jdbc.update("INSERT INTO crm_store_lead(id,tenant_id,request_type,proposed_name,proposed_address,proposed_admin_area_code,proposed_admin_area_version,proposed_longitude,proposed_latitude,proposed_coordinate_system,proposed_public_phone,proposed_store_type_code,submitter_employee_id,status_code,submitted_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,'CREATE_STORE',?,?,?,?,?,?,?,?,?,?,'PENDING_REVIEW',?,?,?,?,?,?)",
                 id,scope.access().tenantId(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().employeeId(),Timestamp.from(now),c.requestId(),Timestamp.from(now),Timestamp.from(now),scope.access().userId(),scope.access().userId());
         savePhoto(scope,Long.toString(id),c.requestId(),photo);
         event(scope,null,null,"LEAD",id,"SUBMITTED",c.requestId(),null);
+        assessLead(scope,Long.toString(id),c);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
     }
+    private static void validateSign(StorefrontRecognition.Result sign, boolean hasPhoto) {
+        if (!hasPhoto)
+            throw new com.rigour.shared.core.exception.RequestValidationException(StorefrontRecognition.Result.missingPhoto().reason());
+        if (sign == null || sign.decision() == null)
+            throw new com.rigour.shared.core.exception.RequestValidationException("未取得门头识别结果，请保留照片后重试");
+        if (sign.decision() != StorefrontRecognition.Decision.MATCH)
+            throw new com.rigour.shared.core.exception.RequestValidationException(sign.reason());
+    }
+
+    private static final String AUTOMATIC_REVIEWER = "STORE_AUTO_REVIEW";
+
+    // The caller already holds the tenant admission lock. OCR happens before this transaction.
+    private void assessLead(StoreScope scope, String id, LeadCommand c) {
+        String tenant = scope.access().tenantId();
+        String reason;
+        String state = "PENDING_REVIEW";
+        Long result = null;
+        Long duplicateId = null;
+        var matches = jdbc.queryForList("""
+                SELECT s.id,s.record_status,s.business_status,q.pool_type,q.owner_employee_id
+                FROM crm_store_master s LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
+                WHERE s.tenant_id=? AND s.dedup_key=
+                """ + KEY + " LIMIT 2", tenant,c.areaCode(),c.name(),c.address());
+        if (matches.size() == 1) {
+            state = "REJECTED";
+            reason = duplicateGuidance(scope,matches.getFirst());
+            duplicateId = ((Number)matches.getFirst().get("id")).longValue();
+        } else if (!matches.isEmpty() || possibleDuplicate(scope,c)) {
+            reason = "门头店名相符，名录中有疑似重复档案，请人工核对名称、地址及位置";
+        } else if (c.address().strip().length() < 5 || !c.address().matches(".*[0-9０-９号街路巷弄村镇层楼栋座区场].*")) {
+            reason = "门头店名相符，详细地址不足以排除重复，请人工核对";
+        } else {
+            result = createStore(scope,proposal(c),AUTOMATIC_REVIEWER);
+            state = "APPROVED";
+            reason = "门头店名相符，名录查重通过，门店已进入公海";
+        }
+        if ("PENDING_REVIEW".equals(state)) {
+            jdbc.update("UPDATE crm_store_lead SET review_reason=? WHERE tenant_id=? AND id=?", reason,tenant,id);
+            return;
+        }
+        jdbc.update("""
+                UPDATE crm_store_lead SET status_code=?,review_reason=?,reviewed_at=UTC_TIMESTAMP(6),
+                reviewer_user_id=?,updated_by=?,updated_at=UTC_TIMESTAMP(6),revision=revision+1,result_store_id=?,duplicate_store_id=?
+                WHERE tenant_id=? AND id=?
+                """,state,reason,AUTOMATIC_REVIEWER,AUTOMATIC_REVIEWER,result,duplicateId,tenant,id);
+        jdbc.update("""
+                INSERT INTO crm_store_event(id,tenant_id,store_id,object_type,object_id,event_type,actor_user_id,
+                occurred_at,request_id,event_seq,reason) VALUES(?,?,?,'LEAD',?,?,?,UTC_TIMESTAMP(6),?,1,?)
+                """,IdWorker.getId(),tenant,result,id,state,AUTOMATIC_REVIEWER,UUID.randomUUID().toString(),reason);
+        queryCache.changed(tenant);
+    }
+
+    private boolean possibleDuplicate(StoreScope scope, LeadCommand c) {
+        if (suspected(scope,c.name(),c.areaCode(),c.longitude(),c.latitude())) return true;
+        // Compare names and detailed addresses; neighbouring shops can legitimately share one map pin.
+        // The exact identity lookup above includes closed and merged archives.
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM crm_store_master WHERE tenant_id=? AND (
+                    (admin_area_code=? AND (
+                        REGEXP_REPLACE(address,'[[:space:]　]','')=REGEXP_REPLACE(?,'[[:space:]　]','')
+                        OR REGEXP_REPLACE(SUBSTRING_INDEX(REPLACE(name,'（','('),'(',1),'[[:space:]　]','')
+                          =REGEXP_REPLACE(SUBSTRING_INDEX(REPLACE(?,'（','('),'(',1),'[[:space:]　]','')))
+                    OR (coordinate_system=? AND ABS(longitude-?)<0.0008 AND ABS(latitude-?)<0.0008
+                        AND (LOCATE(name,?)>0 OR LOCATE(?,name)>0))))
+                """,Boolean.class,scope.access().tenantId(),c.areaCode(),c.address(),c.name(),c.coordinateSystem(),c.longitude(),c.latitude(),c.name(),c.name()));
+    }
+
+    @Override public String visibleDuplicateOwnerCode(StoreScope scope,String leadId) {
+        if (!Set.of("crm:pool:team-read","crm:store:library-read").contains(scope.access().action())) return null;
+        var allowed = StoreScopeSql.compile(scope);
+        var args = new ArrayList<Object>(List.of(scope.access().tenantId(),leadId,scope.access().userId(),scope.catalog().version()));
+        args.addAll(allowed.args());
+        return jdbc.query("""
+                SELECT q.owner_employee_code FROM crm_store_lead l JOIN crm_store_summary q
+                  ON q.tenant_id=l.tenant_id AND q.store_id=l.duplicate_store_id
+                WHERE l.tenant_id=? AND l.id=? AND l.created_by=? AND q.admin_area_version=?
+                  AND q.record_status='ACTIVE' AND q.pool_type='PRIVATE' AND q.owner_employee_code IS NOT NULL AND
+                """ + allowed.sql(), (rs,n)->rs.getString(1),args.toArray()).stream().findFirst().orElse(null);
+    }
+
+    private String duplicateGuidance(StoreScope scope, Map<String,Object> row) {
+        String prefix = "该门店已经存在。";
+        if (!"ACTIVE".equals(row.get("record_status")) || !Set.of("UNKNOWN","OPEN").contains(String.valueOf(row.get("business_status"))))
+            return prefix + "原档案当前不可作业，请联系管理员核实。";
+        if ("PRIVATE".equals(row.get("pool_type")))
+            return prefix + (Objects.equals(scope.access().employeeId(),Objects.toString(row.get("owner_employee_id"),""))
+                    ? "已在你的私海，请从我的客户进入原门店。" : "该门店已由其他业务员认领，当前不可作业。");
+        if ("PUBLIC".equals(row.get("pool_type")) && scope.access().permissions().contains("crm:pool:public-read"))
+            return prefix + "请到公海查看原门店，符合认领条件后即可认领。";
+        return prefix + "请联系有权限的管理员核对原档案。";
+    }
+
     private void savePhoto(StoreScope scope, String id, String request, StorefrontPhoto photo) {
         if (photo == null) return; // A correction without a new photo keeps the existing one.
         String tenant = scope.access().tenantId();
@@ -554,7 +643,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         if(suspected(scope,poi.name(),poi.areaCode(),poi.longitude(),poi.latitude()))throw new StateConflictException("发现疑似同名或同址门店，请先核验已有档案；确为不同门店可手动提报审核");
         var c1=new LeadCommand(c.requestId(),poi.name(),poi.address(),poi.areaCode(),poi.longitude(),poi.latitude(),poi.publicPhone(),typeCode,"GCJ02");
         pendingDuplicate(scope,c1,null);
-        long id=createStore(scope,proposal(c1));bindPoi(scope,Long.toString(id),poi.id());
+        long id=createStore(scope,proposal(c1),scope.access().userId());bindPoi(scope,Long.toString(id),poi.id());
         event(scope,Long.toString(id),null,"STORE",id,"AMAP_ADMITTED",c.requestId(),"高德详情核验及商家库查重通过，进入公海");
         jdbc.update("UPDATE crm_store_event SET after_data=JSON_OBJECT('poiId',?,'source','AMAP_API') WHERE tenant_id=? AND request_id=?",poi.id(),tenant,c.requestId());
         return new Admission(Long.toString(id),poi.name());
@@ -563,10 +652,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var data=new HashMap<String,Object>();data.put("proposed_name",c.name().strip());data.put("proposed_address",c.address().strip());data.put("proposed_admin_area_code",c.areaCode());
         data.put("proposed_longitude",c.longitude());data.put("proposed_latitude",c.latitude());data.put("proposed_coordinate_system",c.coordinateSystem());data.put("proposed_public_phone",c.publicPhone());data.put("proposed_store_type_code",c.storeTypeCode());return data;
     }
-    @Override @Transactional public Lead resubmit(StoreScope scope, String id, Resubmit command) {
-        return resubmit(scope,id,command,null,false);
-    }
-    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto) {
+    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto, StorefrontRecognition.Result sign) {
         admissionLock(scope);var c=command.proposal();
         var rows=jdbc.queryForList("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",scope.access().tenantId(),id);
         if(rows.isEmpty()||!scope.access().userId().equals(rows.getFirst().get("created_by")))throw new AuthorizationDeniedException("lead-owner");
@@ -578,15 +664,13 @@ public class JdbcStorePoolStore implements StorePoolStore {
             return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
         }
         if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
-        duplicate(scope,c.name(),c.address(),c.areaCode(),null);pendingDuplicate(scope,c,id);
-        jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
-        if (removePhoto) {
-            jdbc.update("UPDATE crm_store_lead SET storefront_photo_request_id=NULL WHERE tenant_id=? AND id=?", scope.access().tenantId(), id);
-        } else {
-            savePhoto(scope,id,c.requestId(),photo);
-        }
+        validateSign(sign, !removePhoto && (photo != null || old.get("storefront_photo_request_id") != null));
+        pendingDuplicate(scope,c,id);
+        jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,duplicate_store_id=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
+        savePhoto(scope,id,c.requestId(),photo);
         event(scope,null,null,"LEAD",Long.parseLong(id),"RESUBMITTED",c.requestId(),"修改退回资料重新提报");
         rememberCommand(scope,c.requestId(),submitted);
+        assessLead(scope,id,c);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
     }
     @Override
@@ -610,7 +694,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
                 duplicate(scope,(String)data.get("proposed_name"),(String)data.get("proposed_address"),area,null);
                 if(!command.distinctConfirmed()&&suspected(scope,(String)data.get("proposed_name"),area,data.get("proposed_longitude"),data.get("proposed_latitude")))
                     throw new StateConflictException("存在疑似重复门店，请关联已有档案，或核验确为不同门店后确认");
-                storeId=createStore(scope,data);
+                storeId=createStore(scope,data,scope.access().userId());
             }
         }
         jdbc.update("UPDATE crm_store_lead SET status_code=?,reviewed_at=UTC_TIMESTAMP(6),reviewer_user_id=?,review_reason=?,result_store_id=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",
@@ -619,7 +703,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         rememberCommand(scope,command.requestId(),command);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
     }
-    private long createStore(StoreScope scope,Map<String,Object> data) {
+    private long createStore(StoreScope scope,Map<String,Object> data,String actor) {
         long id=IdWorker.getId();String area=(String)data.get("proposed_admin_area_code");var chain=scope.ancestry(area);
         var province=chain.stream().filter(n->"PROVINCE".equals(n.level())).findFirst().orElseThrow();
         var city=chain.stream().filter(n->"PREFECTURE".equals(n.level())).findFirst().orElse(null);
@@ -627,7 +711,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         String cityCode=city!=null?city.code():Set.of("110000","120000","310000","500000").contains(province.code())?province.code():null;
         String resolution=county?"COUNTY":"LEGAL_CITY_LEAF";
         jdbc.update("INSERT INTO crm_store_master(id,tenant_id,name,address,public_phone,store_type_code,admin_area_code,admin_area_version,area_resolution,longitude,latitude,coordinate_system,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)",
-                id,scope.access().tenantId(),data.get("proposed_name"),data.get("proposed_address"),data.get("proposed_public_phone"),data.get("proposed_store_type_code"),area,scope.catalog().version(),resolution,data.get("proposed_longitude"),data.get("proposed_latitude"),Objects.toString(data.get("proposed_coordinate_system"),"GCJ02"),scope.access().userId(),scope.access().userId());
+                id,scope.access().tenantId(),data.get("proposed_name"),data.get("proposed_address"),data.get("proposed_public_phone"),data.get("proposed_store_type_code"),area,scope.catalog().version(),resolution,data.get("proposed_longitude"),data.get("proposed_latitude"),Objects.toString(data.get("proposed_coordinate_system"),"GCJ02"),actor,actor);
         jdbc.update("INSERT INTO crm_store_summary(tenant_id,store_id,updated_at,record_status,admin_area_code,admin_area_version,area_resolution,geo_region_code,province_code,city_code,county_code,tier_unrated_reason) VALUES(?,?,UTC_TIMESTAMP(6),'ACTIVE',?,?,?,?,?,?,?,'DATA_INCOMPLETE')",
                 scope.access().tenantId(),id,area,scope.catalog().version(),resolution,province.regionCode(),province.code(),cityCode,county?area:null);
         refreshDedupKey(scope,Long.toString(id));

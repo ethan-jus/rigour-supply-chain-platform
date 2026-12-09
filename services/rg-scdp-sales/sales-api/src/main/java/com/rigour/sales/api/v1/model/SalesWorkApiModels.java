@@ -247,7 +247,7 @@ public final class SalesWorkApiModels {
             UUID sessionId, UUID visitId, String status, String evidenceStatus, int clipCount,
             long uploadedTotalDurationMs, long verifiedTotalDurationMs,
             boolean recordingEnabled, int minimumRecordingSeconds, int minimumClipSeconds,
-            List<RecordingClipView> clips, boolean duplicateAudioDetected, RecordingSilence silence) {
+            List<RecordingClipView> clips, boolean duplicateAudioDetected, RecordingSilence silence, RecordingVoiceActivity voiceActivity) {
         public RecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
         }

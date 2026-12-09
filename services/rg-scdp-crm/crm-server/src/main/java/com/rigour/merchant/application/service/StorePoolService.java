@@ -18,7 +18,9 @@ public class StorePoolService {
     private final StorePoolStore store;
     private final StorePoiClient pois;
     private final StoreLifecycleService lifecycle;
-    public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store, StorePoiClient pois, StoreLifecycleService lifecycle) {
+    private final StorefrontRecognition storefronts;
+    public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store, StorePoiClient pois, StoreLifecycleService lifecycle, StorefrontRecognition storefronts) {
+        this.storefronts=storefronts;
         this.references=references;this.employees=employees;this.store=store;this.pois=pois;this.lifecycle=lifecycle;
     }
     public static String action(String view) {
@@ -230,7 +232,30 @@ public class StorePoolService {
     public List<com.rigour.settings.api.v1.model.DictItemView> intakeTypes() {
         return references.storeTypes(scope("crm:lead:create").access().tenantId()).stream().filter(t->!Boolean.FALSE.equals(t.enabled())).toList();
     }
-    public Lead lead(String recordId) {id(recordId);return store.lead(scope("crm:lead:read"),recordId);}
+    public Lead lead(String recordId) {
+        id(recordId);
+        var access=scope("crm:lead:read");
+        return withDuplicateOwner(access,store.lead(access,recordId));
+    }
+
+    private Lead withDuplicateOwner(StoreScope reader, Lead lead) {
+        // Only return the current name after a fresh store-read grant check. Never store it on the proposal.
+        if (!"STORE_AUTO_REVIEW".equals(lead.reviewerUserId()) || !"REJECTED".equals(lead.status())
+                || lead.reviewReason()==null || !lead.reviewReason().contains("其他业务员认领")) return lead;
+        try {
+            for (String action : List.of("crm:pool:team-read","crm:store:library-read")) {
+                if (!reader.access().permissions().contains(action)) continue;
+                String code=store.visibleDuplicateOwnerCode(scope(action),lead.id());
+                if (code==null) continue;
+                var owner=employees.owner(reader.access().tenantId(),code);
+                if (owner!=null && owner.name()!=null && !owner.name().isBlank())
+                    return lead.withReviewReason("该门店已经存在，当前在"+owner.name()+"的私海，其他业务员不可作业。");
+            }
+        } catch (RuntimeException unavailable) {
+            org.slf4j.LoggerFactory.getLogger(StorePoolService.class).debug("Duplicate owner display unavailable",unavailable);
+        }
+        return lead;
+    }
     public IntakeLocation intakeLocation(double longitude,double latitude,String system) {
         var access=scope("crm:lead:create");
         if(!Double.isFinite(longitude)||!Double.isFinite(latitude)||Math.abs(longitude)>180||Math.abs(latitude)>90||!Set.of("WGS84","GCJ02").contains(system))throw new RequestValidationException("位置无效");
@@ -299,18 +324,22 @@ public class StorePoolService {
     }
     public Lead submit(LeadCommand command, byte[] image) {
         var scope = validateLead(command);
-        return store.submit(scope, command, StorefrontPhoto.fromUpload(image));
+        var photo = StorefrontPhoto.fromUpload(image);
+        return withDuplicateOwner(scope,store.submit(scope, command, photo, storefronts.recognize(command.name(), photo)));
     }
-    public Lead submit(LeadCommand c) {return store.submit(validateLead(c),c);}
+    public Lead submit(LeadCommand c) {return store.submit(validateLead(c),c,null,StorefrontRecognition.Result.missingPhoto());}
     public Lead resubmit(String id,Resubmit c) {
-        return store.resubmit(validateResubmission(id,c),id,c);
+        var scope = validateResubmission(id,c);
+        var retained = store.storefrontPhoto(scope,id);
+        return withDuplicateOwner(scope,store.resubmit(scope,id,c,null,false,retained == null ? StorefrontRecognition.Result.missingPhoto() : storefronts.recognize(c.proposal().name(),retained)));
     }
     public Lead resubmit(String id, Resubmit command, byte[] image) {
         var scope = validateResubmission(id,command);
-        return store.resubmit(scope,id,command,StorefrontPhoto.fromUpload(image),false);
+        var photo = StorefrontPhoto.fromUpload(image);
+        return withDuplicateOwner(scope,store.resubmit(scope,id,command,photo,false,storefronts.recognize(command.proposal().name(),photo)));
     }
     public Lead resubmitWithoutPhoto(String id, Resubmit command) {
-        return store.resubmit(validateResubmission(id,command),id,command,null,true);
+        return store.resubmit(validateResubmission(id,command),id,command,null,true,StorefrontRecognition.Result.missingPhoto());
     }
     private StoreScope validateResubmission(String id, Resubmit c) {
         id(id);if(c.revision()<1||c.proposal()==null)throw new RequestValidationException("提报版本无效");

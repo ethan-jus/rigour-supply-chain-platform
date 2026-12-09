@@ -18,7 +18,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 class StoreMapServiceTest {
     StoreReferenceClient references=mock(StoreReferenceClient.class);
     StorePoolStore store=mock(StorePoolStore.class);
-    StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class),mock(StoreLifecycleService.class));
+    StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class),mock(StoreLifecycleService.class), null);
     Query query(String type){return new Query("PUBLIC",null,null,null,null,null,null,null,null,null,null,20,type);}
     @BeforeEach void scope(){
         when(references.access("crm:pool:public-read")).thenReturn(new StoreAccessView("T","U","crm:pool:public-read",1,"1","E1","销售","10",Set.of("crm:pool:public-read"),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()));

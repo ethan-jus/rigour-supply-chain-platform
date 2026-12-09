@@ -12,6 +12,24 @@ class VisitEvidenceAssessmentTest {
     Evidence evidence(int dwell,long photos,Long audio,String audioStatus,String ai,BigDecimal score,boolean adopted){
         return new Evidence("tenant","1","2","3","capture","EMP","policy",1,at.plusSeconds(1000),at,at.plusSeconds(dwell),at.plusSeconds(dwell),"CONTACTED","客户有采购意向",photos,audio,audioStatus,ai,score,adopted,null,null,null,"SUCCEEDED",null);
     }
+    @Test void qualityRunsAfterVerifiedDurationAndUsesTheExactVisitThreshold() {
+        assertThat(quality(599999L,599999L,599999L,50)).containsExactly("RECORDING_TOO_SHORT");
+        assertThat(quality(600000L,600000L,300000L,50)).isEmpty();
+        var over = quality(600000L,600000L,300001L,50);
+        assertThat(over).containsExactly("NO_SPEECH_LIMIT_EXCEEDED");
+        assertThat(VisitEvidenceAssessment.state(over)).isEqualTo("FAILED");
+        assertThat(quality(600000L,600000L,300001L,60)).isEmpty();
+        assertThat(quality(600000L,600000L,600000L,50)).containsExactly("NO_SPEECH_LIMIT_EXCEEDED");
+        assertThat(VisitEvidenceAssessment.state(quality(600000L,null,null,50))).isEqualTo("PROCESSING");
+        assertThat(quality(600000L,null,null,100)).isEmpty();
+    }
+    private java.util.List<String> quality(long verified, Long measured, Long noSpeech, int limit) {
+        var rules = new CaptureRules(false,null,false,false,false,false,null,null,limit);
+        var configured = new Policy("policy",500,10,1,true,600,30,true,true,true,null,rules);
+        var e = new Evidence("tenant","1","2","3","capture","EMP","policy",1,at,at,at.plusSeconds(1200),at.plusSeconds(1200),
+                "CONTACTED","已沟通",1,verified,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,null,measured,noSpeech);
+        return VisitEvidenceAssessment.anomalies(configured,e);
+    }
     @Test void verifiedCompleteEvidenceQualifies(){assertThat(VisitEvidenceAssessment.anomalies(policy,evidence(600,1,600000L,"TECHNICALLY_VERIFIED","AUTO_CONFIRM",BigDecimal.ONE,true))).isEmpty();}
     @Test void tenMinuteRecordingThresholdIsIndependentOfDwellAndInclusive() {
         var shortAudio=VisitEvidenceAssessment.anomalies(policy,evidence(1200,1,599999L,"TECHNICALLY_VERIFIED",null,null,false));

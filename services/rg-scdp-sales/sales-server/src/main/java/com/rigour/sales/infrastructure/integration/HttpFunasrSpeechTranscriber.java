@@ -2,6 +2,7 @@ package com.rigour.sales.infrastructure.integration;
 
 import com.rigour.sales.application.port.out.SalesSpeechTranscriber;
 import com.rigour.sales.domain.VoiceIdentity;
+import com.rigour.sales.application.service.SalesRecordingActivityWorker;
 import com.rigour.sales.application.port.out.SalesAudioAiClient.AiClientException;
 import com.rigour.sales.application.port.out.SalesAudioAiClient.TranscriptSegment;
 import com.rigour.shared.file.FileStorage;
@@ -18,7 +19,7 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.RestClient;
 
 @Component
-@ConditionalOnExpression("${rigour.sales.fieldwork.asr-enabled:false} or ${rigour.sales.fieldwork.voice-enrollment-enabled:false}")
+@ConditionalOnExpression("${rigour.sales.fieldwork.asr-enabled:false} or ${rigour.sales.fieldwork.voice-enrollment-enabled:false} or " + SalesRecordingActivityWorker.ENABLED)
 public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(HttpFunasrSpeechTranscriber.class);
     private final FileStorage files;
@@ -72,7 +73,7 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
         } catch(AiClientException e){throw e;} catch(RuntimeException e){throw new AiClientException("VOICE_UNAVAILABLE");}
     }
 
-    @Override public Result transcribe(UUID tenant, String key, List<SpeakerProfile> speakers) {
+    private LinkedMultiValueMap<String,Object> audioParts(UUID tenant, String key) {
         byte[] bytes;
         try(var input=files.open(tenant.toString(),key)) {
             bytes=input.readNBytes(26_214_401);
@@ -80,6 +81,32 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
         if(bytes.length==0 || bytes.length>26_214_400) throw new AiClientException("ASR_AUDIO_SIZE_LIMIT");
         var parts=new LinkedMultiValueMap<String,Object>();
         parts.add("file",new ByteArrayResource(bytes){@Override public String getFilename(){return "clip.audio";}});
+        return parts;
+    }
+
+    @Override public Activity measureActivity(UUID tenant, String key) {
+        var parts = audioParts(tenant, key);
+        parts.add("speaker_context", "[]");
+        parts.add("activity_only", "true");
+        var result = client.post().uri(transcriptionEndpoint).headers(h -> h.setBearerAuth(token))
+                .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(Activity.class);
+        if (result == null || result.noSpeechRanges() == null) throw new AiClientException("ASR_RESPONSE_INVALID");
+        validateActivity(result);
+        return result;
+    }
+
+    private static void validateActivity(Activity activity) {
+        if (activity.durationMs() <= 0 || activity.durationMs() > 600_999) throw new AiClientException("ASR_RESPONSE_INVALID");
+        long end = 0;
+        for (var range : activity.noSpeechRanges()) {
+            if (range == null || range.startMs() < end || range.endMs() <= range.startMs()
+                    || range.endMs() > activity.durationMs()) throw new AiClientException("ASR_RESPONSE_INVALID");
+            end = range.endMs();
+        }
+    }
+
+    @Override public Result transcribe(UUID tenant, String key, List<SpeakerProfile> speakers) {
+        var parts = audioParts(tenant, key);
         parts.add("speaker_context",json.writeValueAsString(speakers));
         try {
             var result=client.post().uri(transcriptionEndpoint).headers(h->h.setBearerAuth(token))
@@ -103,11 +130,14 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
                     throw new AiClientException("ASR_RESPONSE_INVALID");
                 previous=segment.endMs();
             }
-            return new Result(result.transcript(),List.copyOf(result.segments()),result.model(),result.requestId(),result.speakerModel(),List.copyOf(result.speakerProfiles()));
+            if (result.noSpeechRanges() != null) {
+                validateActivity(new Activity(result.durationMs(), result.noSpeechRanges()));
+            }
+            return new Result(result.transcript(),List.copyOf(result.segments()),result.model(),result.requestId(),result.speakerModel(),List.copyOf(result.speakerProfiles()), result.durationMs(), result.noSpeechRanges());
         } catch(AiClientException error) { throw error; }
         catch(org.springframework.web.client.RestClientResponseException error) {
             throw new AiClientException(error.getStatusCode().value()==429?"ASR_BUSY":"ASR_HTTP_"+error.getStatusCode().value());
         } catch(RuntimeException error) { throw new AiClientException("ASR_UNAVAILABLE"); }
     }
-    public record Response(String transcript,List<TranscriptSegment> segments,String model,String requestId,long durationMs,String speakerModel,List<SpeakerProfile> speakerProfiles) {}
+    public record Response(String transcript,List<TranscriptSegment> segments,String model,String requestId,long durationMs,String speakerModel,List<SpeakerProfile> speakerProfiles, List<com.rigour.sales.application.port.out.RecordingMediaVerifier.SilentRange> noSpeechRanges) {}
 }

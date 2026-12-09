@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test;
 class StoreLeadPaginationServiceTest {
     final StoreReferenceClient references=mock(StoreReferenceClient.class);
     final StorePoolStore store=mock(StorePoolStore.class);
-    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class),mock(StoreLifecycleService.class));
+    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,mock(StorePoiClient.class),mock(StoreLifecycleService.class), null);
 
     void authorize(String action) {
         when(references.access(action)).thenReturn(new StoreAccessView("T","U",action,1,null,null,"管理员",null,Set.of(action),

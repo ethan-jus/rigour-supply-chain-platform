@@ -5,6 +5,8 @@ import com.rigour.sales.application.port.out.RecordingMediaVerifier.SignalMeasur
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import com.rigour.sales.api.v1.model.RecordingVoiceActivity;
+import com.rigour.sales.application.port.out.RecordingMediaVerifier.SilentRange;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -19,6 +21,35 @@ import tools.jackson.databind.ObjectMapper;
 /** 拜访录音元数据 JDBC 仓储；只写 Sales Work 自有 Schema。 */
 @Repository
 public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepository {
+
+    @Override
+    public RecordingVoiceActivity voiceActivity(UUID tenantId, UUID visitId) {
+        return jdbc.query("""
+                SELECT c.id, c.voice_measured_ms, c.no_speech_ms, c.no_speech_ranges,
+                       CASE WHEN v.checked_out_at IS NOT NULL AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
+                               AND s.verified_total_duration_ms >= p.minimum_recording_seconds*1000
+                            THEN v.recording_no_speech_limit END AS voice_limit
+                FROM sales_recording_session s JOIN sales_recording_clip c
+                  ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
+                JOIN sales_visit v ON v.id=s.visit_id AND v.tenant_id=s.tenant_id
+                JOIN sales_visit_policy_version p ON p.id=v.visit_policy_version_id AND p.tenant_id=v.tenant_id
+                WHERE s.tenant_id=? AND s.visit_id=? ORDER BY c.clip_index
+                """, rs -> {
+            long total = 0, noSpeech = 0;
+            Integer limit = null;
+            var windows = new ArrayList<RecordingVoiceActivity.Window>();
+            while (rs.next()) {
+                if (rs.getObject("no_speech_ms") == null) return null;
+                limit = rs.getObject("voice_limit", Integer.class);
+                total += rs.getLong("voice_measured_ms");
+                noSpeech += rs.getLong("no_speech_ms");
+                var clip = SalesUuidCodec.decode(rs.getBytes("id"));
+                for (var range : json.readValue(rs.getString("no_speech_ranges"), SilentRange[].class))
+                    windows.add(new RecordingVoiceActivity.Window(clip, range.startMs(), range.endMs()));
+            }
+            return total == 0 ? null : new RecordingVoiceActivity(total, noSpeech, limit, List.copyOf(windows));
+        }, bin(tenantId), bin(visitId));
+    }
 
     private static final long OVERLAP_REVIEW_TOLERANCE_MS = 1_000L;
 

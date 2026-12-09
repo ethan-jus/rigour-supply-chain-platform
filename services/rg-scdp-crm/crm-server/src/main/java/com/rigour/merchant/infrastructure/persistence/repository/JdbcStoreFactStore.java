@@ -57,9 +57,10 @@ public class JdbcStoreFactStore implements StoreFactStore {
             if(policies.isEmpty()) throw new StateConflictException("历史拜访政策尚未迁入 CRM");
             policy=json.readValue(policies.getFirst().get("policy_json").toString(),Policy.class);
         }
-        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,policy_snapshot=COALESCE(policy_snapshot,?),recording_silent_duration_ms=COALESCE(?,recording_silent_duration_ms) WHERE tenant_id=? AND id=?",
-                e.revision(),ts(e.checkedAt()),json.writeValueAsString(policy),e.silentDurationMs(),e.tenantId(),e.visitId());
-        if (e.silentDurationMs() != null && e.silentDurationMs() > 0)
+        boolean voiceRisk = VisitEvidenceAssessment.exceedsVoiceLimit(policy, e);
+        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,reported_contact_outcome=COALESCE(?,reported_contact_outcome),policy_snapshot=COALESCE(policy_snapshot,?),recording_silent_duration_ms=COALESCE(?,recording_silent_duration_ms),recording_voice_review_reason=? WHERE tenant_id=? AND id=?",
+                e.revision(),ts(e.checkedAt()),e.contactOutcome(),json.writeValueAsString(policy),e.silentDurationMs(),voiceRisk ? "NO_SPEECH_LIMIT_EXCEEDED" : null,e.tenantId(),e.visitId());
+        if (voiceRisk)
             jdbc.update("UPDATE crm_visit_appeal SET recording_review_required=1 WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND recording_review_required=0",
                     e.tenantId(), e.visitId());
         if(e.cancelledAt()!=null && !"CANCELLED".equals(v.get("review_source"))) {
@@ -99,7 +100,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
         var anomalies=VisitEvidenceAssessment.anomalies(policy,e);
         boolean late=v.get("submitted_at")==null && !e.submittedAt().isBefore(instant(v.get("deadline_at")));
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);
-        String status="PASSED".equals(verification)?"EFFECTIVE":Set.of("FAILED","INSUFFICIENT").contains(verification)?"INVALID":"SUBMITTED";
+        String status="PASSED".equals(verification)?"EFFECTIVE":"SUBMITTED";
         String reason=late?"SUBMISSION_AFTER_DEADLINE":anomalies.isEmpty()?"AUTO_EVIDENCE_COMPLETE":String.join(",",anomalies);
         boolean changed=!verification.equals(v.get("verification_state")) || !status.equals(v.get("status_code")) || !reason.equals(v.get("review_reason"))
                 || !Objects.equals(e.resultSummary(),v.get("result_summary"));

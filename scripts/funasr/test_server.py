@@ -32,11 +32,17 @@ class SpeechWindowTest(unittest.TestCase):
         self.assertEqual(result["segments"][0]["endMs"], 2000)
         self.assertEqual(result["durationMs"], 30010)
 
+    def test_unknown_and_overlapping_speakers_count_as_voice(self):
+        spans = [(200,950,None), (950,1900,-1), (2200,5000,0)]
+        self.assertEqual(server.no_speech_ranges(spans,5200), [
+            {"startMs":0,"endMs":200}, {"startMs":1900,"endMs":2200}, {"startMs":5000,"endMs":5200}])
+
     def test_no_speech_does_not_call_recognizer_or_invent_text(self):
         server.app.state.speakers = unittest.mock.Mock()
         server.app.state.speakers.segments.return_value = ([], [])
         with patch.object(server.app.state, "asr", create=True) as model, patch("server.subprocess.run", return_value=subprocess.CompletedProcess([], 0, np.zeros(16000, dtype="<f4").tobytes(), b"")):
             result = server.transcribe_bytes(b"fixture", [])
+        self.assertEqual(result["noSpeechRanges"], [{"startMs": 0, "endMs": 1000}])
         model.assert_not_called()
         self.assertEqual(result["transcript"], "")
         self.assertEqual(result["segments"], [])

@@ -89,7 +89,12 @@ public final class StoreModels {
     }
     public record Lead(String id, String name, String address, String areaCode,
             BigDecimal longitude, BigDecimal latitude, String status, Instant submittedAt,
-            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto) {}
+            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto) {
+        public Lead withReviewReason(String reason) {
+            return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reason,resultStoreId,
+                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto);
+        }
+    }
     public record Ownership(String id, String ownerEmployeeId, String acquireType, String phase,
             Instant startedAt, Instant endedAt, String endReason, Instant deadlineAt) {}
     public record Coverage(long total, long publicCount, long privateCount, long cooperatedCount,

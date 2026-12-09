@@ -40,6 +40,7 @@ rocketmq:
   name-server: "${ROCKETMQ_NAME_SERVER:localhost:9876}"
 rigour:
   crm:
+    storefront-ocr-python: "${RIGOUR_STOREFRONT_OCR_PYTHON:${RIGOUR_VOUCHER_OCR_PYTHON:${user.home}/.local/share/rigour/voucher-ocr/bin/python}}"
     # 飞书门店历史与订货宝客户建档口径的切换点（北京时间 9 月 4 日零点）。
   supply-authorization:
     iam-base-url: "http://rigour-tenant-iam-service"

@@ -15,10 +15,12 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.application.service.StoreScope;
+import com.rigour.merchant.application.service.StorefrontPhoto;
+import com.rigour.merchant.application.port.out.StorefrontRecognition.Decision;
+import com.rigour.merchant.application.port.out.StorefrontRecognition.Result;
 import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
 import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import com.rigour.shared.context.AuthorizationDeniedException;
@@ -82,9 +84,18 @@ class JdbcStorePoolStoreTest {
     StoreScope national(String action,String employee){return scope(action,employee,List.of(nationalGrant()),false,List.of(),Map.of());}
     StoreScope hangzhou(String action,String employee){return scope(action,employee,List.of(self("330100")),false,List.of(),Map.of());}
     Query query(String view,String city){return new Query(view,null,null,null,city,null,null,null,null,null,null,20);}
+    static final StorefrontPhoto SIGN_PHOTO = new StorefrontPhoto("image/png", new byte[]{1,2,3});
+    static final Result MATCHED = new Result(Decision.MATCH, "门头店名一致");
+    Lead submitRecognized(StoreScope scope, LeadCommand command) {
+        return store.submit(scope, command, SIGN_PHOTO, MATCHED);
+    }
+    Lead resubmitRecognized(StoreScope scope, String id, Resubmit command) {
+        return store.resubmit(scope, id, command, null, false, MATCHED);
+    }
     String create(String area,String name){
         var admin=national("crm:lead:review","1");
-        var lead=inTx(()->store.submit(admin,new LeadCommand(UUID.randomUUID().toString(),name,"测试地址"+name,area,new BigDecimal("120.1234567"),new BigDecimal("30.1234567"),"0571-00000000")));
+        var lead=inTx(()->submitRecognized(admin,new LeadCommand(UUID.randomUUID().toString(),name,"测试地址"+name,area,new BigDecimal("120.1234567"),new BigDecimal("30.1234567"),"0571-00000000")));
+        if ("APPROVED".equals(lead.status())) return lead.resultStoreId();
         return inTx(()->store.review(admin,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"隔离测试已知独立门店",null,true))).resultStoreId();
     }
     void claim(String id,StoreScope scope){long revision=store.detail(scope,id).revision();inTx(()->{store.claim(scope,id,new Claim(UUID.randomUUID().toString(),revision));return null;});}
@@ -127,7 +138,7 @@ class JdbcStorePoolStoreTest {
     }
     @Test void leadDetailRequiresSameTenantSubmitterAndAuthorizedArea() {
         var creator=hangzhou("crm:lead:create","2");
-        var lead=inTx(()->store.submit(creator,new LeadCommand(UUID.randomUUID().toString(),"本人提报","地址","330105",new BigDecimal("120.1"),new BigDecimal("30.1"),null)));
+        var lead=inTx(()->submitRecognized(creator,new LeadCommand(UUID.randomUUID().toString(),"本人提报","地址","330105",new BigDecimal("120.1"),new BigDecimal("30.1"),null)));
         assertThat(store.lead(hangzhou("crm:lead:read","2"),lead.id()).id()).isEqualTo(lead.id());
         assertThatThrownBy(()->store.lead(national("crm:lead:read","3"),lead.id())).isInstanceOf(AuthorizationDeniedException.class);
     }
@@ -298,7 +309,7 @@ class JdbcStorePoolStoreTest {
     }
     @Test void duplicateManualStoreCannotBeAdmittedAgain(){
         create("330105","重复门店");
-        assertThatThrownBy(()->inTx(()->store.submit(national("crm:lead:create","1"),new LeadCommand(UUID.randomUUID().toString(),"重复门店","测试地址重复门店","330105",BigDecimal.ONE,BigDecimal.ONE,null)))).isInstanceOf(StateConflictException.class);
+        assertThat(inTx(()->submitRecognized(national("crm:lead:create","1"),new LeadCommand(UUID.randomUUID().toString(),"重复门店","测试地址重复门店","330105",BigDecimal.ONE,BigDecimal.ONE,null))).status()).isEqualTo("REJECTED");
     }
     @Test void differentTenantsAndUnknownAdministrativeVersionsAreDenied(){
         String id=create("330105","租户门店");tenant=UUID.randomUUID().toString();
@@ -443,24 +454,65 @@ class JdbcStorePoolStoreTest {
         var caller=hangzhou("crm:lead:create","3");
         assertThat(store.lookup(caller,"精","330100")).isEmpty();
         var c=new LeadCommand(UUID.randomUUID().toString(),"精准(台球)","中山路1号","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
-        assertThatThrownBy(()->inTx(()->store.submit(caller,c))).isInstanceOf(StateConflictException.class).hasMessageNotContaining(original.storeId());
+        assertThat(inTx(()->submitRecognized(caller,c)).reviewReason()).contains("其他业务员").doesNotContain(original.storeId());
         changeStatus(original.storeId(),hangzhou("crm:store:status-write","2"),"CLOSED",false);
-        assertThatThrownBy(()->inTx(()->store.submit(caller,c))).isInstanceOf(StateConflictException.class);
+        var retry = new LeadCommand(UUID.randomUUID().toString(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),c.publicPhone(),c.storeTypeCode(),c.coordinateSystem());
+        assertThat(inTx(()->submitRecognized(caller,retry)).reviewReason()).contains("不可作业");
         assertThat(store.list(national("crm:pool:public-read","3"),query("PUBLIC",null)).total()).isZero();
         assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isEqualTo(1);
     }
     @Test void pendingManualSubmissionCannotBeDuplicatedOrSilentlyChangeOnRetry() {
         var scope=national("crm:lead:create",null);
-        var c=new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址1号","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84");
-        var first=inTx(()->store.submit(scope,c));
-        assertThat(inTx(()->store.submit(scope,c)).id()).isEqualTo(first.id());
+        var c=new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84");
+        var first=inTx(()->submitRecognized(scope,c));
+        assertThat(inTx(()->submitRecognized(scope,c)).id()).isEqualTo(first.id());
         assertThat(store.leads(scope,false,1,20,null,null).items()).extracting(Lead::id).containsExactly(first.id());
         assertThat(store.list(national("crm:store:library-read","1"),query("ALL",null)).total()).isZero();
-        assertThatThrownBy(()->inTx(()->store.submit(scope,new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址1号","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84"))))
+        assertThatThrownBy(()->inTx(()->submitRecognized(scope,new LeadCommand(UUID.randomUUID().toString(),"手动新球馆","新地址","330105",BigDecimal.ONE,BigDecimal.ONE,"123","POI_080113","WGS84"))))
                 .isInstanceOf(StateConflictException.class).hasMessageContaining("待审核");
-        assertThatThrownBy(()->inTx(()->store.submit(scope,new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),"456",c.storeTypeCode(),c.coordinateSystem()))))
+        assertThatThrownBy(()->inTx(()->submitRecognized(scope,new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),"456",c.storeTypeCode(),c.coordinateSystem()))))
                 .isInstanceOf(StateConflictException.class);
     }
+    @Test void failedPhotoGateDoesNotPersistEvenALeadAndSuccessfulRetryIsIdempotent() {
+        var scope=national("crm:lead:create","2");
+        var command=new LeadCommand(UUID.randomUUID().toString(),"张三台球俱乐部（万达店）","万达广场三层302号","330105",new BigDecimal("120.2"),new BigDecimal("30.2"),null,"POI_080113","GCJ02");
+        var photo=new StorefrontPhoto("image/png",new byte[]{1,2,3});
+        assertThatThrownBy(()->inTx(()->store.submit(scope,command,photo,null))).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->inTx(()->store.submit(scope,command,null,MATCHED))).isInstanceOf(RequestValidationException.class);
+        for (Decision decision : List.of(Decision.MISMATCH,Decision.UNREADABLE,Decision.INVALID_NAME,Decision.UNAVAILABLE)) {
+            assertThatThrownBy(()->inTx(()->store.submit(scope,command,photo,new Result(decision,"请核对门头"))))
+                    .isInstanceOf(RequestValidationException.class);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=?",Integer.class,tenant)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead_photo WHERE tenant_id=?",Integer.class,tenant)).isZero();
+        var match=new Result(Decision.MATCH,"门头相符");
+        var approved=inTx(()->store.submit(scope,command,photo,match));
+        assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(approved.reviewerUserId()).isEqualTo("STORE_AUTO_REVIEW");
+        assertThat(store.detail(national("crm:store:library-read","1"),approved.resultStoreId()).poolType()).isEqualTo("PUBLIC");
+        assertThat(inTx(()->store.submit(scope,command,photo,Result.unavailable("识别忙")))).isEqualTo(approved);
+        var duplicate=new LeadCommand(UUID.randomUUID().toString(),command.name(),command.address(),command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
+        var reader=scope.access();
+        var publicReader=new StoreScope(new StoreAccessView(tenant,reader.userId(),reader.action(),1,"2","E2","提交人","10",Set.of("crm:pool:public-read"),reader.grants(),false,List.of()),CATALOG,Map.of());
+        var rejected=inTx(()->store.submit(publicReader,duplicate,photo,match));
+        assertThat(rejected.status()).isEqualTo("REJECTED");
+        assertThat(rejected.reviewReason()).contains("已经存在","公海");
+        assertThat(rejected.resultStoreId()).isNull();
+        claim(approved.resultStoreId(),hangzhou("crm:pool:claim","3"));
+        var again=new LeadCommand(UUID.randomUUID().toString(),command.name(),command.address(),command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
+        var privateDuplicate=inTx(()->store.submit(publicReader,again,photo,match));
+        assertThat(privateDuplicate.reviewReason()).contains("其他业务员认领");
+        assertThat(store.visibleDuplicateOwnerCode(hangzhou("crm:pool:team-read","2"),privateDuplicate.id())).isNull();
+        assertThat(store.visibleDuplicateOwnerCode(national("crm:store:library-read","2"),privateDuplicate.id())).isEqualTo("E3");
+        var nearby=new LeadCommand(UUID.randomUUID().toString(),"李四台球俱乐部",command.address(),command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
+        var pending=inTx(()->store.submit(scope,nearby,photo,match));
+        assertThat(pending.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(pending.reviewReason()).contains("疑似重复");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isOne();
+        var neighbour=new LeadCommand(UUID.randomUUID().toString(),"李四台球俱乐部","万达广场三层301号",command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
+        assertThat(inTx(()->store.submit(scope,neighbour,photo,match)).status()).isEqualTo("APPROVED");
+    }
+
     @Test void storefrontPhotoTravelsWithProposalAndOnlyVisibleReviewersCanReadIt() throws Exception {
         var creator=hangzhou("crm:lead:create","2");
         var reviewer=national("crm:lead:review","1");
@@ -470,7 +522,7 @@ class JdbcStorePoolStoreTest {
         when(refs.access("crm:lead:review")).thenReturn(reviewer.access());
         when(refs.divisions()).thenReturn(CATALOG);
         when(refs.storeTypeCodes(tenant)).thenReturn(Set.of("POI_080113"));
-        var service=new StorePoolService(refs,null,store,null,null);
+        var service=new StorePoolService(refs,null,store,null,null, (name,photo) -> new Result(Decision.MATCH,"门头店名相符"));
         var json=new ObjectMapper();
         var mvc=MockMvcBuilders.standaloneSetup(
                 new StoreLeadPhotoController(service,json)).build();
@@ -515,30 +567,25 @@ class JdbcStorePoolStoreTest {
         var returned = inTx(() -> store.review(reviewer,id,new Review(UUID.randomUUID().toString(),withPhoto.revision(),false,"移除误选图片")));
         var correction = new Resubmit(returned.revision(),new LeadCommand(UUID.randomUUID().toString(),c.name(),fixed.address(),
                 c.areaCode(),c.longitude(),c.latitude(),null,c.storeTypeCode(),"GCJ02"));
-        var payload = json.writeValueAsString(correction);
-        mvc.perform(put(base+"/"+id+"/without-photo").contentType("application/json").content(payload))
-                .andExpect(status().isOk());
-        assertThat(store.lead(creator,id).hasStorefrontPhoto()).isFalse();
-        assertThat(store.storefrontPhoto(reviewer,id)).isNull();
-        assertThat(inTx(() -> service.resubmitWithoutPhoto(id,correction)).revision()).isEqualTo(returned.revision()+1);
-        assertThatThrownBy(() -> inTx(() -> service.resubmit(id,correction))).isInstanceOf(StateConflictException.class);
+        assertThatThrownBy(() -> inTx(() -> service.resubmitWithoutPhoto(id,correction)))
+                .isInstanceOf(RequestValidationException.class).hasMessageContaining("门头照片");
+        assertThat(store.storefrontPhoto(creator,id)).isNotNull();
         assertThatThrownBy(()->service.submit(c,new byte[]{1,2,3})).isInstanceOf(RequestValidationException.class);
     }
 
     @Test void rejectedLeadCanBeCorrectedOnlyByItsCreatorThenApprovedWithoutClaim() {
         var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
         var c=new LeadCommand(UUID.randomUUID().toString(),"待核实新门店","初次地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
-        var lead=inTx(()->store.submit(creator,c));
+        var lead=inTx(()->submitRecognized(creator,c));
         var rejected=inTx(()->store.review(reviewer,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),false,"地址不完整")));
         var fixed=new LeadCommand(UUID.randomUUID().toString(),c.name(),"核实后地址2号",c.areaCode(),new BigDecimal("120.1"),new BigDecimal("30.1"),"0571-11111111",c.storeTypeCode(),c.coordinateSystem());
         var correction=new Resubmit(rejected.revision(),fixed);
-        assertThatThrownBy(()->inTx(()->store.resubmit(hangzhou("crm:lead:create","3"),lead.id(),correction))).isInstanceOf(AuthorizationDeniedException.class);
-        var pending=inTx(()->store.resubmit(creator,lead.id(),correction));
-        assertThat(pending.id()).isEqualTo(lead.id());assertThat(pending.status()).isEqualTo("PENDING_REVIEW");
-        assertThat(pending.address()).isEqualTo(fixed.address());assertThat(pending.coordinateSystem()).isEqualTo("WGS84");
-        var approved=inTx(()->store.review(reviewer,pending.id(),new Review(UUID.randomUUID().toString(),pending.revision(),true,"现场核实完整")));
+        assertThatThrownBy(()->inTx(()->resubmitRecognized(hangzhou("crm:lead:create","3"),lead.id(),correction))).isInstanceOf(AuthorizationDeniedException.class);
+        var approved=inTx(()->resubmitRecognized(creator,lead.id(),correction));
+        assertThat(approved.id()).isEqualTo(lead.id());assertThat(approved.status()).isEqualTo("APPROVED");
+        assertThat(approved.address()).isEqualTo(fixed.address());assertThat(approved.coordinateSystem()).isEqualTo("WGS84");
         assertThat(approved.submitterUserId()).isEqualTo(creator.access().userId());
-        assertThat(approved.reviewerUserId()).isEqualTo(reviewer.access().userId());
+        assertThat(approved.reviewerUserId()).isEqualTo("STORE_AUTO_REVIEW");
         var row=store.detail(national("crm:store:library-read","1"),approved.resultStoreId());
         assertThat(row.publicPhone()).isEqualTo(fixed.publicPhone());assertThat(row.storeTypeCode()).isEqualTo(fixed.storeTypeCode());
         assertThat(row.coordinateSystem()).isEqualTo("WGS84");assertThat(row.poolType()).isEqualTo("PUBLIC");
@@ -548,7 +595,7 @@ class JdbcStorePoolStoreTest {
     @Test void reviewCanResolveSubmissionToExistingArchiveWithoutCreatingOrOverwriting() {
         var original=admit(poi("BLINK01","存量门店","完整地址"));
         var c=new LeadCommand(UUID.randomUUID().toString(),"存量门店简称","模糊地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
-        var lead=inTx(()->store.submit(hangzhou("crm:lead:create","2"),c));
+        var lead=inTx(()->submitRecognized(hangzhou("crm:lead:create","2"),c));
         var linked=inTx(()->store.review(national("crm:lead:review","1"),lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"核实系已有门店，同一档案",original.storeId(),false)));
         assertThat(linked.resultStoreId()).isEqualTo(original.storeId());
         var row=store.detail(national("crm:store:library-read","1"),original.storeId());
@@ -570,7 +617,7 @@ class JdbcStorePoolStoreTest {
     }
     @Test void exactDuplicateAtApprovalCannotBeOverriddenByDistinctConfirmation() {
         var c=new LeadCommand(UUID.randomUUID().toString(),"候审门店","完整地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
-        var reviewer=national("crm:lead:review","1");var lead=inTx(()->store.submit(reviewer,c));
+        var reviewer=national("crm:lead:review","1");var lead=inTx(()->submitRecognized(reviewer,c));
         // An older intake can be approved elsewhere before this pending record is processed.
         String other=create("330106","原来另一门店");
         var row=store.detail(national("crm:store:manage","1"),other);
@@ -692,7 +739,7 @@ class JdbcStorePoolStoreTest {
     @Test void reviewAndClosedStatusRequestsReplayWithoutReapplyingWrites() {
         var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
         var proposal=new LeadCommand(UUID.randomUUID().toString(),"可靠重试门店","重试地址","330105",new BigDecimal("120.1"),new BigDecimal("30.1"),null,"POI_080113","GCJ02");
-        var lead=inTx(()->store.submit(creator,proposal));
+        var lead=inTx(()->submitRecognized(creator,proposal));
         var review=new Review(UUID.randomUUID().toString(),lead.revision(),true,"现场核实通过");
         var approved=inTx(()->store.review(reviewer,lead.id(),review));
         assertThat(inTx(()->store.review(reviewer,lead.id(),review))).isEqualTo(approved);
@@ -708,14 +755,14 @@ class JdbcStorePoolStoreTest {
     @Test void rejectedLeadResubmissionReplaysOnlyIdenticalPayload() {
         var creator=hangzhou("crm:lead:create","2");var reviewer=national("crm:lead:review","1");
         var proposal=new LeadCommand(UUID.randomUUID().toString(),"重提幂等门店","初始地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
-        var lead=inTx(()->store.submit(creator,proposal));
+        var lead=inTx(()->submitRecognized(creator,proposal));
         var rejected=inTx(()->store.review(reviewer,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),false,"补充地址")));
         var fixed=new LeadCommand(UUID.randomUUID().toString(),proposal.name(),"完整地址1号",proposal.areaCode(),proposal.longitude(),proposal.latitude(),null,proposal.storeTypeCode(),proposal.coordinateSystem());
         var command=new Resubmit(rejected.revision(),fixed);
-        var pending=inTx(()->store.resubmit(creator,lead.id(),command));
-        assertThat(inTx(()->store.resubmit(creator,lead.id(),command))).isEqualTo(pending);
+        var pending=inTx(()->resubmitRecognized(creator,lead.id(),command));
+        assertThat(inTx(()->resubmitRecognized(creator,lead.id(),command))).isEqualTo(pending);
         var altered=new Resubmit(rejected.revision(),new LeadCommand(fixed.requestId(),fixed.name(),"另一地址",fixed.areaCode(),fixed.longitude(),fixed.latitude(),fixed.publicPhone(),fixed.storeTypeCode(),fixed.coordinateSystem()));
-        assertThatThrownBy(()->inTx(()->store.resubmit(creator,lead.id(),altered))).isInstanceOf(StateConflictException.class);
+        assertThatThrownBy(()->inTx(()->resubmitRecognized(creator,lead.id(),altered))).isInstanceOf(StateConflictException.class);
     }
 
     @Test void createLookupDoesNotUseAnAllOwnerCreateScopeToReadOthersPrivateStores() {
@@ -732,7 +779,7 @@ class JdbcStorePoolStoreTest {
         assertThatThrownBy(()->admit(other)).isInstanceOf(StateConflictException.class).hasMessageContaining("疑似");
         var scope=national("crm:lead:review","1");
         var proposal=new LeadCommand(UUID.randomUUID().toString(),other.name(),other.address(),other.areaCode(),other.longitude(),other.latitude(),null,"POI_080113","GCJ02");
-        var lead=inTx(()->store.submit(scope,proposal));
+        var lead=inTx(()->submitRecognized(scope,proposal));
         assertThatThrownBy(()->inTx(()->store.review(scope,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"尚未核实是否相同")))).isInstanceOf(StateConflictException.class).hasMessageContaining("疑似");
         var approved=inTx(()->store.review(scope,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"现场确认两个独立门牌",null,true)));
         assertThat(approved.resultStoreId()).isNotNull();

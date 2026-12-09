@@ -50,7 +50,7 @@ public record FieldworkReport(
             Instant receivedAt,
             boolean hasStorefrontPhoto,
             Long playbackMillis,
-            String communicationResult, Long silentDurationMs, String recordingRiskReview) {}
+            String communicationResult, Long silentDurationMs, String recordingRiskReview, RecordingVoiceActivity voiceActivity) {}
 
     public record VisitContent(boolean submitted, VisitForm form) {}
     public record VisitContact(String name, String role) {}

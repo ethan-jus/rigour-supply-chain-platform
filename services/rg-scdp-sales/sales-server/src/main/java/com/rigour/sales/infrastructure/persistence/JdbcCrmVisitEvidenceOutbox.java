@@ -42,13 +42,19 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
                 +(v.get("result_note")==null?"":"；说明："+v.get("result_note"));
         var fieldwork=v.get("crm_fieldwork_json")==null?null:json.readValue(v.get("crm_fieldwork_json").toString(),Accepted.class);
         if(fieldwork!=null)summary=fieldworkSummary(fieldwork,(String)v.get("result_note"));
+        var activity=jdbc.queryForMap("""
+                SELECT IF(COUNT(c.no_speech_ms)=COUNT(*),SUM(c.voice_measured_ms),NULL) measured_ms,
+                       IF(COUNT(c.no_speech_ms)=COUNT(*),SUM(c.no_speech_ms),NULL) no_speech_ms
+                FROM sales_recording_session s JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id
+                WHERE s.tenant_id=? AND s.visit_id=? AND c.upload_status='RECEIVED'
+                """,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         var payload=new Evidence(tenant.toString(),v.get("crm_store_id").toString(),v.get("crm_ownership_id").toString(),
                 v.get("crm_visit_id").toString(),capture.toString(),(String)v.get("crm_employee_code"),
                 SalesUuidCodec.decode((byte[])v.get("visit_policy_version_id")).toString(),revision,now,
                 f.checkedInAt(),f.checkedOutAt(),f.resultSubmittedAt(),outcome,summary,
                 f.verifiedStorefrontPhotoCount(),f.verifiedRecordingDurationMs(),f.recordingEvidenceStatus(),
                 f.aiRecommendation(),f.aiConfidenceScore(),f.aiResultAdopted(),fieldwork,
-                v.get("cancelled_at")==null?null:jdbc.queryForObject("SELECT cancelled_at FROM sales_visit WHERE tenant_id=? AND id=?",Timestamp.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).toInstant(),(String)v.get("cancellation_reason"),transcriptionStatus(tenant,capture),java.util.Set.of("WORK_DAY_CUTOFF","PERMISSION_LOST").contains(java.util.Objects.toString(v.get("final_reason_code"),""))?(String)v.get("final_reason_code"):null, (Long)v.get("silent_ms"));
+                v.get("cancelled_at")==null?null:jdbc.queryForObject("SELECT cancelled_at FROM sales_visit WHERE tenant_id=? AND id=?",Timestamp.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).toInstant(),(String)v.get("cancellation_reason"),transcriptionStatus(tenant,capture),java.util.Set.of("WORK_DAY_CUTOFF","PERMISSION_LOST").contains(java.util.Objects.toString(v.get("final_reason_code"),""))?(String)v.get("final_reason_code"):null, (Long)v.get("silent_ms"), activity.get("measured_ms") instanceof Number m ? m.longValue() : null, activity.get("no_speech_ms") instanceof Number n ? n.longValue() : null);
         jdbc.update("UPDATE sales_visit SET crm_capture_revision=?,crm_last_enqueued_at=? WHERE tenant_id=? AND id=?",
                 revision,Timestamp.from(now),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         jdbc.update("""

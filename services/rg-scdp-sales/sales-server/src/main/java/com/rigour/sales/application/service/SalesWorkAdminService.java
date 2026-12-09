@@ -296,6 +296,8 @@ public class SalesWorkAdminService {
         required(command.policyName(), "policyName", 128);
         var rules=command.captureRules();
         if(rules!=null) {
+            if (rules.maximumNoSpeechPercent() < 0 || rules.maximumNoSpeechPercent() > 100)
+                throw invalid("无人声占比上限应为0至100的整数");
             Integer maximum=rules.maximumLocationAccuracyMeters();
             Integer departure=rules.automaticCheckoutRadiusMeters();
             if(departure!=null && (departure<1 || departure>5000 || Boolean.TRUE.equals(rules.automaticCheckout()) && departure<command.checkInRadiusMeters())) throw invalid("自动离店距离不得小于到店范围，且不能超过5000米");

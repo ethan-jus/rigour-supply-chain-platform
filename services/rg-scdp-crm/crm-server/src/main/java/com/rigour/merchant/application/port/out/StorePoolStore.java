@@ -15,10 +15,10 @@ public interface StorePoolStore {
     List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode);
     List<IntakeCandidate> intakeCandidates(StoreScope scope, List<Poi> pois);
     StorefrontPhoto storefrontPhoto(StoreScope scope, String id);
+    String visibleDuplicateOwnerCode(StoreScope scope, String leadId);
     Lead lead(StoreScope scope, String id);
     Admission admit(StoreScope scope,AmapAdmission command,Poi poi,String typeCode);
-    Lead resubmit(StoreScope scope,String id,Resubmit command);
-    Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto);
+    Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto, StorefrontRecognition.Result sign);
     void businessStatus(StoreScope scope,String id,BusinessStatusChange command);
     void update(StoreScope scope, String id, Update command);
     List<Event> events(StoreScope scope, String id);
@@ -35,8 +35,7 @@ public interface StorePoolStore {
     void release(StoreScope scope, String id, Release command);
     List<Ownership> ownerships(StoreScope scope, String id);
     LeadPage leads(StoreScope scope, boolean review, int page, int size, String keyword, String status);
-    Lead submit(StoreScope scope, LeadCommand command);
-    Lead submit(StoreScope scope, LeadCommand command, StorefrontPhoto photo);
+    Lead submit(StoreScope scope, LeadCommand command, StorefrontPhoto photo, StorefrontRecognition.Result sign);
     Lead review(StoreScope scope, String id, Review command);
     default Coverage coverage(StoreScope scope, Query query) {return coverage(scope, query, Set.of());}
     Coverage coverage(StoreScope scope, Query query, Set<String> typeCodes);

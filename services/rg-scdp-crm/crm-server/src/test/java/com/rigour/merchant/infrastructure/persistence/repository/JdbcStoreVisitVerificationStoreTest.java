@@ -13,6 +13,31 @@ class JdbcStoreVisitVerificationStoreTest {
     @AfterAll static void stop(){JdbcStorePoolStoreTest.stopContainer();}
     @BeforeEach void init(){f=new JdbcStoreVisitFieldworkStoreTest();f.init();verification=new JdbcStoreVisitVerificationStore(f.f.jdbc);visits=new JdbcStoreVisitStore(f.f.jdbc,f.f.store,new JdbcStoreLifecycleStore(f.f.jdbc,f.f.store));f.f.jdbc.update("UPDATE crm_visit SET submitted_at=UTC_TIMESTAMP(6),checked_out_at=UTC_TIMESTAMP(6),status_code='INVALID',verification_state='FAILED',review_reason='DWELL_TOO_SHORT' WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());}
     private Verification state(){return verification.read(f.f.hangzhou("crm:store:history-read","2"),f.store,f.visit.id());}
+    @Test void newPolicyPersistsQualityVerdictAndRequiresListeningOnAppeal() {
+        String id=f.visit.id();
+        f.f.jdbc.update("""
+                UPDATE crm_visit SET policy_snapshot=JSON_SET(policy_snapshot,'$.recordingEnabled',CAST('true' AS JSON),
+                  '$.minimumRecordingSeconds',600,'$.captureRules',JSON_OBJECT('requireLocationOnOpen',false,
+                  'automaticRecording',true,'allowPhotoImport',false,'allowRecordingImport',false,'maximumNoSpeechPercent',50))
+                WHERE tenant_id=? AND id=?
+                """,f.f.tenant,id);
+        var end=f.visit.visitedAt().plusSeconds(640);
+        for (int revision=1;revision<=3;revision++) {
+            Long measured=revision==1?null:634000L;
+            Long noSpeech=revision==1?null:revision==2?317000L:317001L;
+            var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(f.f.tenant,f.store,f.visit.ownershipId(),
+                    id,f.capture,"E2",f.policy,revision,end,f.visit.visitedAt(),end,end,"CONTACTED","已沟通",1,634000L,
+                    "TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,192L,measured,noSpeech);
+            f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
+            assertThat(state().state()).isEqualTo(revision==1 ? "PROCESSING" : revision==2 ? "PASSED" : "FAILED");
+        }
+        assertThat(state().reason()).contains("NO_SPEECH_LIMIT_EXCEEDED");
+        var owner=f.f.hangzhou("crm:store:visit-write","2");
+        var cmd=new AppealCommand(state().revision(),UUID.randomUUID().toString(),"请试听复核");
+        var appealed=f.f.inTx(()->verification.appeal(owner,f.store,id,cmd,Instant.now()));
+        assertThat(appealed.appeals().getFirst().recordingReviewRequired()).isTrue();
+    }
+
     @Test void measuredSilenceOnlyEntersReviewOnAppealAndKeepsEffectiveVisit() {
         var owner=f.f.hangzhou("crm:store:visit-write","2");
         var reviewer=f.f.hangzhou("crm:store:visit-review","2");
@@ -20,9 +45,11 @@ class JdbcStoreVisitVerificationStoreTest {
         f.f.jdbc.update("UPDATE crm_visit SET policy_snapshot=JSON_SET(policy_snapshot,'$.recordingEnabled',CAST('true' AS JSON),'$.minimumRecordingSeconds',600) WHERE tenant_id=? AND id=?",f.f.tenant,id);
         var end=f.visit.visitedAt().plusSeconds(697);
         var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(f.f.tenant,f.store,f.visit.ownershipId(),id,f.capture,"E2",f.policy,1,
-                end,f.visit.visitedAt(),end,end,"CONTACTED","已沟通",1,695296L,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,695296L);
+                end,f.visit.visitedAt(),end,end,"CONTACTED","已沟通",1,695296L,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,695296L,695296L,695296L);
         f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
         assertThat(state().state()).isEqualTo("PASSED");
+        assertThat(state().canAppeal()).isFalse();
+        f.f.jdbc.update("UPDATE crm_visit SET recording_voice_review_reason='NO_SPEECH_LIMIT_EXCEEDED' WHERE tenant_id=? AND id=?",f.f.tenant,id);
         assertThat(state().canAppeal()).isTrue();
         assertThat(verification.queue(reviewer,"PENDING",1,20).items()).isEmpty();
         var command=new AppealCommand(state().revision(),UUID.randomUUID().toString(),"请核对这次的静音标记");

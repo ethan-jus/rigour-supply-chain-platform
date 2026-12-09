@@ -26,14 +26,14 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         return jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=? AND salesperson_id=?",Long.class,scope.access().tenantId(),store,visit,scope.access().employeeId())==1;
     }
     @Override public Verification read(StoreScope s,String store,String visit){
-        var rows=jdbc.queryForList("SELECT salesperson_id,verification_state,review_reason,revision,review_source,submitted_at,recording_silent_duration_ms FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=?",s.access().tenantId(),store,visit);
+        var rows=jdbc.queryForList("SELECT salesperson_id,verification_state,review_reason,revision,review_source,submitted_at,recording_voice_review_reason FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=?",s.access().tenantId(),store,visit);
         if(rows.isEmpty())throw new StateConflictException("拜访不存在");
         var row=rows.getFirst();
         var appeals=jdbc.query("SELECT * FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? ORDER BY submitted_at DESC,id DESC",(r,n)->appeal(r),s.access().tenantId(),visit);
         boolean pending=appeals.stream().anyMatch(a->"PENDING".equals(a.status()));
         String state=row.get("verification_state").toString();
         boolean own=Objects.equals(s.access().employeeId(),row.get("salesperson_id").toString());
-        boolean riskOnly = "PASSED".equals(state) && row.get("recording_silent_duration_ms") instanceof Number ms && ms.longValue() > 0
+        boolean riskOnly = "PASSED".equals(state) && row.get("recording_voice_review_reason") != null
                 && appeals.stream().noneMatch(a -> "RECORDING_SILENCE".equals(a.originalReason()));
         boolean pendingVisitReview=appeals.stream().anyMatch(a->"PENDING".equals(a.status())&&!"RECORDING_SILENCE".equals(a.originalReason()));
         return new Verification(visit,pendingVisitReview?"APPEALED":state,(String)row.get("review_reason"),((Number)row.get("revision")).longValue(),
@@ -51,8 +51,8 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
             return v;
         }
         if(!v.canAppeal()||v.revision()!=c.revision())throw new StateConflictException("当前拜访不能重复申诉，请刷新结果");
-        Long silentMs = jdbc.queryForObject("SELECT recording_silent_duration_ms FROM crm_visit WHERE tenant_id=? AND id=?", Long.class, s.access().tenantId(),visit);
-        boolean risk = silentMs != null && silentMs > 0;
+        String reviewReason = jdbc.queryForObject("SELECT recording_voice_review_reason FROM crm_visit WHERE tenant_id=? AND id=?", String.class, s.access().tenantId(),visit);
+        boolean risk = reviewReason != null;
         jdbc.update("INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,original_state,original_reason,submitted_at,recording_review_required) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 IdWorker.getId(),s.access().tenantId(),store,visit,owner,c.requestId(),c.reason().strip(),v.state(),"PASSED".equals(v.state()) && risk ? "RECORDING_SILENCE" : v.reason(),Timestamp.from(now),risk);
         jdbc.update("UPDATE crm_visit SET revision=revision+1,updated_at=? WHERE tenant_id=? AND id=?",Timestamp.from(now),s.access().tenantId(),visit);

@@ -46,6 +46,7 @@ rigour:
       connect-timeout: ${RIGOUR_INTEGRATION_CONNECT_TIMEOUT:3s}
       read-timeout: ${RIGOUR_INTEGRATION_READ_TIMEOUT:120s}
   crm:
+    storefront-ocr-python: "${RIGOUR_STOREFRONT_OCR_PYTHON:${RIGOUR_VOUCHER_OCR_PYTHON:python3}}"
     dhb:
       # 客户数据单页过大会拖慢Integration和订货宝响应；默认小批量换稳定性，最大500。
       page-size: ${RIGOUR_CRM_DHB_PAGE_SIZE:100}

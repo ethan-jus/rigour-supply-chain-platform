@@ -317,6 +317,34 @@ class SalesWorkVisitIntegrationTests {
         assertThat(analysisRows.list(UUID.randomUUID(),visit.id())).isEmpty();
         assertThat(analysisRows.claim(now.plusSeconds(401),UUID.randomUUID(),now.plusSeconds(600))).isEmpty();
         assertThat(analysisRows.retry(tenantId,visit.id(),clip,now.plusSeconds(402))).isZero();
+        // An old successful transcript has no acoustic measurement. Backfill preserves its text and status.
+        assertThat(recordingRows.voiceActivity(tenantId,visit.id())).isNull();
+        var backfill = analysisRows.claimHistoricalActivity(now.plusSeconds(405), UUID.randomUUID(), now.plusSeconds(900)).orElseThrow();
+        assertThat(backfill.clipId()).isEqualTo(clip);
+        assertThat(analysisRows.claimHistoricalActivity(now.plusSeconds(406), UUID.randomUUID(), now.plusSeconds(900))
+                .map(com.rigour.sales.application.port.out.SalesRecordingAnalysisRepository.Job::clipId)).isNotEqualTo(java.util.Optional.of(clip));
+        var gap = new com.rigour.sales.application.port.out.RecordingMediaVerifier.SilentRange(0,30000);
+        analysisRows.saveHistoricalActivity(backfill,new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Activity(30000,List.of(gap)),now);
+        assertThat(recordingRows.voiceActivity(tenantId,visit.id()).noSpeechPercent()).isEqualTo(100);
+        assertThat(analysisRows.list(tenantId,visit.id()).getFirst()).isEqualTo(saved);
+        // A second, longer clip must be measured before deciding risk for the entire visit.
+        var nextClip=UUID.randomUUID();
+        recordingRows.insertClip(nextClip,tenantId,recordingSession,"next-clip",2,tenantId+"/next.aac","audio/aac",10,"b".repeat(64),null,
+                300000L,300000L,"VERIFIED",now,now.plusSeconds(300),now);
+        assertThat(recordingRows.voiceActivity(tenantId,visit.id())).isNull();
+        // A queued transcript must not hold up the acoustic coverage rule.
+        jdbc.update("UPDATE sales_visit SET recording_no_speech_limit=50,checked_out_at=? WHERE id=?",java.sql.Timestamp.from(now),bin(visit.id()));
+        jdbc.update("UPDATE sales_visit_policy_version p JOIN sales_visit v ON p.id=v.visit_policy_version_id SET p.minimum_recording_seconds=300,p.recording_enabled=1 WHERE v.id=?",bin(visit.id()));
+        jdbc.update("UPDATE sales_recording_session SET verified_total_duration_ms=330000,evidence_status='TECHNICALLY_VERIFIED' WHERE id=?",bin(recordingSession));
+        analysisRows.enqueue(tenantId,visit.id(),nextClip,now);
+        var nextJob=analysisRows.claimHistoricalActivity(now.plusSeconds(410), UUID.randomUUID(), now.plusSeconds(900)).orElseThrow();
+        assertThat(nextJob.clipId()).isEqualTo(nextClip);
+        analysisRows.saveHistoricalActivity(nextJob,new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Activity(300000,List.of()),now);
+        var activity=recordingRows.voiceActivity(tenantId,visit.id());
+        assertThat(activity.noSpeechMs()).isEqualTo(30000);
+        assertThat(activity.noSpeechPercent()).isEqualTo(9.1);
+        assertThat(activity.reviewReason()).isNull();
+        assertThat(recordingRows.voiceActivity(UUID.randomUUID(),visit.id())).isNull();
         var ownResult=analysisService.read(visit.id(),false);
         assertThat(analysisService.read(visit.id(),true)).isEqualTo(ownResult);
         var original=AuthorizationContext.requireCurrent();
@@ -334,8 +362,16 @@ class SalesWorkVisitIntegrationTests {
         } finally {
             setCaller();
         }
-        assertThat(analysisRows.list(tenantId,visit.id())).containsExactly(saved);
-        assertThat(analysisRows.claim(now.plusSeconds(500),UUID.randomUUID(),now.plusSeconds(700))).isEmpty();
+        var afterScan = analysisRows.list(tenantId,visit.id());
+        assertThat(afterScan).hasSize(2);
+        assertThat(afterScan.getFirst()).isEqualTo(saved);
+        assertThat(afterScan.getLast().status()).isEqualTo("PENDING");
+        var remaining = analysisRows.claim(now.plusSeconds(500),UUID.randomUUID(),now.plusSeconds(700)).orElseThrow();
+        assertThat(remaining.clipId()).isEqualTo(nextClip);
+        analysisRows.transcribed(remaining,new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result(
+                "",List.of(),"test-model","next-result","speaker-test",List.of()),now.plusSeconds(505));
+        assertThat(recordingRows.voiceActivity(tenantId,visit.id())).isEqualTo(activity);
+        assertThat(analysisRows.claim(now.plusSeconds(510),UUID.randomUUID(),now.plusSeconds(750))).isEmpty();
 
     }
 
@@ -400,12 +436,12 @@ class SalesWorkVisitIntegrationTests {
         var registered=voices.save(tenantId,profileId,"陈小明",0,enrollment,now);
         assertThat(registered.registered()).isTrue();
         assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s -> s.name())
-                .containsExactly("陈小明","客1","客2");
+                .containsExactly("陈小明","说话人2","说话人3");
         assertThat(analysisRows.speakers(UUID.randomUUID(),visit.id())).isEmpty();
         assertThatThrownBy(()->voices.save(tenantId,profileId,"不应覆盖",0,enrollment,now)).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
         voices.delete(tenantId,profileId,"陈小明",registered.revision(),now.plusSeconds(8));
         assertThat(voices.read(tenantId,profileId,"陈小明").registered()).isFalse();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("说话人1");
         // A visiting colleague is identified from the same tenant's registry, not the recording owner's profile.
         var colleague=UUID.randomUUID();
         jdbc.update("""
@@ -418,22 +454,22 @@ class SalesWorkVisitIntegrationTests {
         voices.delete(tenantId,colleague,"同行销售",1,now.plusSeconds(9));
         voices.save(UUID.randomUUID(),colleague,"其他公司",0,enrollment,now);
         voices.identifyVisits();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("说话人1");
         assertThat(analysisService.read(visit.id(),false)).isEqualTo(analysisService.read(visit.id(),true));
         voices.save(tenantId,profileId,"陈小明",2,enrollment,now);
         voices.save(tenantId,colleague,"同行销售",2,enrollment,now);
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("ambiguous employee match").isEqualTo("客1");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("ambiguous employee match").isEqualTo("说话人1");
         voices.delete(tenantId,colleague,"同行销售",3,now);
         var differentMic=new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment(
                 enrollment.model(),voiceVector(.51,0,0,Math.sqrt(1-.51*.51)),12000);
         voices.save(tenantId,profileId,"陈小明",3,differentMic,now);
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("one borderline reference").isEqualTo("客1");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("one borderline reference").isEqualTo("说话人1");
         voices.save(tenantId,colleague,"同行销售",4,new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment(
                 enrollment.model(),voiceVector(0,0,0,0,1),12000),now);
-        assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s->s.name()).containsExactly("陈小明","客1","客2");
+        assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s->s.name()).containsExactly("陈小明","说话人2","说话人3");
         assertThat(analysisService.read(visit.id(),false)).isEqualTo(analysisService.read(visit.id(),true));
         jdbc.update("UPDATE sales_visit_speaker_context SET model='different',voice_registry_version=NULL WHERE tenant_id=? AND visit_id=?",bin(tenantId),bin(visit.id()));
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("different embedding model").isEqualTo("客1");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("different embedding model").isEqualTo("说话人1");
     }
 
     private static List<Double> voiceVector(double... values) {
