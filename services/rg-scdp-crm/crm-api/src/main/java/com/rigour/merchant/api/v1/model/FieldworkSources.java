@@ -14,7 +14,11 @@ public final class FieldworkSources {
 
     public record Contacts(String status, Instant observedAt, List<Contact> additions) {}
 
-    public record Visit(String state, String reason, String ruleVersion, Integer minimumMinutes) {}
+    public record Visit(String state, String reason, String ruleVersion, Integer minimumMinutes, String recordingRiskReview) {
+        public Visit(String state, String reason, String ruleVersion, Integer minimumMinutes) {
+            this(state, reason, ruleVersion, minimumMinutes, null);
+        }
+    }
 
     public record Result(Map<String, Contacts> contacts, Map<Long, Visit> visits) {}
 }

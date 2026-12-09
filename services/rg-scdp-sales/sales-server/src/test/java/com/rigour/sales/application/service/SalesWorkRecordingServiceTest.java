@@ -51,6 +51,25 @@ import org.springframework.mock.web.MockMultipartFile;
 
 /** 不依赖容器验证短录音最小化存储和服务端防绕过。 */
 class SalesWorkRecordingServiceTest {
+    @Test
+    void silenceUnionsOverlapsAndDistinguishesUnknownAudioFromMeasuredZero() {
+        var start=Instant.parse("2026-12-08T10:31:14Z");
+        var silence=new RecordingMediaVerifier.SignalMeasurement(5000,java.util.List.of(new RecordingMediaVerifier.SilentRange(0,5000)));
+        var first=org.mockito.Mockito.mock(RecordingClipRow.class);
+        var second=org.mockito.Mockito.mock(RecordingClipRow.class);
+        var historic=org.mockito.Mockito.mock(RecordingClipRow.class);
+        when(first.recordedFrom()).thenReturn(start); when(first.recordedTo()).thenReturn(start.plusSeconds(5));
+        when(second.recordedFrom()).thenReturn(start.plusSeconds(2)); when(second.recordedTo()).thenReturn(start.plusSeconds(6));
+        when(first.signal()).thenReturn(silence); when(second.signal()).thenReturn(silence);
+        var summary=SalesWorkRecordingService.recordingSilence(java.util.List.of(second,historic,first));
+        assertThat(summary.periods()).hasSize(1);
+        assertThat(summary.durationMs()).isEqualTo(6000);
+        assertThat(summary.complete()).isFalse();
+        assertThat(SalesWorkRecordingService.recordingSilence(java.util.List.of(historic))).isNull();
+        when(first.signal()).thenReturn(new RecordingMediaVerifier.SignalMeasurement(5000,java.util.List.of()));
+        var clear=SalesWorkRecordingService.recordingSilence(java.util.List.of(first));
+        assertThat(clear.durationMs()).isZero(); assertThat(clear.complete()).isTrue();
+    }
 
     private final UUID tenantId = UUID.randomUUID();
     private final UUID userId = UUID.randomUUID();
@@ -230,6 +249,9 @@ class SalesWorkRecordingServiceTest {
                 "changed-client-id", 35_000L, recordedFrom, recordedTo);
 
         assertThat(result.clipId()).isEqualTo(existing.id());
+        assertThat(result.clientClipId()).isEqualTo("changed-client-id");
+        assertThat(result.uploadStatus()).isEqualTo("DUPLICATE_NOT_COUNTED");
+        assertThat(result.verifiedDurationMs()).isZero();
         verify(recordingRepository).flagSessionForReview(eq(tenantId), eq(sessionId), any());
         verify(fileStorage, never()).put(any(), any());
         verify(recordingRepository, never()).insertClip(any(), any(), any(), any(),
@@ -258,6 +280,8 @@ class SalesWorkRecordingServiceTest {
                 "changed-container", 35_000L, recordedFrom, recordedTo);
 
         assertThat(result.clipId()).isEqualTo(existing.id());
+        assertThat(result.clientClipId()).isEqualTo("changed-container");
+        assertThat(result.durationMs()).isZero();
         verify(recordingRepository).flagSessionForReview(tenantId, sessionId, now);
         verify(fileStorage, never()).put(any(), any());
         verify(recordingRepository, never()).incrementSessionClipCount(any(), any());
@@ -486,7 +510,7 @@ class SalesWorkRecordingServiceTest {
 
         assertThat(result.clipId()).isEqualTo(existing.id());
         verify(fileStorage, never()).put(any(), any());
-        verify(recordingRepository, never()).refreshSessionVerification(any(), any(), anyInt(), any());
+        verify(recordingRepository, never()).refreshSessionVerification(any(), any(), anyInt(), any(), any(), any());
     }
 
     @Test
@@ -510,7 +534,7 @@ class SalesWorkRecordingServiceTest {
         assertThat(result.uploadStatus()).isEqualTo("RECEIVED");
         assertThat(result.durationMs()).isEqualTo(29_980L);
         verify(fileStorage).put(any(),any());
-        verify(recordingRepository).recordMediaDuration(eq(tenantId),any(),eq(29_980L));
+        verify(recordingRepository).recordDecodedMedia(eq(tenantId),any(),eq(29_980L),isNull());
         verify(recordingRepository,never()).insertDiscard(any(),any(),any(),any(),anyLong(),any(),any(),any(),any());
     }
 

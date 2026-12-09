@@ -53,8 +53,8 @@ public class StoreVisitCaptureService {
         var link=store.link(tenant,capture);if(link==null)throw new RequestValidationException("仅门店拜访支持结构化信息");
         var old=store.fieldwork(tenant,capture,true);
         if(old!=null){if(!old.draft().equals(draft))throw new StateConflictException("拜访信息已提交，不能重复修改");return false;}
-        if(draft.nextContactDate()!=null && draft.nextContactDate().isBefore(java.time.LocalDate.now(clock.withZone(java.time.ZoneId.of("Asia/Shanghai")))))
-            throw new RequestValidationException("跟进日期不能早于今天");
+        if(draft.nextContactDate()!=null && !draft.nextContactDate().isAfter(java.time.LocalDate.now(clock.withZone(java.time.ZoneId.of("Asia/Shanghai")))))
+            throw new RequestValidationException("跟进日期最早可选明天，请重新选择");
         var facts=evidence.findVisitAssessment(tenant,capture).orElseThrow(()->new StateConflictException("拜访规则缺失"));
         if(facts.verifiedStorefrontPhotoCount()<Math.max(1,facts.requiredPhotoCount()))throw new RequestValidationException("请拍摄并上传至少"+Math.max(1,facts.requiredPhotoCount())+"张门头照");
         var accepted=crm.validateFieldwork(link.storeId(),link.visitId(),draft);

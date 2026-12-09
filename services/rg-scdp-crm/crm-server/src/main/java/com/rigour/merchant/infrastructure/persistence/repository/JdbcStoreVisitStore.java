@@ -104,14 +104,30 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
         var cycle=lifecycle.current(tenant(s),store);if(cycle!=null&&cycle.id().equals(v.ownershipId()))bump(cycle,now);
         event(s,store,v.ownershipId(),Long.parseLong(id),"VISIT_CANCELLED",c.reason(),now);return visit(s,store,id);
     }
+    @Override public Optional<AudioAppeal> pendingAudioAppeal(StoreScope s, String store, String id, long revision) {
+        return jdbc.query("""
+                SELECT v.capture_ref,a.submitted_at FROM crm_visit v JOIN crm_visit_appeal a ON a.tenant_id=v.tenant_id AND a.visit_id=v.id
+                WHERE v.tenant_id=? AND v.store_id=? AND v.id=? AND v.revision=? AND a.status='PENDING' AND a.recording_review_required=1
+                """, (r,n) -> new AudioAppeal(UUID.fromString(r.getString("capture_ref")),r.getTimestamp("submitted_at").toInstant()),
+                tenant(s),store,id,revision).stream().findFirst();
+    }
     @Override @Transactional public Visit review(StoreScope s,String store,String id,ReviewVisit c,Instant now){
         queryCache.changed(s.access().tenantId());
         lock(s,store);var v=visit(s,store,id);
         if(v.revision()!=c.revision())throw new StateConflictException("拜访版本已变化");
-        var appeals=jdbc.queryForList("SELECT id FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING' FOR UPDATE",tenant(s),id);
-        if(appeals.size()!=1||!Set.of("EFFECTIVE","INVALID").contains(c.decision()))throw new StateConflictException("仅能处理销售已提交的拜访申诉");
-        jdbc.update("UPDATE crm_visit_appeal SET status='RESOLVED',reviewed_at=?,reviewer_user_id=?,decision=?,review_note=? WHERE tenant_id=? AND id=?",ts(now),s.access().userId(),c.decision(),c.reason(),tenant(s),appeals.getFirst().get("id"));
-        decide(s,store,v,c.decision(),c.reason(),"MANUAL",now);
+        var appeals=jdbc.queryForList("SELECT id,original_reason,CAST(recording_review_required AS UNSIGNED) audio_required FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING' FOR UPDATE",tenant(s),id);
+        if(appeals.size()!=1)throw new StateConflictException("仅能处理销售已提交的拜访申诉");
+        var appeal = appeals.getFirst();
+        boolean riskOnly = "RECORDING_SILENCE".equals(appeal.get("original_reason"));
+        var decisions = riskOnly ? Set.of("RISK_CLEARED","RISK_UPHELD") : Set.of("EFFECTIVE","INVALID");
+        if (!decisions.contains(c.decision())) throw new StateConflictException("处理结论与申诉类型不匹配");
+        if (((Number)appeal.get("audio_required")).intValue() == 1 && c.reviewedRecordingVersion() == null)
+            throw new StateConflictException("请先试听本次申诉的录音");
+        jdbc.update("UPDATE crm_visit_appeal SET status='RESOLVED',reviewed_at=?,reviewer_user_id=?,decision=?,review_note=?,reviewed_recording_version=? WHERE tenant_id=? AND id=?",ts(now),s.access().userId(),c.decision(),c.reason(),c.reviewedRecordingVersion(),tenant(s),appeal.get("id"));
+        if (riskOnly) {
+            jdbc.update("UPDATE crm_visit SET revision=revision+1,updated_at=?,updated_by=? WHERE tenant_id=? AND id=?",ts(now),s.access().userId(),tenant(s),id);
+            event(s,store,v.ownershipId(),Long.parseLong(id),"VISIT_RECORDING_RISK_REVIEWED",c.reason(),now);
+        } else decide(s,store,v,c.decision(),c.reason(),"MANUAL",now);
         return visit(s,store,id);
     }
     @Override @Transactional public Visit invalidate(StoreScope s,String store,String id,InvalidateVisit c,Instant now){

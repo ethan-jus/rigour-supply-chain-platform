@@ -11,22 +11,37 @@ MAX_SPEAKERS = 64
 MIN_FRAGMENT_SIMILARITY = 0.65
 MIN_IDENTITY_SPEECH_MS = 4000
 MIN_IDENTITY_TURN_MS = 2500
+# Internal only. None is a single voice without a visit identity yet.
+OVERLAP = -1
 
 
-def confident_match(vector, profiles, threshold=0.65):
-    scores = sorted([(float(np.dot(vector, p["embedding"])), p["id"]) for p in profiles], reverse=True)
+def confident_match(vector, profiles, threshold=0.65, use_turns=False):
+    scores = []
+    for profile in profiles:
+        score = float(np.dot(vector, profile["embedding"]))
+        samples = profile.get("samples", [])
+        if use_turns and len(samples) == 2:
+            score = max(score, min(float(np.dot(vector, sample)) for sample in samples))
+        scores.append((score, profile["id"]))
+    scores.sort(reverse=True)
     if scores and scores[0][0] >= threshold and (len(scores) == 1 or scores[0][0] - scores[1][0] >= 0.10):
         return scores[0][1]
     return None
+
+
+def valid_embedding(value):
+    vector = np.asarray(value, dtype=np.float32)
+    return (vector.shape == (DIM,) and np.isfinite(vector).all()
+            and abs(float(np.linalg.norm(vector)) - 1) <= 0.02)
 
 
 def validate_profiles(profiles):
     if not isinstance(profiles, list) or len(profiles) > MAX_SPEAKERS:
         raise ValueError("SPEAKER_CONTEXT_INVALID")
     for index, profile in enumerate(profiles):
-        vector = np.asarray(profile.get("embedding", []), dtype=np.float32)
-        if (profile.get("id") != index or vector.shape != (DIM,) or not np.isfinite(vector).all()
-                or abs(float(np.linalg.norm(vector)) - 1) > 0.02):
+        samples = profile.get("samples", [])
+        if (profile.get("id") != index or not valid_embedding(profile.get("embedding"))
+                or not isinstance(samples, list) or len(samples) > 2 or not all(map(valid_embedding, samples))):
             raise ValueError("SPEAKER_CONTEXT_INVALID")
     return profiles
 
@@ -56,7 +71,8 @@ def exclusive_turns(turns, duration):
 def assign_speakers(vectors, profiles, threshold=MIN_FRAGMENT_SIMILARITY):
     """Match existing visit voices before allocating new IDs, in first-occurrence order."""
     validate_profiles(profiles)
-    updated = [{"id": p["id"], "embedding": list(p["embedding"])} for p in profiles]
+    updated = [{"id": p["id"], "embedding": list(p["embedding"]), "samples": list(p.get("samples", []))}
+               for p in profiles]
     mapping = {}
     used = set()
     # Global best matches avoid an early weak match stealing a later strong match.
@@ -80,7 +96,7 @@ def assign_speakers(vectors, profiles, threshold=MIN_FRAGMENT_SIMILARITY):
                 updated[identity]["embedding"] = normalized(np.asarray(updated[identity]["embedding"]) * 0.8 + vector * 0.2).tolist()
         elif local not in ambiguous and len(updated) < MAX_SPEAKERS:
             mapping[local] = len(updated)
-            updated.append({"id": len(updated), "embedding": vector.tolist()})
+            updated.append({"id": len(updated), "embedding": vector.tolist(), "samples": []})
     return mapping, updated
 
 
@@ -114,12 +130,12 @@ class SpeakerDiarizer:
         vector = self.embedding(waveform)
         if vector is None:
             return None
-        matched = confident_match(vector, profiles)
+        matched = confident_match(vector, profiles, use_turns=True)
         if matched is not None:
             return matched
         # Away from a turn boundary, two independent observations can agree on
         # a noisy phrase. A tie or conflicting acoustic match still stays unknown.
-        if interior_speaker is not None and confident_match(vector, profiles, 0.45) == interior_speaker:
+        if interior_speaker is not None and confident_match(vector, profiles, 0.45, use_turns=True) == interior_speaker:
             return interior_speaker
         return None
 
@@ -148,6 +164,18 @@ class SpeakerDiarizer:
             if sum(durations) >= MIN_IDENTITY_SPEECH_MS and max(durations) >= MIN_IDENTITY_TURN_MS:
                 stable[group] = vector
         mapping, updated = assign_speakers(stable, profiles)
+        # Keep up to two independent, sustained clean turns for the registry matcher.
+        # A retry or an identical observation must not become a second piece of evidence.
+        for index in sorted(vectors, key=lambda i: min(15000, turns[i][1] - turns[i][0]), reverse=True):
+            vector = vectors[index]
+            identity = mapping.get(aliases[index])
+            if identity is None or turns[index][1] - turns[index][0] < MIN_IDENTITY_TURN_MS:
+                continue
+            profile = updated[identity]
+            samples = profile["samples"]
+            if (len(samples) < 2 and np.dot(vector, profile["embedding"]) >= MIN_FRAGMENT_SIMILARITY
+                    and all(MIN_FRAGMENT_SIMILARITY <= np.dot(vector, other) < 0.995 for other in samples)):
+                samples.append(vector.tolist())
         # A brief fragment may reuse a strong identity, but cannot manufacture a
         # new persistent person that then contaminates all subsequent files.
         for group, vector in pooled.items():
@@ -163,8 +191,8 @@ class SpeakerDiarizer:
             # observation of that coarse speaker agrees on one visit identity.
             if index not in aliases and len(local_ids.get(local, ())) == 1:
                 identity = next(iter(local_ids[local]))
-            if identified and identified[-1][1] == start and identified[-1][2] == identity:
-                identified[-1] = (identified[-1][0], end, identity)
-            else:
-                identified.append((start, end, identity))
+            if local is None:
+                identity = OVERLAP
+            # Preserve the diarizer's turn boundary even when both identities are unknown.
+            identified.append((start, end, identity))
         return identified, updated

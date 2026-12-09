@@ -14,14 +14,15 @@ from pathlib import Path
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile, Form
 from fastapi.responses import JSONResponse
-from speakers import SpeakerDiarizer, validate_profiles, normalized, confident_match, MODEL as SPEAKER_MODEL
-from alignment import speech_windows, timed_words, phrases, join_words, punctuate
+from speakers import SpeakerDiarizer, validate_profiles, normalized, confident_match, OVERLAP, MODEL as SPEAKER_MODEL
+from alignment import speech_windows, timed_words, phrase_turns, join_words, punctuate
 
 MAX_BYTES = 26_214_400
 SAMPLE_RATE = 16_000
 MAX_SECONDS = 601
 MODEL_NAME = "paraformer-large-zh-timestamp-int8"
 MAX_ENROLLMENT_BYTES = 2_097_152
+MAX_SPEAKER_CONTEXT = 950_000
 
 
 def inference_app(role, file_limit):
@@ -51,7 +52,8 @@ def inference_app(role, file_limit):
             if not hmac.compare_digest(supplied, "Bearer " + service.state.token):
                 return JSONResponse({"detail": "UNAUTHORIZED"}, status_code=401)
             size = request.headers.get("content-length", "")
-            if not size.isdigit() or int(size) > file_limit + 365_536:
+            context_limit = MAX_SPEAKER_CONTEXT if role == "transcription" else 0
+            if not size.isdigit() or int(size) > file_limit + context_limit + 65_536:
                 return JSONResponse({"detail": "AUDIO_SIZE_LIMIT"}, status_code=413)
         return await call_next(request)
 
@@ -94,6 +96,34 @@ def decode_audio(payload: bytes, maximum=600_999):
     return waveform
 
 
+def phrase_speaker(waveform, start, end, spans, profiles):
+    duration = end - start
+    coverage = {}
+    enclosing = None
+    for left, right, identity in spans:
+        if left <= start and end <= right and identity != OVERLAP:
+            enclosing = (left, right, identity)
+        covered = min(end, right) - max(start, left)
+        if covered > 0 and identity is not None:
+            coverage[identity] = coverage.get(identity, 0) + covered
+    if coverage.pop(OVERLAP, 0) >= min(200, duration * 0.2):
+        return None
+    if sum(ms >= max(200, duration * 0.2) for ms in coverage.values()) > 1:
+        return None
+    interior = next((who for who, ms in coverage.items() if ms >= duration * 0.8), None)
+    recognized = app.state.speakers.identify(waveform[start*16:end*16], profiles, interior)
+    if recognized is not None or not profiles or enclosing is None or duration >= 2500:
+        return recognized
+    # A short reply may have enough clean speech around it, inside the same turn.
+    left, right, identity = enclosing
+    width = min(3000, right - left)
+    if width < max(1500, duration + 500):
+        return None
+    begin = max(left, min((start + end - width) // 2, right - width))
+    context = app.state.speakers.identify(waveform[begin*16:(begin+width)*16], profiles)
+    return context if identity is None or context == identity else None
+
+
 def transcribe_bytes(payload: bytes, profiles):
     started = time.perf_counter()
     waveform = decode_audio(payload)
@@ -113,21 +143,17 @@ def transcribe_bytes(payload: bytes, profiles):
             if end > start:
                 words.append((start, end, word))
     segments = []
-    for phrase in phrases(punctuate(words, app.state.punctuation)):
-        start, end = phrase[0][0], phrase[-1][1]
-        interior = next((identity for left, right, identity in spans
-                         if left <= start-300 and right >= end+300 and right-left >= 2500), None)
-        ambiguous_ms = sum(max(0, min(end, right)-max(start, left))
-                           for left, right, identity in spans if identity is None)
-        speaker = (None if ambiguous_ms >= 200 else
-                   app.state.speakers.identify(waveform[start*16:end*16], updated_profiles, interior))
-        text = join_words([w[2] for w in phrase])
-        if (segments and speaker is not None and segments[-1]["speakerId"] == speaker
-                and start-segments[-1]["endMs"] < 500 and end-segments[-1]["startMs"] <= 15000):
-            segments[-1]["endMs"] = end
-            segments[-1]["text"] = join_words([segments[-1]["text"], text])
-        else:
-            segments.append({"startMs": start, "endMs": end, "text": text, "speakerId": speaker})
+    for phrase in phrase_turns(punctuate(words, app.state.punctuation), spans):
+        for index, turn in enumerate(phrase):
+            start, end = turn[0][0], turn[-1][1]
+            speaker = phrase_speaker(waveform, start, end, spans, updated_profiles)
+            text = join_words([w[2] for w in turn])
+            if (segments and (speaker is not None or index > 0) and segments[-1]["speakerId"] == speaker
+                    and start-segments[-1]["endMs"] < 500 and end-segments[-1]["startMs"] <= 15000):
+                segments[-1]["endMs"] = end
+                segments[-1]["text"] = join_words([segments[-1]["text"], text])
+            else:
+                segments.append({"startMs": start, "endMs": end, "text": text, "speakerId": speaker})
     return {"requestId": str(uuid.uuid4()), "model": MODEL_NAME,
             "transcript": "\n".join(item["text"] for item in segments),
             "segments": segments, "durationMs": duration_ms,
@@ -139,7 +165,7 @@ def transcribe_bytes(payload: bytes, profiles):
 @app.post("/v1/transcriptions")
 def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...)):
     try:
-        if len(speaker_context) > 300_000:
+        if len(speaker_context) > MAX_SPEAKER_CONTEXT:
             raise ValueError("SPEAKER_CONTEXT_INVALID")
         profiles = validate_profiles(json.loads(speaker_context))
     except (ValueError, TypeError, AttributeError):

@@ -88,16 +88,16 @@ public final class SalesWorkManagementApiModels {
     public record ManagementRecordingClipView(
             UUID clipId, int clipIndex, long objectSizeBytes,
             Long clientDurationMs, String uploadStatus, Instant createdAt,
-            String verifyStatus, Long verifiedDurationMs, Long durationMs) {
+            String verifyStatus, Long verifiedDurationMs, Long durationMs, Instant recordedFrom) {
         public ManagementRecordingClipView(UUID clipId,int clipIndex,long objectSizeBytes,Long clientDurationMs,
                 String uploadStatus,Instant createdAt,String verifyStatus,Long verifiedDurationMs) {
-            this(clipId,clipIndex,objectSizeBytes,clientDurationMs,uploadStatus,createdAt,verifyStatus,verifiedDurationMs,null);
+            this(clipId,clipIndex,objectSizeBytes,clientDurationMs,uploadStatus,createdAt,verifyStatus,verifiedDurationMs,null,null);
         }
     }
 
     public record ManagementRecordingSessionView(
             UUID visitId, int clipCount, long uploadedTotalDurationMs,
-            List<ManagementRecordingClipView> clips) {
+            List<ManagementRecordingClipView> clips, RecordingSilence silence) {
         public ManagementRecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
         }

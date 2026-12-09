@@ -206,7 +206,7 @@ public class FieldworkReportService {
                 org.deptName(),
                 v.receivedAt(),
                 v.hasStorefrontPhoto(),
-                v.playbackMillis(), v.communicationResult());
+                v.playbackMillis(), v.communicationResult(), v.silentDurationMs(), remote == null ? null : remote.recordingRiskReview());
     }
 
     public FieldworkReport report(LocalDate date, Filters f) {

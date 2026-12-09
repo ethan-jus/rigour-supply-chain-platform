@@ -1,6 +1,7 @@
 package com.rigour.sales.infrastructure.integration;
 
 import com.rigour.sales.application.port.out.SalesSpeechTranscriber;
+import com.rigour.sales.domain.VoiceIdentity;
 import com.rigour.sales.application.port.out.SalesAudioAiClient.AiClientException;
 import com.rigour.sales.application.port.out.SalesAudioAiClient.TranscriptSegment;
 import com.rigour.shared.file.FileStorage;
@@ -91,11 +92,9 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
                     || result.speakerProfiles().size()<speakers.size()) throw new AiClientException("ASR_RESPONSE_INVALID");
             for(int i=0;i<result.speakerProfiles().size();i++) {
                 var profile=result.speakerProfiles().get(i);
-                if(profile.id()!=i || profile.embedding()==null || profile.embedding().size()!=192
-                        || profile.embedding().stream().anyMatch(v->v==null || !Double.isFinite(v)))
+                if(profile==null || profile.id()!=i || !VoiceIdentity.valid(profile.embedding())
+                        || profile.samples().size()>2 || !profile.samples().stream().allMatch(VoiceIdentity::valid))
                     throw new AiClientException("ASR_RESPONSE_INVALID");
-                double norm=profile.embedding().stream().mapToDouble(v->v*v).sum();
-                if(Math.abs(norm-1)>0.05)throw new AiClientException("ASR_RESPONSE_INVALID");
             }
             long previous=0;
             for(var segment:result.segments()) {

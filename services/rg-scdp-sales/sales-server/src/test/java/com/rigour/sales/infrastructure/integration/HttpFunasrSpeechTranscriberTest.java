@@ -81,6 +81,23 @@ class HttpFunasrSpeechTranscriberTest {
         assertThatThrownBy(()->client.transcribe(tenant,"tenant/clip",profiles)).isInstanceOf(AiClientException.class);
     }
 
+    @Test void acceptsLegacyProfilesAndValidatesIndependentTurnsBeforePersistence() {
+        var vector=java.util.stream.IntStream.range(0,192).mapToObj(i->i==0?1.0:0.0).toList();
+        var mapper=new tools.jackson.databind.ObjectMapper();
+        var profile=mapper.createObjectNode().put("id",0);
+        profile.set("embedding",mapper.valueToTree(vector));
+        var template=body;
+        body=template.replace("\"speakerProfiles\":[]","\"speakerProfiles\":["+profile+"]");
+        assertThat(client.transcribe(tenant,"tenant/clip",java.util.List.of()).speakerProfiles().getFirst().samples()).isEmpty();
+        for (var invalid : java.util.List.of(java.util.List.of(vector,vector,vector), java.util.List.of(java.util.List.of(1.0)))) {
+            profile.set("samples",mapper.valueToTree(invalid));
+            body=template.replace("\"speakerProfiles\":[]","\"speakerProfiles\":["+profile+"]");
+            when(files.open(tenant.toString(),"tenant/clip")).thenReturn(new ByteArrayInputStream(new byte[]{1}));
+            assertThatThrownBy(()->client.transcribe(tenant,"tenant/clip",java.util.List.of())).isInstanceOfSatisfying(AiClientException.class,
+                    e->assertThat(e.code()).isEqualTo("ASR_RESPONSE_INVALID"));
+        }
+    }
+
     @Test void voiceEnrollmentPostsOnlySampleAndReadsValidatedFeatures(){
         var vector=java.util.stream.IntStream.range(0,192).mapToObj(i->i==0?1.0:0.0).toList();
         body=new tools.jackson.databind.ObjectMapper().writeValueAsString(java.util.Map.of("model","pyannote3-campplus-zh-v1","embedding",vector,"speechMs",12000));

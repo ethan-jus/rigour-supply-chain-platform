@@ -24,7 +24,8 @@ public class StoreWorkService {
     private final StoreLifecycleService lifecycle;
     private final Clock clock;
     private final com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies;
-    public StoreWorkService(StorePoolService pools,StoreVisitStore visits,StoreLifecycleStore cycles,StoreLifecycleService lifecycle,Clock clock,com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies){this.pools=pools;this.visits=visits;this.cycles=cycles;this.lifecycle=lifecycle;this.clock=clock;this.policies=policies;}
+    private final com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck playbackCheck;
+    public StoreWorkService(StorePoolService pools,StoreVisitStore visits,StoreLifecycleStore cycles,StoreLifecycleService lifecycle,Clock clock,com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies, com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck playbackCheck){this.playbackCheck=playbackCheck;this.pools=pools;this.visits=visits;this.cycles=cycles;this.lifecycle=lifecycle;this.clock=clock;this.policies=policies;}
     private StoreScope scope(String store,String action){
         id(store);var s=pools.scopeForStore(action,store);
         if(s.access().employeeId()==null&&action.endsWith("write"))throw new AuthorizationDeniedException("store-employee-required");
@@ -87,8 +88,16 @@ public class StoreWorkService {
         return visits.invalidate(scope(store,"crm:store:visit-review"),store,visit,c,clock.instant());
     }
     public Visit review(String store,String visit,ReviewVisit c){
-        id(visit);if(c==null||!Set.of("EFFECTIVE","INVALID").contains(c.decision()==null?"":c.decision()))throw new RequestValidationException("核验结论无效");text(c.reason(),1000,"核验依据");
-        return visits.review(scope(store,"crm:store:visit-review"),store,visit,c,clock.instant());
+        id(visit);if(c==null||!Set.of("EFFECTIVE","INVALID","RISK_CLEARED","RISK_UPHELD").contains(c.decision()==null?"":c.decision()))throw new RequestValidationException("核验结论无效");text(c.reason(),1000,"核验依据");
+        var scope = scope(store,"crm:store:visit-review");
+        if (c.reviewedRecordingVersion() != null) {
+            if (!c.reviewedRecordingVersion().matches("[a-f0-9]{64}")) throw new RequestValidationException("录音版本无效，请重新试听");
+            var appeal = visits.pendingAudioAppeal(scope, store, visit, c.revision())
+                    .orElseThrow(() -> new com.rigour.shared.core.exception.StateConflictException("申诉已更新，请刷新"));
+            if (!playbackCheck.playedForReview(appeal.capture(), c.reviewedRecordingVersion(), appeal.submittedAt()))
+                throw new com.rigour.shared.core.exception.StateConflictException("请先试听本次申诉的录音");
+        }
+        return visits.review(scope,store,visit,c,clock.instant());
     }
     public List<Visit> visits(String store,String view){pools.detail(store,view);return visits.visits(scope(store,"crm:store:history-read"),store);}
     public OrderPermit authorize(String store,OrderAuthorization c){

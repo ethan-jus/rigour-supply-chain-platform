@@ -210,9 +210,9 @@ public interface SalesWorkApi {
             @RequestParam("captureSource") String captureSource,
             @RequestParam("capturedAt")
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant capturedAt,
-            @RequestParam("longitude") BigDecimal longitude,
-            @RequestParam("latitude") BigDecimal latitude,
-            @RequestParam("accuracyMeters") BigDecimal accuracyMeters);
+            @RequestParam(value = "longitude", required = false) BigDecimal longitude,
+            @RequestParam(value = "latitude", required = false) BigDecimal latitude,
+            @RequestParam(value = "accuracyMeters", required = false) BigDecimal accuracyMeters);
 
     @GetMapping(VISIT_EVIDENCE_PATH)
     ApiResponse<VisitEvidenceSummaryView> visitEvidence(@PathVariable("visitId") UUID visitId);

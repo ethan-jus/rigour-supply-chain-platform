@@ -6,6 +6,8 @@ import com.rigour.sales.api.v1.model.SalesWorkApiModels.DiscardRecordingClipComm
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.DiscardRecordingClipView;
 import com.rigour.sales.application.port.out.SalesWorkRecordingRepository;
 import com.rigour.sales.application.port.out.RecordingMediaVerifier;
+import com.rigour.sales.application.port.out.RecordingMediaVerifier.SignalMeasurement;
+import com.rigour.sales.api.v1.model.RecordingSilence;
 import com.rigour.sales.application.port.out.SalesWorkRecordingRepository.RecordingClipRow;
 import com.rigour.sales.application.port.out.SalesWorkRecordingRepository.RecordingDiscardRow;
 import com.rigour.sales.application.port.out.SalesWorkRecordingRepository.RecordingSessionRow;
@@ -35,6 +37,8 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -209,17 +213,21 @@ public class SalesWorkRecordingService {
             }
             return clipView(row);
         }
-        var duplicateAudio = recordingRepository.findClipBySha256(
-                caller.tenantId(), sessionId, sha256);
+        // Identical zero PCM cannot identify an individual recording. Its capture interval can.
+        boolean silent = "VERIFIED".equals(verifyStatus) && verification.signal() != null && verification.signal().entirelySilent();
+        var duplicateAudio = silent
+                ? recordingRepository.findClipByContentAndInterval(caller.tenantId(), sessionId, decodedContentHash, recordedFrom, recordedTo)
+                : recordingRepository.findClipBySha256(caller.tenantId(), sessionId, sha256);
         if (duplicateAudio.isPresent()) {
+            if (silent) return duplicateReceipt(duplicateAudio.get(), normalizedClientClipId, receivedAt);
             recordingRepository.flagSessionForReview(caller.tenantId(), sessionId, receivedAt);
             appendAudit(caller, "SALES_RECORDING_DUPLICATE_AUDIO_DETECTED", visitId, Map.of(
                     "reasonCode", "DUPLICATE_AUDIO_HASH",
                     "attemptedClientClipId", normalizedClientClipId));
             if (!"CANCELLED".equals(visit.status())) assessmentService.assess(caller, visitId);
-            return clipView(duplicateAudio.get());
+            return duplicateReceipt(duplicateAudio.get(), normalizedClientClipId, receivedAt);
         }
-        if (decodedContentHash != null) {
+        if (!silent && decodedContentHash != null) {
             var duplicateDecodedContent = recordingRepository.findClipByDecodedContentHash(
                     caller.tenantId(), sessionId, decodedContentHash);
             if (duplicateDecodedContent.isPresent()) {
@@ -228,7 +236,7 @@ public class SalesWorkRecordingService {
                         "reasonCode", "DUPLICATE_DECODED_CONTENT",
                         "attemptedClientClipId", normalizedClientClipId));
                 if (!"CANCELLED".equals(visit.status())) assessmentService.assess(caller, visitId);
-                return clipView(duplicateDecodedContent.get());
+                return duplicateReceipt(duplicateDecodedContent.get(), normalizedClientClipId, receivedAt);
             }
             recordingRepository.findClipByDecodedContentHashOutsideSession(
                             caller.tenantId(), sessionId, decodedContentHash)
@@ -265,10 +273,12 @@ public class SalesWorkRecordingService {
                 verifiedDurationMs, verifyStatus,
                 recordedFrom, recordedTo, receivedAt);
         recordingRepository.recordClipSource(caller.tenantId(),clipId,captureSource);
-        if (decodedDurationMs != null) recordingRepository.recordMediaDuration(caller.tenantId(),clipId,decodedDurationMs);
+        if (decodedDurationMs != null) recordingRepository.recordDecodedMedia(caller.tenantId(), clipId, decodedDurationMs, verification.signal());
         recordingRepository.incrementSessionClipCount(caller.tenantId(), sessionId);
-        recordingRepository.refreshSessionVerification(
-                caller.tenantId(), sessionId, maximumClipGapSeconds, receivedAt);
+        var clips = recordingRepository.findClips(caller.tenantId(), sessionId);
+        var measuredSilence = recordingSilence(clips);
+        recordingRepository.refreshSessionVerification(caller.tenantId(), sessionId, maximumClipGapSeconds, receivedAt, clips,
+                measuredSilence == null ? null : measuredSilence.durationMs());
         appendAudit(caller, "SALES_RECORDING_CLIP_UPLOADED", visitId, Map.of(
                 "clipIndex", Integer.toString(clipIndex),
                 "objectSizeBytes", Long.toString(bytes.length),
@@ -281,7 +291,8 @@ public class SalesWorkRecordingService {
         }
         return new RecordingClipView(clipId, sessionId, normalizedClientClipId,
                 clipIndex, bytes.length, durationMs,
-                "RECEIVED", receivedAt, decodedDurationMs != null ? decodedDurationMs : durationMs != null ? durationMs : Duration.between(recordedFrom,recordedTo).toMillis(), decodedDurationMs == null);
+                "RECEIVED", receivedAt, decodedDurationMs != null ? decodedDurationMs : durationMs != null ? durationMs : Duration.between(recordedFrom,recordedTo).toMillis(),
+                decodedDurationMs == null, verifyStatus, verifiedDurationMs, silentDuration(verification.signal()));
     }
 
     public record RecordingPlayback(String mediaType, byte[] bytes) {}
@@ -329,17 +340,21 @@ public class SalesWorkRecordingService {
         var policy = queryRepository.findVisitPolicy(caller.tenantId(), visit.visitPolicyVersionId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_POLICY_NOT_FOUND));
         return recordingRepository.findSession(caller.tenantId(), visitId)
-                .map(session -> new RecordingSessionView(session.id(), visitId, session.status(),
+                .map(session -> {
+                    var clips = recordingRepository.findClips(caller.tenantId(), session.id());
+                    return new RecordingSessionView(session.id(), visitId, session.status(),
                         session.evidenceStatus(),
                         session.clipCount(), recordingRepository.uploadedTotalDurationMs(
                                 caller.tenantId(), session.id()), session.verifiedTotalDurationMs(),
                         policy.recordingEnabled(), policy.minimumRecordingSeconds(),
                         0,
-                        recordingRepository.findClips(caller.tenantId(), session.id()).stream()
-                                .map(SalesWorkRecordingService::clipView).toList()))
+                        clips.stream().map(SalesWorkRecordingService::clipView).toList(),
+                        "REVIEW_REQUIRED".equals(session.evidenceStatus()) && recordingRepository.hasDuplicateAudioAudit(caller.tenantId(), visitId),
+                        recordingSilence(clips));
+                })
                 .orElseGet(() -> new RecordingSessionView(null, visitId, "NOT_STARTED", "PENDING", 0,
                         0L, 0L, policy.recordingEnabled(), policy.minimumRecordingSeconds(),
-                        0, List.of()));
+                        0, List.of(), false, null));
     }
 
     /**
@@ -402,10 +417,45 @@ public class SalesWorkRecordingService {
                 "DISCARDED_NOT_STORED", recordedAt);
     }
 
+    private static RecordingClipView duplicateReceipt(RecordingClipRow original, String attemptedId, Instant receivedAt) {
+        return new RecordingClipView(original.id(), original.sessionId(), attemptedId, original.clipIndex(),
+                original.objectSizeBytes(), null, "DUPLICATE_NOT_COUNTED", receivedAt, 0L, false, "DUPLICATE", 0L, null);
+    }
+
     private static RecordingClipView clipView(RecordingClipRow row) {
         return new RecordingClipView(row.id(), row.sessionId(), row.clientClipId(), row.clipIndex(),
                 row.objectSizeBytes(), row.clientDurationMs(), row.uploadStatus(), row.createdAt(),
-                row.mediaDurationMs() != null ? row.mediaDurationMs() : row.clientDurationMs() != null ? row.clientDurationMs() : Duration.between(row.recordedFrom(),row.recordedTo()).toMillis(), row.mediaDurationMs() == null);
+                row.mediaDurationMs() != null ? row.mediaDurationMs() : row.clientDurationMs() != null ? row.clientDurationMs() : Duration.between(row.recordedFrom(),row.recordedTo()).toMillis(),
+                row.mediaDurationMs() == null, row.verifyStatus(), row.verifiedDurationMs(), silentDuration(row.signal()));
+    }
+
+    private static Long silentDuration(SignalMeasurement signal) {
+        return signal == null ? null : signal.silentDurationMs();
+    }
+
+    static RecordingSilence recordingSilence(List<RecordingClipRow> clips) {
+        var periods = new ArrayList<RecordingSilence.Period>();
+        int measured = 0;
+        for (var clip : clips) {
+            if (clip.signal() == null || clip.recordedFrom() == null || clip.recordedTo() == null) continue;
+            measured++;
+            long window = Duration.between(clip.recordedFrom(), clip.recordedTo()).toMillis();
+            for (var range : clip.signal().ranges()) {
+                long end = Math.min(range.endMs(), window);
+                if (range.startMs() < end) periods.add(new RecordingSilence.Period(
+                        clip.recordedFrom().plusMillis(range.startMs()), clip.recordedFrom().plusMillis(end)));
+            }
+        }
+        if (measured == 0) return null;
+        periods.sort(Comparator.comparing(RecordingSilence.Period::from));
+        var merged = new ArrayList<RecordingSilence.Period>();
+        for (var next : periods) {
+            if (merged.isEmpty() || merged.getLast().to().isBefore(next.from())) merged.add(next);
+            else if (next.to().isAfter(merged.getLast().to()))
+                merged.set(merged.size() - 1, new RecordingSilence.Period(merged.getLast().from(), next.to()));
+        }
+        long total = merged.stream().mapToLong(r -> Duration.between(r.from(), r.to()).toMillis()).sum();
+        return new RecordingSilence(total, measured == clips.size(), List.copyOf(merged));
     }
 
     private static String normalizeClientClipId(String value) {

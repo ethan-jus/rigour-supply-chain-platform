@@ -18,7 +18,7 @@ public interface StorePoolStore {
     Lead lead(StoreScope scope, String id);
     Admission admit(StoreScope scope,AmapAdmission command,Poi poi,String typeCode);
     Lead resubmit(StoreScope scope,String id,Resubmit command);
-    Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo);
+    Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto);
     void businessStatus(StoreScope scope,String id,BusinessStatusChange command);
     void update(StoreScope scope, String id, Update command);
     List<Event> events(StoreScope scope, String id);

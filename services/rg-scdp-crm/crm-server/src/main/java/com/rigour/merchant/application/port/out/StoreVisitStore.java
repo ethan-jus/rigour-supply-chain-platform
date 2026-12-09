@@ -15,6 +15,8 @@ public interface StoreVisitStore {
     Visit cancel(StoreScope scope,String store,String visit,CancelVisit c,Instant now);
     Visit invalidate(StoreScope scope,String store,String visit,InvalidateVisit c,Instant now);
     Visit review(StoreScope scope,String store,String visit,ReviewVisit c,Instant now);
+    record AudioAppeal(java.util.UUID capture, Instant submittedAt) {}
+    java.util.Optional<AudioAppeal> pendingAudioAppeal(StoreScope scope, String store, String visit, long revision);
     List<Visit> visits(StoreScope scope,String store);
     OrderPermit authorize(StoreScope scope,String store,OrderAuthorization c,Instant now);
 }

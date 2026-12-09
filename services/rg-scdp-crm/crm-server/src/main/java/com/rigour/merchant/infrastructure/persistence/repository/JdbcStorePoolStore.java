@@ -564,24 +564,29 @@ public class JdbcStorePoolStore implements StorePoolStore {
         data.put("proposed_longitude",c.longitude());data.put("proposed_latitude",c.latitude());data.put("proposed_coordinate_system",c.coordinateSystem());data.put("proposed_public_phone",c.publicPhone());data.put("proposed_store_type_code",c.storeTypeCode());return data;
     }
     @Override @Transactional public Lead resubmit(StoreScope scope, String id, Resubmit command) {
-        return resubmit(scope,id,command,null);
+        return resubmit(scope,id,command,null,false);
     }
-    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo) {
+    @Override @Transactional public Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto) {
         admissionLock(scope);var c=command.proposal();
         var rows=jdbc.queryForList("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",scope.access().tenantId(),id);
         if(rows.isEmpty()||!scope.access().userId().equals(rows.getFirst().get("created_by")))throw new AuthorizationDeniedException("lead-owner");
         var old=rows.getFirst();
         if(!scope.permitsArea((String)old.get("proposed_admin_area_code")))throw new AuthorizationDeniedException("lead-area");
-        if(replayed(scope,c.requestId(),"RESUBMITTED","LEAD",id,command)) {
+        Object submitted = removePhoto ? Map.of("revision", command.revision(), "proposal", c, "removeStorefrontPhoto", true) : command;
+        if(replayed(scope,c.requestId(),"RESUBMITTED","LEAD",id,submitted)) {
             verifyPhotoReplay(scope,id,c.requestId(),photo);
             return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
         }
         if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
         duplicate(scope,c.name(),c.address(),c.areaCode(),null);pendingDuplicate(scope,c,id);
         jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
-        savePhoto(scope,id,c.requestId(),photo);
+        if (removePhoto) {
+            jdbc.update("UPDATE crm_store_lead SET storefront_photo_request_id=NULL WHERE tenant_id=? AND id=?", scope.access().tenantId(), id);
+        } else {
+            savePhoto(scope,id,c.requestId(),photo);
+        }
         event(scope,null,null,"LEAD",Long.parseLong(id),"RESUBMITTED",c.requestId(),"修改退回资料重新提报");
-        rememberCommand(scope,c.requestId(),command);
+        rememberCommand(scope,c.requestId(),submitted);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
     }
     @Override

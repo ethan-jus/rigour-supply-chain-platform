@@ -302,7 +302,7 @@ class StoreLifecycleIntegrationTest {
         var proxy=new org.springframework.aop.framework.ProxyFactory(visits);
         proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
                 tx.getTransactionManager(),new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
-        return new StoreWorkService(pools,(StoreVisitStore)proxy.getProxy(),lifecycle,null,Clock.fixed(t.plusSeconds(600),ZoneOffset.UTC),policy);
+        return new StoreWorkService(pools,(StoreVisitStore)proxy.getProxy(),lifecycle,null,Clock.fixed(t.plusSeconds(600),ZoneOffset.UTC),policy,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
     }
     private StorePoiClient conversionFixture(){
         var poi=mock(StorePoiClient.class);

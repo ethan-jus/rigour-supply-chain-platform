@@ -84,6 +84,11 @@ public final class SalesWorkManagementController {
     public ApiResponse<com.rigour.sales.api.v1.model.VisitRecordingPlayback> playback(@PathVariable("visitId") UUID visitId) {
         return ApiResponse.success(service.preparePlayback(visitId));
     }
+    @GetMapping(SalesWorkManagementApi.REVIEW_RECORDINGS_PATH + "/playback/{version}/reviewed")
+    public ApiResponse<Boolean> playbackReviewed(@PathVariable("visitId") UUID visit, @PathVariable("version") String version,
+            @RequestParam("since") java.time.Instant since) {
+        return ApiResponse.success(service.playedForReview(visit, version, since));
+    }
     @GetMapping(SalesWorkManagementApi.REVIEW_RECORDINGS_PATH + "/playback/{version}")
     public ResponseEntity<byte[]> playbackContent(@PathVariable("visitId") UUID visitId,@PathVariable("version") String version) {
         var content=service.reviewRecording(visitId,version);

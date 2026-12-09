@@ -1,22 +1,113 @@
 package com.rigour.sales.domain;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Versioned CAM++ matching; similarity is not a probability or a visit verdict. */
 public final class VoiceIdentity {
+    private static final double SAME_VISIT_VOICE = 0.65;
+    private static final double DIRECT_MATCH = 0.65;
+    private static final double VISIT_VOICE_MARGIN = 0.10;
     private VoiceIdentity() {}
+    public interface Observation {
+        int id();
+        List<Double> embedding();
+        List<List<Double>> samples();
+    }
+
+    public static Map<Integer,Integer> matchVisit(List<? extends Observation> voices, List<List<Double>> registry) {
+        var usable = voices.stream().filter(v -> valid(v.embedding())).toList();
+        var candidates = new HashMap<Integer,Integer>();
+        var potential = new HashMap<Integer,Integer>();
+        for (var voice : usable) {
+            var group = rank(voice.embedding(), registry);
+            if (group.canUseTurns()) potential.put(voice.id(), group.index());
+            var employee = match(voice.embedding(), voice.samples(), registry, group);
+            if (employee != null) candidates.put(voice.id(), employee);
+        }
+        var confirmed = new HashMap<Integer,Integer>();
+        for (var voice : usable) {
+            var employee = candidates.get(voice.id());
+            if (employee == null) continue;
+            var distinct = usable.stream().filter(v -> v.id() != voice.id()
+                    && similarity(voice.embedding(), v.embedding()) < SAME_VISIT_VOICE).toList();
+            // Two acoustically different people in this visit cannot both be the same employee.
+            if (distinct.stream().anyMatch(v -> employee.equals(candidates.get(v.id())))) continue;
+            // A second voice can be a close rival even if it lacks two turns for its own name match.
+            var reference = registry.get(employee);
+            double score = similarity(voice.embedding(), reference);
+            if (score < DIRECT_MATCH && distinct.stream().anyMatch(v -> employee.equals(potential.get(v.id()))
+                    && score - similarity(v.embedding(), reference) < VISIT_VOICE_MARGIN)) continue;
+            // In a monologue, a pooled borderline score has no other local voice for contrast.
+            if (distinct.isEmpty() && !voice.samples().isEmpty()
+                    && voice.samples().stream().noneMatch(turn -> employee.equals(match(turn, registry)))) continue;
+            confirmed.put(voice.id(), employee);
+        }
+        return confirmed;
+    }
     public static boolean valid(List<Double> vector) {
         if(vector==null || vector.size()!=192 || vector.stream().anyMatch(v->v==null||!Double.isFinite(v)))return false;
         return Math.abs(vector.stream().mapToDouble(v->v*v).sum()-1)<0.05;
     }
-    public static Integer match(List<Double> enrolled,List<List<Double>> speakers) {
-        if(!valid(enrolled))return null;
-        double best=-1,second=-1;Integer selected=null;
-        for(int i=0;i<speakers.size();i++) {
-            var vector=speakers.get(i);if(!valid(vector))continue;
-            double score=0;for(int j=0;j<192;j++)score+=enrolled.get(j)*vector.get(j);
-            if(score>best){second=best;best=score;selected=i;}else second=Math.max(second,score);
+    public static Integer match(List<Double> voice, List<List<Double>> registry) {
+        return match(voice, List.of(), registry);
+    }
+
+    public static Integer match(List<Double> voice, List<List<Double>> samples, List<List<Double>> registry) {
+        if (!valid(voice)) return null;
+        return match(voice, samples, registry, rank(voice, registry));
+    }
+
+    private static Integer match(List<Double> voice, List<List<Double>> samples, List<List<Double>> registry, Ranking group) {
+        if (group.confident(DIRECT_MATCH, 0.15)) return group.index();
+        // Across microphones a single borderline score cannot name an employee.
+        // Require a clear runner-up margin and agreement from two independent clean turns.
+        if (!group.canUseTurns() || samples == null || samples.size() != 2) return null;
+        var first = samples.get(0);
+        var second = samples.get(1);
+        if (!valid(first) || !valid(second)) return null;
+        double agreement = similarity(first, second);
+        if (agreement < SAME_VISIT_VOICE || agreement >= 0.995) return null;
+        for (var turn : samples) {
+            if (similarity(voice, turn) < SAME_VISIT_VOICE) return null;
+            var individual = rank(turn, registry);
+            if (individual.index() != group.index() || !individual.confident(0.40, 0.15)) return null;
         }
-        return best>=0.65 && best-second>=0.15?selected:null;
+        return group.index();
+    }
+
+    private static double similarity(List<Double> first, List<Double> second) {
+        double score = 0;
+        for (int i = 0; i < first.size(); i++) score += first.get(i) * second.get(i);
+        return score;
+    }
+
+    private record Ranking(int index, int candidates, double best, double second) {
+        boolean canUseTurns() {
+            return candidates >= 2 && confident(0.48, 0.20);
+        }
+        boolean confident(double minimum, double margin) {
+            return index >= 0 && best >= minimum && best - second >= margin;
+        }
+    }
+
+    private static Ranking rank(List<Double> voice, List<List<Double>> registry) {
+        int index = -1, candidates = 0;
+        double best = -1, second = -1;
+        for (int i = 0; i < registry.size(); i++) {
+            var reference = registry.get(i);
+            if (!valid(reference)) continue;
+            candidates++;
+            double score = similarity(voice, reference);
+            if (score > best) {
+                second = best;
+                best = score;
+                index = i;
+            } else {
+                second = Math.max(second, score);
+            }
+        }
+        return new Ranking(index, candidates, best, second);
     }
 }

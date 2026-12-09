@@ -20,6 +20,33 @@ class AacAdtsRecordingMediaVerifierTest {
             new AacAdtsRecordingMediaVerifier(new SalesRecordingProperties());
 
     @Test
+    void identifiesDigitalSilenceInACompleteFiveMinuteSave() {
+        var full = verifier.verify("audio/aac", RecordingMediaSamples.silentAdts(4685));
+        assertThat(full.status()).isEqualTo("VERIFIED");
+        assertThat(full.observedDurationMs()).isEqualTo(299840);
+        assertThat(full.signal().entirelySilent()).isTrue();
+        assertThat(full.signal().silentDurationMs()).isEqualTo(299840);
+        assertThat(full.decodedContentHash()).isEqualTo("pcm-sha256-v1:39e05887431f5c505dcb4cf9be1bc809ba49a3be83c2c87309372f0729a723c7");
+    }
+
+    @Test
+    void countsOnlySilentFramesBeforeAndAfterQuietSound() throws Exception {
+        // Three seconds at 16 kHz, a -60 dBFS tone only between seconds one and two.
+        try (var sample = getClass().getResourceAsStream("/media/quiet-tone-and-silence.adts")) {
+            var decoded = verifier.verify("audio/aac", java.util.Objects.requireNonNull(sample).readAllBytes());
+            assertThat(decoded.signal().entirelySilent()).isFalse();
+            assertThat(decoded.signal().ranges()).hasSize(2);
+            assertThat(decoded.signal().ranges().getFirst().startMs()).isZero();
+            assertThat(decoded.signal().ranges().getFirst().endMs()).isBetween(850L, 1100L);
+            assertThat(decoded.signal().ranges().getLast().startMs()).isBetween(1960L, 2300L);
+            assertThat(decoded.signal().ranges().getLast().endMs()).isEqualTo(decoded.observedDurationMs());
+        }
+        var m4a = verifier.verify("audio/mp4", RecordingMediaSamples.m4a());
+        assertThat(m4a.signal()).isNotNull();
+        assertThat(m4a.signal().entirelySilent()).isFalse();
+    }
+
+    @Test
     void fixtureBytesRemainCompleteAndPinned() throws Exception {
         assertThat(RecordingMediaSamples.adts()).hasSize(RecordingMediaSamples.ADTS_SIZE);
         assertThat(sha256(RecordingMediaSamples.adts())).isEqualTo(RecordingMediaSamples.ADTS_SHA256);

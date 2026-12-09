@@ -15,6 +15,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.application.service.StoreScope;
@@ -510,6 +511,17 @@ class JdbcStorePoolStoreTest {
         inTx(()->service.resubmit(id,replacement,jpg));
         assertThat(store.storefrontPhoto(reviewer,id).bytes()).isEqualTo(jpg);
         assertThatThrownBy(()->inTx(()->service.resubmit(id,replacement,png))).isInstanceOf(StateConflictException.class);
+        var withPhoto = store.lead(creator,id);
+        var returned = inTx(() -> store.review(reviewer,id,new Review(UUID.randomUUID().toString(),withPhoto.revision(),false,"移除误选图片")));
+        var correction = new Resubmit(returned.revision(),new LeadCommand(UUID.randomUUID().toString(),c.name(),fixed.address(),
+                c.areaCode(),c.longitude(),c.latitude(),null,c.storeTypeCode(),"GCJ02"));
+        var payload = json.writeValueAsString(correction);
+        mvc.perform(put(base+"/"+id+"/without-photo").contentType("application/json").content(payload))
+                .andExpect(status().isOk());
+        assertThat(store.lead(creator,id).hasStorefrontPhoto()).isFalse();
+        assertThat(store.storefrontPhoto(reviewer,id)).isNull();
+        assertThat(inTx(() -> service.resubmitWithoutPhoto(id,correction)).revision()).isEqualTo(returned.revision()+1);
+        assertThatThrownBy(() -> inTx(() -> service.resubmit(id,correction))).isInstanceOf(StateConflictException.class);
         assertThatThrownBy(()->service.submit(c,new byte[]{1,2,3})).isInstanceOf(RequestValidationException.class);
     }
 

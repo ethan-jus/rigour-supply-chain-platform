@@ -307,7 +307,10 @@ public class StorePoolService {
     }
     public Lead resubmit(String id, Resubmit command, byte[] image) {
         var scope = validateResubmission(id,command);
-        return store.resubmit(scope,id,command,StorefrontPhoto.fromUpload(image));
+        return store.resubmit(scope,id,command,StorefrontPhoto.fromUpload(image),false);
+    }
+    public Lead resubmitWithoutPhoto(String id, Resubmit command) {
+        return store.resubmit(validateResubmission(id,command),id,command,null,true);
     }
     private StoreScope validateResubmission(String id, Resubmit c) {
         id(id);if(c.revision()<1||c.proposal()==null)throw new RequestValidationException("提报版本无效");

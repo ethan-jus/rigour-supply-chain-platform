@@ -35,6 +35,15 @@ public final class RecordingMediaSamples {
         return Base64.getDecoder().decode(ADTS);
     }
 
+    /** FFmpeg AAC-LC 16 kHz mono frame, 1024 samples of digital silence (64 ms). */
+    public static byte[] silentAdts(int frames) {
+        byte[] frame = java.util.HexFormat.of().parseHex("fff16040017ffc01182007");
+        byte[] content = new byte[Math.multiplyExact(frames, frame.length)];
+        for (int offset = 0; offset < content.length; offset += frame.length)
+            System.arraycopy(frame, 0, content, offset, frame.length);
+        return content;
+    }
+
     public static byte[] m4a() {
         return Base64.getDecoder().decode(M4A);
     }

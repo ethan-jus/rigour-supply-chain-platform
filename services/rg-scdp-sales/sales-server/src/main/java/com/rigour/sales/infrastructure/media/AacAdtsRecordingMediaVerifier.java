@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import net.sourceforge.jaad.aac.AACException;
 import org.jcodec.codecs.aac.AACDecoder;
@@ -226,7 +228,7 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             log.warn("ADTS duration mismatch: frames={}, containerMs={}, decodedMs={}", expectedFrameCount, structuralDurationMs, decoded.durationMs());
             return Verification.invalid("AAC_DECODE_DURATION_MISMATCH");
         }
-        return Verification.verified(decoded.durationMs(), "audio/aac", decoded.contentHash());
+        return decoded.verified(decoded.durationMs(), "audio/aac");
     }
 
     private Verification decodeIsoBmff(byte[] bytes, IsoBmffTiming timing) {
@@ -292,13 +294,13 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             }
             long decodedDurationMs = decoded.durationMs();
             if (durationMatches(structuralDurationMs, decodedDurationMs)) {
-                return Verification.verified(decodedDurationMs, "audio/m4a", decoded.contentHash());
+                return decoded.verified(decodedDurationMs, "audio/m4a");
             }
             // A short final stts sample changes presentation time, but the full AAC packet decodes.
             if (timing.sampleCount() == declaredFrames && decodedDurationMs > structuralDurationMs
                     && timing.untrimmedDurationMs() > structuralDurationMs
                     && durationMatches(timing.untrimmedDurationMs(), decodedDurationMs)) {
-                return Verification.verified(structuralDurationMs, "audio/m4a", decoded.contentHash());
+                return decoded.verified(structuralDurationMs, "audio/m4a");
             }
             // Device muxers stamp presentation time independently from AAC's fixed packet clock.
             // Require every declared packet, cap drift at one decoded packet and 1% of the clip,
@@ -306,8 +308,7 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             long clockDifference = Math.abs(decodedDurationMs - structuralDurationMs);
             if (timing.sampleCount() == declaredFrames && clockDifference * declaredFrames <= decodedDurationMs
                     && clockDifference * 100 <= Math.min(decodedDurationMs, structuralDurationMs)) {
-                return Verification.verified(Math.min(decodedDurationMs, structuralDurationMs), "audio/m4a",
-                        decoded.contentHash());
+                return decoded.verified(Math.min(decodedDurationMs, structuralDurationMs), "audio/m4a");
             }
             log.warn("M4A duration mismatch: frames={}, containerMs={}, untrimmedMs={}, decodedMs={}",
                     declaredFrames, structuralDurationMs, timing.untrimmedDurationMs(), decodedDurationMs);
@@ -586,6 +587,8 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
         private AudioFormat format;
         private int frameCount;
         private long sampleFrames;
+        private long silentStartMs = -1;
+        private final List<SilentRange> silentRanges = new ArrayList<>();
         private final MessageDigest contentDigest = sha256();
 
         boolean accept(AudioBuffer audio) {
@@ -621,6 +624,7 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
                     || frameCount >= MAX_DECODED_FRAMES) {
                 return false;
             }
+            long frameStartMs = durationMs();
             try {
                 sampleFrames = Math.addExact(sampleFrames, pcmFrames);
             } catch (ArithmeticException error) {
@@ -628,7 +632,13 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             }
             if (AacAdtsRecordingMediaVerifier.durationMs(sampleFrames, current.getSampleRate())
                     > MAX_DECODED_DURATION_MS) return false;
-            contentDigest.update(audio.getData().duplicate());
+            ByteBuffer pcm = audio.getData();
+            if (current.isSigned() && allZero(pcm.duplicate())) {
+                if (silentStartMs < 0) silentStartMs = frameStartMs;
+            } else {
+                closeSilence(frameStartMs);
+            }
+            contentDigest.update(pcm.duplicate());
             frameCount++;
             return true;
         }
@@ -641,9 +651,23 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
             return AacAdtsRecordingMediaVerifier.durationMs(sampleFrames, format.getSampleRate());
         }
 
-        String contentHash() {
-            if (frameCount == 0) throw new IllegalStateException("未解码音频无内容指纹");
-            return "pcm-sha256-v1:" + HexFormat.of().formatHex(contentDigest.digest());
+        private static boolean allZero(ByteBuffer pcm) {
+            while (pcm.remaining() >= Long.BYTES) if (pcm.getLong() != 0) return false;
+            while (pcm.hasRemaining()) if (pcm.get() != 0) return false;
+            return true;
+        }
+
+        private void closeSilence(long endMs) {
+            if (silentStartMs >= 0 && endMs > silentStartMs) silentRanges.add(new SilentRange(silentStartMs, endMs));
+            silentStartMs = -1;
+        }
+
+        Verification verified(long mediaDurationMs, String type) {
+            closeSilence(mediaDurationMs);
+            var ranges = silentRanges.stream().filter(r -> r.startMs() < mediaDurationMs)
+                    .map(r -> new SilentRange(r.startMs(), Math.min(r.endMs(), mediaDurationMs))).toList();
+            String hash = "pcm-sha256-v1:" + HexFormat.of().formatHex(contentDigest.digest());
+            return Verification.verified(mediaDurationMs, type, hash, format.isSigned() ? ranges : null);
         }
     }
 }

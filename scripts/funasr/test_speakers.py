@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 import numpy as np
-from speakers import SpeakerDiarizer, assign_speakers, exclusive_turns, validate_profiles, confident_match
+from speakers import SpeakerDiarizer, assign_speakers, exclusive_turns, validate_profiles, confident_match, OVERLAP
 
 
 def voice(index):
@@ -42,6 +42,24 @@ class SpeakerTest(unittest.TestCase):
         turns=[SimpleNamespace(start=0,end=3,speaker=0),SimpleNamespace(start=2,end=4,speaker=1)]
         self.assertEqual(exclusive_turns(turns,4000),[(0,2000,0),(2000,3000,None),(3000,4000,1)])
 
+    def test_clean_unclustered_and_overlapping_audio_reach_transcription_as_different_spans(self):
+        diarizer = SpeakerDiarizer.__new__(SpeakerDiarizer)
+        diarizer.diarizer = Mock()
+        diarizer.diarizer.process.return_value.sort_by_start_time.return_value = [
+            SimpleNamespace(start=0,end=1,speaker=0), SimpleNamespace(start=.5,end=1.5,speaker=1)]
+        turns, profiles = diarizer.segments(np.zeros(24000), [])
+        self.assertEqual(turns, [(0,500,None),(500,1000,OVERLAP),(1000,1500,None)])
+        self.assertEqual(profiles, [])
+
+    def test_adjacent_unknown_people_keep_their_boundary_for_acoustic_context(self):
+        diarizer = SpeakerDiarizer.__new__(SpeakerDiarizer)
+        diarizer.diarizer = Mock()
+        diarizer.diarizer.process.return_value.sort_by_start_time.return_value = [
+            SimpleNamespace(start=0,end=1,speaker=0), SimpleNamespace(start=1,end=2,speaker=1)]
+        turns, profiles = diarizer.segments(np.zeros(32000), [])
+        self.assertEqual(turns, [(0,1000,None),(1000,2000,None)])
+        self.assertEqual(profiles, [])
+
     def segment_vectors(self, vectors, durations=None, labels=None):
         diarizer = SpeakerDiarizer.__new__(SpeakerDiarizer)
         turns = [SimpleNamespace(start=i*5, end=i*5+(durations[i] if durations else 4), speaker=labels[i] if labels else i) for i in range(len(vectors))]
@@ -71,6 +89,14 @@ class SpeakerTest(unittest.TestCase):
         turns, profiles = self.segment_vectors([voice(0), repeat])
         self.assertEqual([t[2] for t in turns], [0, 0])
         self.assertEqual(len(profiles), 1)
+        self.assertEqual(len(profiles[0]["samples"]), 2)
+        _, continued = assign_speakers({9:voice(1)}, profiles)
+        self.assertEqual(continued[0]["samples"], profiles[0]["samples"])
+
+    def test_a_duplicate_turn_or_a_short_fragment_is_not_independent_name_evidence(self):
+        for second, durations in [(voice(0), [4, 4]), (voice(0)*0.8+voice(1)*0.6, [4, 1.6])]:
+            _, profiles = self.segment_vectors([voice(0), second], durations)
+            self.assertEqual(len(profiles[0]["samples"]), 1)
 
     def test_intermediate_voice_cannot_chain_two_distinct_identities(self):
         # Both adjacent pairs score 0.8, but the endpoints score only 0.28.
@@ -82,6 +108,9 @@ class SpeakerTest(unittest.TestCase):
     def test_invalid_or_nonfinite_context_is_rejected(self):
         for profiles in [[{'id':1,'embedding':voice(0).tolist()}], [{'id':0,'embedding':[float('nan')]*192}], [{}]]:
             with self.assertRaises(ValueError): validate_profiles(profiles)
+        for samples in [[voice(0).tolist()]*3, [[float('nan')]*192], [[0.0]], ""]:
+            with self.assertRaises(ValueError):
+                validate_profiles([{"id":0, "embedding":voice(0).tolist(), "samples":samples}])
 
     def test_brief_noise_does_not_create_c_but_sustained_third_voice_does(self):
         turns, profiles = self.segment_vectors([voice(0),voice(1),voice(2),voice(3)], [4,4,1.6,2.9])
@@ -107,5 +136,15 @@ class SpeakerTest(unittest.TestCase):
         # Short responses at a turn boundary have no interior support.
         self.assertIsNone(diarizer.identify(np.zeros(8000),profiles))
         self.assertEqual(diarizer.identify(np.zeros(8000),profiles,0),0)
+
+    def test_phrase_can_use_two_supporting_turns_but_not_one_outlier(self):
+        probe = voice(0)
+        center = probe * 0.60 + voice(1) * 0.80
+        first = probe * 0.80 + voice(1) * 0.60
+        second = probe * 0.75 + voice(1) * np.sqrt(1-0.75**2)
+        profile = {"id":0, "embedding":center, "samples":[first, second]}
+        self.assertEqual(confident_match(probe, [profile], use_turns=True), 0)
+        profile["samples"] = [first, center]
+        self.assertIsNone(confident_match(probe, [profile], use_turns=True))
 
 if __name__ == '__main__': unittest.main()

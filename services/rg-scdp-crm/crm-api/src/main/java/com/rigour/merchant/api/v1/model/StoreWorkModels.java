@@ -13,7 +13,9 @@ public final class StoreWorkModels {
     public record SubmitVisit(long revision, String resultSummary, List<String> photoRefs) {}
     public record CancelVisit(long revision,String reason) {}
     public record InvalidateVisit(long revision, String reason) {}
-    public record ReviewVisit(long revision, String decision, String reason) {}
+    public record ReviewVisit(long revision, String decision, String reason, String reviewedRecordingVersion) {
+        public ReviewVisit(long revision, String decision, String reason) { this(revision, decision, reason, null); }
+    }
     public record Visit(String id, String storeId, String ownershipId, String salespersonId,
             String status, Instant visitedAt, Instant submittedAt, Instant qualifiedAt,
             String resultSummary, String reviewReason, long revision, Long storeVisitNo,

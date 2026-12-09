@@ -37,9 +37,9 @@ public final class SalesWorkEvidenceController {
             @RequestParam("captureSource") String captureSource,
             @RequestParam(value = "capturedAt", required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant capturedAt,
-            @RequestParam("longitude") BigDecimal longitude,
-            @RequestParam("latitude") BigDecimal latitude,
-            @RequestParam("accuracyMeters") BigDecimal accuracyMeters) {
+            @RequestParam(value = "longitude", required = false) BigDecimal longitude,
+            @RequestParam(value = "latitude", required = false) BigDecimal latitude,
+            @RequestParam(value = "accuracyMeters", required = false) BigDecimal accuracyMeters) {
         return ApiResponse.success(service.uploadStorefrontPhoto(visitId, file, clientEvidenceId,
                 captureSource, capturedAt, longitude, latitude, accuracyMeters));
     }

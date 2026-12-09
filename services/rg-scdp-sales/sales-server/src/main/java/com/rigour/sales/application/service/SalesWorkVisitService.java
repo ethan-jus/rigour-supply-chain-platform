@@ -372,6 +372,7 @@ public class SalesWorkVisitService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_TARGET_INVALID));
         double distance = distanceMeters(command.location().longitude(), command.location().latitude(),
                 target.longitude(), target.latitude());
+        // 手动完成时保留实际离店距离供风控查看。自动离店另按离店阈值触发。
         if (automatic) {
             if (!"APP_NATIVE".equals(command.location().source()) || command.location().accuracyMeters()==null
                     || command.location().accuracyMeters().signum()<=0) throw new BusinessException(ErrorCode.SALES_LOCATION_INVALID);
@@ -379,11 +380,6 @@ public class SalesWorkVisitService {
                 throw new BusinessException(ErrorCode.SALES_VISIT_OUTSIDE_RADIUS,"尚未确认离开门店范围",List.of());
             if (command.clientOccurredAt().isBefore(visit.checkedInAt()) || command.clientOccurredAt().isAfter(receivedAt.plusSeconds(60)))
                 throw badRequest("自动离店时间不在本次拜访范围内");
-        } else if (BigDecimal.valueOf(distance)
-                .compareTo(BigDecimal.valueOf(policy.checkInRadiusMeters())) > 0) {
-            throw new BusinessException(ErrorCode.SALES_VISIT_OUTSIDE_RADIUS,
-                    "当前位置距离目标 " + Math.round(distance) + " 米，超过规则允许的 "
-                            + policy.checkInRadiusMeters() + " 米", List.of());
         }
 
         Instant checkedOutAt=automatic && command.clientOccurredAt().isBefore(receivedAt) ? command.clientOccurredAt() : receivedAt;

@@ -25,6 +25,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -38,7 +39,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 现场门头照证据用例。客户端只能通过飞书相机入口采集；服务端校验字节、时间、位置、围栏和幂等。
+ * 现场门头照证据用例。服务端校验采集来源、图片、拍摄时间和幂等标识。到店范围在开始拜访时核对。
  * captureSource 不是设备级密码学证明，照片是否真正包含门头仍需后续图像分析或主管抽检。
  */
 @Service
@@ -87,7 +88,7 @@ public class SalesWorkEvidenceService {
         if (properties.getMaxPhotoBytes() <= 0 || file.getSize() > properties.getMaxPhotoBytes()) {
             throw invalid("门头照片超过大小限制 " + properties.getMaxPhotoBytes() + " 字节");
         }
-        validateCoordinates(longitude, latitude, accuracyMeters);
+
         Instant receivedAt = clock.instant();
         SalesWorkContextService.SalesIdentity identity = contextService.resolveIdentity(caller, receivedAt);
         VisitSnapshot visit = visitRepository.findVisit(caller.tenantId(), identity.profile().id(), visitId)
@@ -98,17 +99,21 @@ public class SalesWorkEvidenceService {
         }
         if (!"FILE_IMPORT".equals(captureSource)) validateCaptureTime(visit, capturedAt, receivedAt);
         else if(capturedAt!=null) throw invalid("相册导入不能声明现场拍摄时间");
-        VisitTargetSnapshot target = visitRepository.findTargetSnapshot(caller.tenantId(), visitId)
-                .orElseThrow(() -> invalid("拜访目标快照不存在"));
         var policy = queryRepository.findVisitPolicy(caller.tenantId(), visit.visitPolicyVersionId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_POLICY_NOT_FOUND));
         SalesCapturePolicyChecks.photo(policy,captureSource);
-        SalesCapturePolicyChecks.location(policy,accuracyMeters);
-        double distance = distanceMeters(longitude, latitude, target.longitude(), target.latitude());
-        if (distance > policy.checkInRadiusMeters()) {
-            throw new BusinessException(ErrorCode.SALES_VISIT_OUTSIDE_RADIUS,
-                    "拍照位置距离门店 " + Math.round(distance) + " 米，超过规则允许的 "
-                            + policy.checkInRadiusMeters() + " 米", List.of());
+        BigDecimal distance = null;
+        if (validLocation(longitude, latitude)) {
+            VisitTargetSnapshot target = visitRepository.findTargetSnapshot(caller.tenantId(), visitId).orElse(null);
+            if (target != null && target.longitude() != null && target.latitude() != null) {
+                distance = BigDecimal.valueOf(distanceMeters(longitude, latitude, target.longitude(), target.latitude()));
+            }
+            if (accuracyMeters != null && (accuracyMeters.signum() < 0
+                    || accuracyMeters.compareTo(new BigDecimal("999999.99")) > 0)) accuracyMeters = null;
+        } else {
+            longitude = null;
+            latitude = null;
+            accuracyMeters = null;
         }
 
         var photo = SalesPhotoFile.read(file, properties);
@@ -141,7 +146,7 @@ public class SalesWorkEvidenceService {
         try {
             evidenceRepository.insertStorefrontPhoto(evidenceId, caller.tenantId(), visitId,
                     normalizedClientId, objectKey, mediaType, bytes.length, hash, captureSource,
-                    capturedAt, longitude, latitude, accuracyMeters, BigDecimal.valueOf(distance),
+                    capturedAt, longitude, latitude, accuracyMeters, distance,
                     caller.userId(), receivedAt);
         } catch (DataIntegrityViolationException duplicate) {
             var concurrent = evidenceRepository.findPhotoByClientEvidenceId(
@@ -194,16 +199,10 @@ public class SalesWorkEvidenceService {
         if (capturedAt.isAfter(latest)) throw invalid("门头照拍摄时间超出本次拜访范围");
     }
 
-    private static void validateCoordinates(
-            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters) {
-        if (longitude == null || latitude == null || accuracyMeters == null
-                || longitude.compareTo(BigDecimal.valueOf(-180)) < 0
-                || longitude.compareTo(BigDecimal.valueOf(180)) > 0
-                || latitude.compareTo(BigDecimal.valueOf(-90)) < 0
-                || latitude.compareTo(BigDecimal.valueOf(90)) > 0
-                || accuracyMeters.signum() < 0) {
-            throw invalid("门头照定位无效");
-        }
+    private static boolean validLocation(BigDecimal longitude, BigDecimal latitude) {
+        return longitude != null && latitude != null
+                && longitude.abs().compareTo(BigDecimal.valueOf(180)) <= 0
+                && latitude.abs().compareTo(BigDecimal.valueOf(90)) <= 0;
     }
 
     private static double distanceMeters(
@@ -226,13 +225,14 @@ public class SalesWorkEvidenceService {
     }
 
     private void appendAudit(
-            CallerIdentity caller, UUID visitId, UUID evidenceId, long size, double distance) {
+            CallerIdentity caller, UUID visitId, UUID evidenceId, long size, BigDecimal distance) {
+        Map<String, String> details = new HashMap<>();
+        details.put("evidenceId", evidenceId.toString());
+        details.put("objectSizeBytes", Long.toString(size));
+        if (distance != null) details.put("distanceMeters", Long.toString(Math.round(distance.doubleValue())));
         auditSink.append(new AuditEvent(caller.tenantId().toString(), RequestContext.getRequestId(),
                 caller.userId().toString(), "SALES_STOREFRONT_PHOTO_UPLOADED", "SALES_VISIT",
-                visitId.toString(), Map.of(
-                "evidenceId", evidenceId.toString(),
-                "objectSizeBytes", Long.toString(size),
-                "distanceMeters", Long.toString(Math.round(distance))),
+                visitId.toString(), details,
                 OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)));
     }
 

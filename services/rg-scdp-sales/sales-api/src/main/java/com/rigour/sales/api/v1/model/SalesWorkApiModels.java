@@ -229,7 +229,8 @@ public final class SalesWorkApiModels {
 
     public record RecordingClipView(
             UUID clipId, UUID sessionId, String clientClipId, int clipIndex, long objectSizeBytes,
-            Long clientDurationMs, String uploadStatus, Instant createdAt, Long durationMs, boolean durationEstimated) {
+            Long clientDurationMs, String uploadStatus, Instant createdAt, Long durationMs, boolean durationEstimated,
+            String verifyStatus, Long verifiedDurationMs, Long silentDurationMs) {
     }
 
     /** 短录音只登记审计元数据，不保存音频字节，也不计入有效录音时长。 */
@@ -246,7 +247,7 @@ public final class SalesWorkApiModels {
             UUID sessionId, UUID visitId, String status, String evidenceStatus, int clipCount,
             long uploadedTotalDurationMs, long verifiedTotalDurationMs,
             boolean recordingEnabled, int minimumRecordingSeconds, int minimumClipSeconds,
-            List<RecordingClipView> clips) {
+            List<RecordingClipView> clips, boolean duplicateAudioDetected, RecordingSilence silence) {
         public RecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
         }

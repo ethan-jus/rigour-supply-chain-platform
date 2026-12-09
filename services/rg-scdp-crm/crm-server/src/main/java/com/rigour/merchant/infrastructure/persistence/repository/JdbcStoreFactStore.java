@@ -57,8 +57,11 @@ public class JdbcStoreFactStore implements StoreFactStore {
             if(policies.isEmpty()) throw new StateConflictException("历史拜访政策尚未迁入 CRM");
             policy=json.readValue(policies.getFirst().get("policy_json").toString(),Policy.class);
         }
-        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,policy_snapshot=COALESCE(policy_snapshot,?) WHERE tenant_id=? AND id=?",
-                e.revision(),ts(e.checkedAt()),json.writeValueAsString(policy),e.tenantId(),e.visitId());
+        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,policy_snapshot=COALESCE(policy_snapshot,?),recording_silent_duration_ms=COALESCE(?,recording_silent_duration_ms) WHERE tenant_id=? AND id=?",
+                e.revision(),ts(e.checkedAt()),json.writeValueAsString(policy),e.silentDurationMs(),e.tenantId(),e.visitId());
+        if (e.silentDurationMs() != null && e.silentDurationMs() > 0)
+            jdbc.update("UPDATE crm_visit_appeal SET recording_review_required=1 WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND recording_review_required=0",
+                    e.tenantId(), e.visitId());
         if(e.cancelledAt()!=null && !"CANCELLED".equals(v.get("review_source"))) {
             if(!"IN_PROGRESS".equals(v.get("status_code")) || v.get("submitted_at")!=null)
                 throw new StateConflictException("已提交拜访不能被取消事件覆盖");
@@ -81,7 +84,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
             fieldwork.apply(e,now);
         }
         if(Set.of("MANUAL","RISK","CANCELLED").contains(Objects.toString(v.get("review_source"),""))) return;
-        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",Integer.class,e.tenantId(),e.visitId())>0)return;
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND COALESCE(original_reason,'')<>'RECORDING_SILENCE'",Integer.class,e.tenantId(),e.visitId())>0)return;
         // A result submitted before checkout is already pending review; keep that
         // receipt so a later capture heartbeat cannot make the cycle look idle.
         if(e.submittedAt()==null) {

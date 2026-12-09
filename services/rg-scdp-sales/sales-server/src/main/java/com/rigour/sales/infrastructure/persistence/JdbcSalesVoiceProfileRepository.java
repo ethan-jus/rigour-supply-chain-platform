@@ -67,7 +67,7 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
             var bank=banks.computeIfAbsent(tenant + ":" + row.get("model"),key->jdbc.queryForList("""
                     SELECT p.sales_profile_id,p.employee_name,p.embedding_json FROM sales_voice_profile p
                     JOIN sales_profile s ON s.tenant_id=p.tenant_id AND s.id=p.sales_profile_id
-                    WHERE p.tenant_id=? AND p.embedding_json IS NOT NULL AND p.model=?
+                    WHERE p.tenant_id=? AND p.embedding_json IS NOT NULL AND p.consented_at IS NOT NULL AND p.model=?
                       AND s.status='ACTIVE' AND s.effective_from<=UTC_TIMESTAMP(6)
                       AND (s.effective_to IS NULL OR s.effective_to>UTC_TIMESTAMP(6))
                     ORDER BY p.sales_profile_id
@@ -75,8 +75,9 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
             var vectors=bank.stream().map(p->java.util.List.of(json.readValue(p.get("embedding_json").toString(),Double[].class))).toList();
             var voices=java.util.List.of(json.readValue(row.get("profiles_json").toString(),SalesSpeechTranscriber.SpeakerProfile[].class));
             var labels=new java.util.LinkedHashMap<String,String>();
+            var matches=com.rigour.sales.domain.VoiceIdentity.matchVisit(voices,vectors);
             for(var voice:voices) {
-                Integer matched=com.rigour.sales.domain.VoiceIdentity.match(voice.embedding(),vectors);
+                Integer matched=matches.get(voice.id());
                 if(matched!=null)labels.put(Integer.toString(voice.id()),bank.get(matched).get("employee_name").toString());
             }
             // Registration/deletion during inference cannot commit names from an obsolete registry.

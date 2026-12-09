@@ -32,6 +32,11 @@ public class StoreLeadPhotoController {
         return ApiResponse.success(service.resubmit(id,decode(command, Resubmit.class),file.getBytes()));
     }
 
+    @PutMapping("/{id}/without-photo")
+    public ApiResponse<Lead> resubmitWithoutPhoto(@PathVariable String id, @RequestBody Resubmit command) {
+        return ApiResponse.success(service.resubmitWithoutPhoto(id, command));
+    }
+
     private <T> T decode(String command, Class<T> type) {
         try {
             T value = json.readValue(command,type);
