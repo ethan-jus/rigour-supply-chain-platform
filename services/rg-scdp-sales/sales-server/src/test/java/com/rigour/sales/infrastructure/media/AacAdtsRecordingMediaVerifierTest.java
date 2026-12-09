@@ -20,6 +20,33 @@ class AacAdtsRecordingMediaVerifierTest {
             new AacAdtsRecordingMediaVerifier(new SalesRecordingProperties());
 
     @Test
+    void identifiesDigitalSilenceInACompleteFiveMinuteSave() {
+        var full = verifier.verify("audio/aac", RecordingMediaSamples.silentAdts(4685));
+        assertThat(full.status()).isEqualTo("VERIFIED");
+        assertThat(full.observedDurationMs()).isEqualTo(299840);
+        assertThat(full.signal().entirelySilent()).isTrue();
+        assertThat(full.signal().silentDurationMs()).isEqualTo(299840);
+        assertThat(full.decodedContentHash()).isEqualTo("pcm-sha256-v1:39e05887431f5c505dcb4cf9be1bc809ba49a3be83c2c87309372f0729a723c7");
+    }
+
+    @Test
+    void countsOnlySilentFramesBeforeAndAfterQuietSound() throws Exception {
+        // Three seconds at 16 kHz, a -60 dBFS tone only between seconds one and two.
+        try (var sample = getClass().getResourceAsStream("/media/quiet-tone-and-silence.adts")) {
+            var decoded = verifier.verify("audio/aac", java.util.Objects.requireNonNull(sample).readAllBytes());
+            assertThat(decoded.signal().entirelySilent()).isFalse();
+            assertThat(decoded.signal().ranges()).hasSize(2);
+            assertThat(decoded.signal().ranges().getFirst().startMs()).isZero();
+            assertThat(decoded.signal().ranges().getFirst().endMs()).isBetween(850L, 1100L);
+            assertThat(decoded.signal().ranges().getLast().startMs()).isBetween(1960L, 2300L);
+            assertThat(decoded.signal().ranges().getLast().endMs()).isEqualTo(decoded.observedDurationMs());
+        }
+        var m4a = verifier.verify("audio/mp4", RecordingMediaSamples.m4a());
+        assertThat(m4a.signal()).isNotNull();
+        assertThat(m4a.signal().entirelySilent()).isFalse();
+    }
+
+    @Test
     void fixtureBytesRemainCompleteAndPinned() throws Exception {
         assertThat(RecordingMediaSamples.adts()).hasSize(RecordingMediaSamples.ADTS_SIZE);
         assertThat(sha256(RecordingMediaSamples.adts())).isEqualTo(RecordingMediaSamples.ADTS_SHA256);
@@ -37,7 +64,23 @@ class AacAdtsRecordingMediaVerifierTest {
 
         assertThat(result.status()).isEqualTo("VERIFIED");
         assertThat(result.observedDurationMs()).isBetween(50L, 150L);
-        assertThat(result.decodedContentHash()).startsWith("pcm-sha256-v1:").hasSize(78);
+        assertThat(result.decodedContentHash()).isEqualTo(
+                "pcm-sha256-v1:0f8063e278b14d040eebdf543a5bb2da92879bf1c492404ebe3f1338c489c1a5");
+    }
+
+    @Test
+    void decodesLargestLegalSpectralCoefficientWithoutMaskingInvalidFrames() throws Exception {
+        // One complete 16 kHz AAC-LC frame from a synthetic FFmpeg recording.
+        try (var sample = getClass().getResourceAsStream("/media/aac-lc-max-escape.adts")) {
+            byte[] frame = java.util.Objects.requireNonNull(sample).readAllBytes();
+            var verified = verifier.verify("audio/aac", frame);
+            assertThat(verified.status()).isEqualTo("VERIFIED");
+            assertThat(verified.observedDurationMs()).isEqualTo(64L);
+            assertThat(verifier.verify("audio/aac", Arrays.copyOf(frame, frame.length - 1)).status())
+                    .isEqualTo("INVALID");
+            assertThat(verifier.verify("audio/aac", zeroFramePayload(frame.clone(), 0)).status())
+                    .isEqualTo("INVALID");
+        }
     }
 
     @Test
@@ -80,7 +123,7 @@ class AacAdtsRecordingMediaVerifierTest {
                 .decodedContentHash();
 
         for (String mediaType : new String[] {
-                "audio/aac", "audio/m4a", "audio/mp4", "application/octet-stream"}) {
+                "audio/aac", "audio/m4a", "audio/x-m4a", "audio/mp4", "application/octet-stream"}) {
             var result = verifier.verify(mediaType, bytes);
             assertThat(result.status()).as("%s: %s", mediaType, result).isEqualTo("VERIFIED");
             assertThat(result.detectedMediaType()).as(mediaType).isEqualTo("audio/m4a");

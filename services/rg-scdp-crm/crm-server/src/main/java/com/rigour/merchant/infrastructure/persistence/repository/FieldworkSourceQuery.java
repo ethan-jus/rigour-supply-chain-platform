@@ -90,8 +90,10 @@ GROUP BY r.employee_id,person ORDER BY added
             args.addValue("visits", query.visits());
             jdbc.query(
                     "SELECT"
-                        + " id,status_code,validation_policy_version,review_reason,CAST(JSON_UNQUOTE(JSON_EXTRACT(policy_snapshot,'$.minimumDwellMinutes'))"
-                        + " AS UNSIGNED) FROM crm_visit WHERE tenant_id=:tenant AND id IN"
+                        + " v.id," + StoreVisitDisplaySql.STATE + ",v.validation_policy_version,v.review_reason,CAST(JSON_UNQUOTE(JSON_EXTRACT(v.policy_snapshot,'$.minimumDwellMinutes'))"
+                        + " AS UNSIGNED), (SELECT IF(a.status='PENDING','PENDING',a.decision) FROM crm_visit_appeal a"
+                        + " WHERE a.tenant_id=v.tenant_id AND a.visit_id=v.id AND a.recording_review_required=1"
+                        + " ORDER BY a.submitted_at DESC,a.id DESC LIMIT 1) FROM crm_visit v WHERE v.tenant_id=:tenant AND v.id IN"
                         + " (:visits)",
                     args,
                     (org.springframework.jdbc.core.RowCallbackHandler)
@@ -99,6 +101,7 @@ GROUP BY r.employee_id,person ORDER BY added
                                 String state =
                                         switch (rs.getString(2)) {
                                             case "EFFECTIVE" -> "VALID";
+                                            case "VISITED", "COMMUNICATED", "CANCELLED" -> rs.getString(2);
                                             case "INVALID", "VOID" -> "INVALID";
                                             default -> "PENDING";
                                         };
@@ -108,7 +111,7 @@ GROUP BY r.employee_id,person ORDER BY added
                                                 state,
                                                 rs.getString(4),
                                                 rs.getString(3),
-                                                rs.getObject(5, Integer.class)));
+                                                rs.getObject(5, Integer.class), rs.getString(6)));
                             });
         }
         return new Result(contacts, visits);

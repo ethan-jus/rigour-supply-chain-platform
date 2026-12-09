@@ -34,6 +34,28 @@ class JdbcStoreVisitFieldworkStoreTest {
         assertThat(f.jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_fieldwork WHERE tenant_id=?",Integer.class,f.tenant)).isEqualTo(1);
         assertThat(projection.syncStatus(f.tenant,visit.id())).isEqualTo("APPLIED");
     }
+    @Test void lateAudioReachesTenMinutesAndUpdatesTheSameCompletedVisit() {
+        var snapshot = new Policy(policy, 100, 0, 1, true, 600, 0, false, false, false, null);
+        f.jdbc.update("UPDATE crm_visit SET policy_snapshot=? WHERE tenant_id=? AND id=?",
+                new ObjectMapper().writeValueAsString(snapshot), f.tenant, visit.id());
+        var accepted = new Accepted(draft("OPEN"), "account-2", "2", Map.of(), List.of());
+        var ended = visit.visitedAt().plusSeconds(1_320);
+        record Sample(long revision, long audioMs, String status, String reason) {}
+        for (var sample : List.of(new Sample(1, 599_000, "INVALID", "RECORDING_TOO_SHORT"),
+                                  new Sample(2, 600_000, "EFFECTIVE", "AUTO_EVIDENCE_COMPLETE"))) {
+            var received = ended.plusSeconds(sample.revision());
+            var evidence = new Evidence(f.tenant, store, visit.ownershipId(), visit.id(), capture, "E2",
+                    policy, sample.revision(), received, visit.visitedAt(), ended, ended, "CONTACTED", "已沟通",
+                    1, sample.audioMs(), "TECHNICALLY_VERIFIED", null, null, false, accepted);
+            f.inTx(() -> { facts.acceptEvidence(evidence, received); return null; });
+            var row = f.jdbc.queryForMap("SELECT status_code, review_reason FROM crm_visit WHERE tenant_id=? AND id=?",
+                    f.tenant, visit.id());
+            assertThat(row).containsEntry("status_code", sample.status()).containsEntry("review_reason", sample.reason());
+        }
+        assertThat(f.jdbc.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",
+                Integer.class, f.tenant, store)).isEqualTo(1);
+    }
+
     @Test void changedStoreRetainsObservationWithoutOverwritingCurrentProfile(){
         var d=draft("TEMP_CLOSED");f.jdbc.update("UPDATE crm_store_summary SET revision=revision+1 WHERE tenant_id=? AND store_id=?",f.tenant,store);
         f.inTx(()->{facts.acceptEvidence(event(d,1),now.plusSeconds(601));return null;});
@@ -89,6 +111,22 @@ class JdbcStoreVisitFieldworkStoreTest {
         f.inTx(()->{facts.acceptEvidence(event(draft("OPEN"),1),now.plusSeconds(601));return null;});
         assertThatThrownBy(()->f.inTx(()->{facts.acceptEvidence(cancelled(2),now.plusSeconds(602));return null;})).hasMessageContaining("已提交拜访");
         assertThat(f.jdbc.queryForObject("SELECT capture_revision FROM crm_visit WHERE tenant_id=? AND id=?",Long.class,f.tenant,visit.id())).isEqualTo(1);
+    }
+
+    @Test void automaticDepartureProjectsCheckoutBeforeFormAndAcceptsLaterSubmission() {
+        var departure = new Evidence(f.tenant,store,visit.ownershipId(),visit.id(),capture,"E2",policy,1,now.plusSeconds(601),visit.visitedAt(),visit.visitedAt().plusSeconds(600),null,null,null,1,0L,null,null,null,false,null);
+        f.inTx(()->{facts.acceptEvidence(departure,now.plusSeconds(602));return null;});
+        var query = new JdbcStoreVisitQueryStore(f.jdbc);
+        var page = query.list(f.hangzhou("crm:store:visit-write","2"),now.minusSeconds(1),now.plusSeconds(1000),"all","ALL",null,1,20);
+        assertThat(page.active()).isNull();
+        assertThat(page.items()).singleElement().satisfies(row -> {
+            assertThat(row.status()).isEqualTo("PENDING_SUBMIT");
+            assertThat(row.checkedOutAt()).isEqualTo(visit.visitedAt().plusSeconds(600));
+        });
+        f.inTx(()->{facts.acceptEvidence(departure,now.plusSeconds(603));return null;});
+        assertThat(f.jdbc.queryForObject("SELECT submitted_at FROM crm_visit WHERE tenant_id=? AND id=?",java.sql.Timestamp.class,f.tenant,visit.id())).isNull();
+        f.inTx(()->{facts.acceptEvidence(event(draft("OPEN"),2),now.plusSeconds(604));return null;});
+        assertThat(projection.syncStatus(f.tenant,visit.id())).isEqualTo("APPLIED");
     }
 
     @Test void followupEvidenceDistinguishesMissingHistoryFirstOrdersAndRepeatOrders() {

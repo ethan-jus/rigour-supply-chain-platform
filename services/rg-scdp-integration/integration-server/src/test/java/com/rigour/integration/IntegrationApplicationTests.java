@@ -2020,6 +2020,11 @@ class IntegrationApplicationTests {
 
     private static final class FakeHrDhbStaffSyncClient implements HrDhbStaffSyncClient {
         @Override
+        public List<com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch.Outcome> reconcileBindings(
+                CallerIdentity caller, com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch batch) {
+            return List.of();
+        }
+        @Override
         public List<ResolvedEmployee> resolve(
                 CallerIdentity caller,
                 String sourceTenantKey,

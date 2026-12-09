@@ -131,17 +131,12 @@ public class HrDashboardTargets {
                                 filter.ownerStaffCode(),
                                 null,
                                 null);
-        var receipts =
-                city
-                        ? List.<Map<String, Object>>of()
-                        : mapper.salesReceipts(
-                                tenant,
-                                from,
-                                to,
-                                filter.regionCode(),
-                                filter.ownerStaffCode(),
-                                null,
-                                null);
+        boolean settlementReady = goals.stream().anyMatch(g -> g.metric().equals("RECEIPT_AMOUNT"))
+                && mapper.salesSettlementReady(tenant);
+        Map<String, BigDecimal> settlements = new HashMap<>();
+        if (!city && settlementReady)
+            for (var row : mapper.targetSalesSettlements(tenant,from,to,filter.regionCode(),filter.ownerStaffCode()))
+                settlements.put(Objects.toString(row.get("dimensionCode")), row.get("actualValue") == null ? null : number(row, "actualValue"));
         Set<String> owners = null;
         if (!city && filter.regionCode() != null) {
             owners =
@@ -187,7 +182,7 @@ WHERE e.tenant_id=:tenant AND e.region_code""" + OperatingCitySql.JDBC_REGION_SC
             for (var row : mapper.targetCityAmounts(tenant, from, to, filter.regionCode()))
                 cityAmounts.computeIfAbsent(Objects.toString(row.get("dimensionCode"), ""),
                         ignored -> new HashMap<>()).put(Objects.toString(row.get("metricCode"), ""),
-                        number(row, "actualValue"));
+                        row.get("actualValue") == null ? null : number(row, "actualValue"));
         boolean needsBusinessActuals = groups.values().stream().flatMap(Collection::stream)
                 .anyMatch(g -> Set.of("ORDERED_STORE_COUNT", "YANGZHANGGUI_SALES_AMOUNT")
                         .contains(g.metric()));
@@ -218,14 +213,10 @@ WHERE e.tenant_id=:tenant AND e.region_code""" + OperatingCitySql.JDBC_REGION_SC
                                 : amount(sales, "dimensionCode", code, "salesAmount");
                     }
                     case "RECEIPT_AMOUNT" -> {
-                        label = "回款额";
-                        actual = city
+                        label = "结清业绩";
+                        actual = !settlementReady ? null : city
                                 ? cityAmounts.getOrDefault(code, Map.of()).getOrDefault("RECEIPT_AMOUNT", BigDecimal.ZERO)
-                                : amount(
-                                        receipts,
-                                        city ? "regionCode" : "ownerStaffCode",
-                                        code,
-                                        city ? "receiptAmount" : "paidAmount");
+                                : settlements.getOrDefault(code, BigDecimal.ZERO);
                     }
                     case "CONTACTED_STORE_COUNT" -> {
                         label = "建联门店数";

@@ -18,6 +18,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -32,8 +33,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** 使用真实 MySQL 验证后台一次性密码、会话、CSRF、改密、退出和登录锁定。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class TemporaryCheckinAdminAuthIntegrationTests {
 
     private static final UUID TENANT_ID = UUID.fromString("10000000-0000-0000-0000-000000000011");

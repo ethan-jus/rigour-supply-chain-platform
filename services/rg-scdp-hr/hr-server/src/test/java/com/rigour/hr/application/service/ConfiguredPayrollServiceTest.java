@@ -12,6 +12,7 @@ import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -48,6 +49,10 @@ class ConfiguredPayrollServiceTest {
                 .thenReturn(
                         new ConfiguredCommissionResult(
                                 BigDecimal.ZERO, BigDecimal.ZERO, List.of(), List.of()));
+        when(commissions.calculate(anyString(), any(), any(), any(), anyList(), anyList(), anyList(), isNull(), any()))
+                .thenAnswer(invocation -> new ConfiguredCommissionResult(
+                        BigDecimal.ZERO, BigDecimal.ZERO, List.of(),
+                        invocation.<ConfiguredCommissionService.SettlementSales>getArgument(8).issues()));
         when(attendance.employee(anyString(), any(), anyString()))
                 .thenAnswer(
                         i -> {
@@ -126,6 +131,15 @@ class ConfiguredPayrollServiceTest {
             when(payroll.payrollDepartmentAt(eq("t"), eq("A"), any())).thenAnswer(i ->
                     ((LocalDate) i.getArgument(2)).isBefore(LocalDate.of(2026, 9, 16)) ? null : 1L);
         }
+        when(payroll.payrollDepartmentEvidenceAt(eq("t"), anyCollection())).thenAnswer(invocation -> {
+            Map<HrPayrollStore.DepartmentDate, HrPayrollStore.DepartmentEvidence> evidence = new HashMap<>();
+            for (var date : invocation.<Collection<HrPayrollStore.DepartmentDate>>getArgument(1)) {
+                Long department = payroll.payrollDepartmentAt("t", date.employeeCode(), date.date());
+                evidence.put(date, new HrPayrollStore.DepartmentEvidence(
+                        department, department == null ? 0 : 1, false));
+            }
+            return evidence;
+        });
         when(source.payrollLines(eq("t"), eq("A"), isNull(), any())).thenReturn(List.of(fact));
         when(source.productsByVariants(eq("t"), anyList())).thenReturn(List.of(fixture.product(1, 10)));
         when(source.productCategories("t")).thenReturn(List.of(new com.rigour.erp.api.v1.model.ErpPayrollCategoryView(10L, null, "方便面", 0)));
@@ -139,6 +153,13 @@ class ConfiguredPayrollServiceTest {
             assertThat(d.message()).contains("历史订单补算");
             assertThat(d.trace().schemeVersionId()).isEqualTo("october-commission");
         });
+        var mapper = JsonMapper.builder().build();
+        var oldLine = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(fact);
+        assertThat(oldLine.has("orderAtUtc")).isFalse();
+        oldLine.put("orderAtUtc", "2026-09-02T03:15:02.123456");
+        var exactSource = mapper.treeToValue(oldLine, OrderPayrollLineView.class);
+        assertThat(exactSource.orderAtUtc()).isEqualTo(LocalDateTime.parse("2026-09-02T03:15:02.123456"));
+        when(source.payrollLines(eq("t"), eq("A"), isNull(), any())).thenReturn(List.of(exactSource));
         var repeated = service.calculateIfConfigured("t", employee, YearMonth.of(2026, 10)).orElseThrow();
         assertThat(repeated.commission()).isEqualByComparingTo(result.commission());
         assertThat(repeated.sourceFingerprint()).isEqualTo(result.sourceFingerprint());
@@ -198,6 +219,55 @@ class ConfiguredPayrollServiceTest {
         assertThat(result.grossPay()).isEqualByComparingTo("2875");
         assertThat(result.scheme().scheme().definition().proration().base())
                 .isEqualTo("CONFIRMED_ATTENDANCE");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "2026-08-03, 1, true, 3500, 7000, 300",
+        "2026-08-03, 15, true, 3500, 7000, 300",
+        "2026-08-03, 30, true, 3500, 7000, 300",
+        "2026-08-03, , true, 3500, 7000, 300",
+        "2026-10-01, 1, true, 2500, 5000, 300",
+        "2026-11-02, 15, true, 300, 0, 600",
+        "2026-11-10, 15, false, 2450, 4900, 300",
+        "2026-11-10, , false, 2450, 4900, 300"
+    })
+    void departureDateDoesNotLowerSalesCollectionTarget(
+            LocalDate entry, Integer departureDay, boolean firstMonthExempt, BigDecimal receipts,
+            BigDecimal expectedTarget, BigDecimal expectedCollectionPay) {
+        var month = YearMonth.of(2026, 11);
+        var departure = departureDay == null ? null : month.atDay(departureDay);
+        employee = new PayrollEmployeeView("A", "员工", 1L, "销售部", null, entry, departure, "SALES");
+        var existing = PayrollSchemeTestFixture.definition().sales();
+        var targets = new ArrayList<>(existing.targets());
+        if (!firstMonthExempt) targets.addFirst(new PayrollTargetStage(1, 1, new BigDecimal("7000")));
+        var policy = new PayrollSalesPolicy(existing.processPercent(), existing.dailyCheckins(),
+                existing.checkinPenalty(), existing.dailyVisits(), existing.minimumSeconds(),
+                existing.visitPenalty(), firstMonthExempt, targets, existing.resultCap(),
+                existing.checkinCountMode(), 10);
+        usePolicy("SALES", "SALES", policy, null);
+        when(source.performanceEvidence(anyString(), anyString(), any(), any()))
+                .thenReturn(new com.rigour.sales.api.v1.model.SalesPayrollEvidenceView(true, List.of()));
+        service.setSettlementAttribution(new PayrollSettlementAttribution(source, payroll, month.toString()));
+        var paidOn = entry.isAfter(month.atDay(1)) ? entry : month.atDay(1);
+        var sourceOrder = new OrderPayrollSettlementView(
+                "O", "SO", "A", "P1", "R1", "A", "员工", "已确认回款人",
+                paidOn, paidOn, receipts, BigDecimal.ZERO, "COMPLETE",
+                List.of(new OrderPayrollSettlementView.ProductLine(
+                        "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, receipts)),
+                "C", paidOn, 1L, receipts);
+        when(source.payrollSettlements("t", "A", month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(List.of(sourceOrder));
+
+        var result = service.calculateIfConfigured("t", employee, month).orElseThrow();
+        var performance = result.performanceDetail();
+        assertThat(result.issues()).isEmpty();
+        assertThat(performance.collectionTarget()).isEqualByComparingTo(expectedTarget);
+        assertThat(performance.collections()).isEqualByComparingTo(receipts);
+        assertThat(performance.collectionBudget()).isEqualByComparingTo("600");
+        assertThat(performance.collectionPay()).isEqualByComparingTo(expectedCollectionPay);
+        if (departure != null)
+            assertThat(performance.days()).allMatch(day -> !day.date().isAfter(departure));
     }
 
     @Test
@@ -598,10 +668,18 @@ class ConfiguredPayrollServiceTest {
     }
 
     @Test
-    void closingPayerReceivesFullOrderForSalaryWhileSellerKeepsCommissionSource() {
+    void closingPayerReceivesFullOrderAndSalesCommissionWhileSellerKeepsOrderAttribution() {
         var month = YearMonth.of(2026, 11);
         var collector = new PayrollEmployeeView(
                 "B", "回款人", 1L, "销售部", null, employee.entryDate(), null, "SALES");
+        var engine = new ConfiguredCommissionService(payroll, source);
+        service = new ConfiguredPayrollService(payroll, schemes, source, attendance, engine, JsonMapper.builder().build());
+        service.setRules(rules);
+        when(source.productsByVariants("t", List.of(1L))).thenReturn(List.of(
+                new com.rigour.erp.api.v1.model.ErpPayrollProductView(
+                        1L, 1L, "P1", "SKU1", "商品", null, "BOX", 10L, "方便面")));
+        when(source.productCategories("t")).thenReturn(List.of(
+                new com.rigour.erp.api.v1.model.ErpPayrollCategoryView(10L, null, "方便面", 0)));
         service.setSettlementAttribution(new PayrollSettlementAttribution(source, payroll, month.toString()));
         var paid = settlement("tail", "B", "已冻结回款人", "COMPLETE");
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
@@ -630,8 +708,26 @@ class ConfiguredPayrollServiceTest {
             assertThat(order.date()).isEqualTo(paid.fullyPaidDate());
             assertThat(order.productLines()).hasSize(1);
         });
-        verify(commissions).calculate(
-                eq("t"), eq(employee), eq(month), any(), anyList(), eq(List.of(sold)), anyList());
+        assertThat(original.commission()).isZero();
+        assertThat(original.details()).isEmpty();
+        assertThat(result.commission()).isEqualByComparingTo("400");
+        assertThat(result.details()).singleElement().satisfies(detail -> {
+            assertThat(detail.sourceEmployeeCode()).isEqualTo("A");
+            assertThat(detail.recipientRoleCode()).isEqualTo("SALES");
+            assertThat(detail.trace().cityCode()).isEqualTo("C");
+            assertThat(detail.trace().collectionAmount()).isEqualByComparingTo(amount);
+        });
+
+        var mapper = JsonMapper.builder().build();
+        var oldSettlement = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(paid);
+        assertThat(oldSettlement.has("orderAtUtc")).isFalse();
+        oldSettlement.put("orderAtUtc", "2026-09-01T03:15:02.123456");
+        var exactSource = mapper.treeToValue(oldSettlement, OrderPayrollSettlementView.class);
+        when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth())).thenReturn(List.of(exactSource));
+        var sameResult = service.calculateIfConfigured("t", collector, month).orElseThrow();
+        assertThat(sameResult.sourceFingerprint()).isEqualTo(result.sourceFingerprint());
+        assertThat(sameResult.commission()).isEqualByComparingTo(result.commission());
+        assertThat(sameResult.details().getFirst().trace().diagnostic().orderAtUtc()).isEqualTo(exactSource.orderAtUtc());
 
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
                 .thenReturn(List.of(settlement("changed-tail", "B", "归属证据已变更", "COMPLETE")));
@@ -677,14 +773,27 @@ class ConfiguredPayrollServiceTest {
         assertThat(result.issues()).containsExactly("SO：已计入确认或发放的薪酬，归属变更须核对原工资单");
     }
 
-    @Test
-    void partialReceiptPreviouslyAssessedUnderOriginalSellerRequiresReviewOnCutover() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void partialReceiptPreviouslyAssessedUnderBookedOrOriginalOwnerRequiresReviewOnCutover(boolean bookedOwnerOnly) {
         var month = YearMonth.of(2026, 11);
         var collector = new PayrollEmployeeView(
                 "B", "回款人", 1L, "销售部", null, employee.entryDate(), null, "SALES");
         service.setSettlementAttribution(new PayrollSettlementAttribution(source, payroll, month.toString()));
+        var verifiedReceipt = settlement("tail", "B", "已冻结回款人", "COMPLETE");
+        var mapper = JsonMapper.builder().build();
+        var body = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(verifiedReceipt);
+        assertThat(body.has("bookedEmployeeCode")).isFalse();
+        if (bookedOwnerOnly) {
+            body.putNull("originalEmployeeCode");
+            body.putNull("originalDepartmentId");
+            body.put("bookedEmployeeCode", "A");
+            verifiedReceipt = mapper.treeToValue(body, OrderPayrollSettlementView.class);
+            assertThat(verifiedReceipt.bookedEmployeeCode()).isEqualTo("A");
+            assertThat(mapper.valueToTree(verifiedReceipt.forPayrollFingerprint()).has("bookedEmployeeCode")).isFalse();
+        }
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
-                .thenReturn(List.of(settlement("tail", "B", "已冻结回款人", "COMPLETE")));
+                .thenReturn(List.of(verifiedReceipt));
         when(source.performanceEvidence(anyString(), anyString(), any(), any()))
                 .thenReturn(new com.rigour.sales.api.v1.model.SalesPayrollEvidenceView(true, List.of()));
         var previousMonth = month.minusMonths(1);
@@ -702,6 +811,10 @@ class ConfiguredPayrollServiceTest {
 
         var current = service.calculateIfConfigured("t", collector, month).orElseThrow();
         assertThat(current.issues()).anyMatch(issue -> issue.contains("旧规则已考核部分回款"));
+        assertThat(current.performanceDetail().collections()).isEqualByComparingTo("10000");
+        assertThat(current.settledOrders()).singleElement()
+                .satisfies(receipt -> assertThat(receipt.paymentOwnerCode()).isEqualTo("B"));
+        verify(payroll).commissionHistory("t", "A", previousMonth.toString());
     }
 
     private static OrderPayrollSettlementView settlement(
@@ -711,7 +824,8 @@ class ConfiguredPayrollServiceTest {
                 LocalDate.of(2026, 11, 3), LocalDate.of(2026, 11, 2),
                 new BigDecimal("10000"), BigDecimal.ZERO, quality,
                 List.of(new OrderPayrollSettlementView.ProductLine(
-                        "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, new BigDecimal("10000"))));
+                        "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, new BigDecimal("10000"))),
+                "C", LocalDate.of(2026, 9, 1), 1L, new BigDecimal("10000"));
     }
 
     @Test

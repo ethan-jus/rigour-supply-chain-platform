@@ -13,6 +13,40 @@ class JdbcStoreVisitVerificationStoreTest {
     @AfterAll static void stop(){JdbcStorePoolStoreTest.stopContainer();}
     @BeforeEach void init(){f=new JdbcStoreVisitFieldworkStoreTest();f.init();verification=new JdbcStoreVisitVerificationStore(f.f.jdbc);visits=new JdbcStoreVisitStore(f.f.jdbc,f.f.store,new JdbcStoreLifecycleStore(f.f.jdbc,f.f.store));f.f.jdbc.update("UPDATE crm_visit SET submitted_at=UTC_TIMESTAMP(6),checked_out_at=UTC_TIMESTAMP(6),status_code='INVALID',verification_state='FAILED',review_reason='DWELL_TOO_SHORT' WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());}
     private Verification state(){return verification.read(f.f.hangzhou("crm:store:history-read","2"),f.store,f.visit.id());}
+    @Test void measuredSilenceOnlyEntersReviewOnAppealAndKeepsEffectiveVisit() {
+        var owner=f.f.hangzhou("crm:store:visit-write","2");
+        var reviewer=f.f.hangzhou("crm:store:visit-review","2");
+        String id=f.visit.id();
+        f.f.jdbc.update("UPDATE crm_visit SET policy_snapshot=JSON_SET(policy_snapshot,'$.recordingEnabled',CAST('true' AS JSON),'$.minimumRecordingSeconds',600) WHERE tenant_id=? AND id=?",f.f.tenant,id);
+        var end=f.visit.visitedAt().plusSeconds(697);
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(f.f.tenant,f.store,f.visit.ownershipId(),id,f.capture,"E2",f.policy,1,
+                end,f.visit.visitedAt(),end,end,"CONTACTED","已沟通",1,695296L,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,695296L);
+        f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
+        assertThat(state().state()).isEqualTo("PASSED");
+        assertThat(state().canAppeal()).isTrue();
+        assertThat(verification.queue(reviewer,"PENDING",1,20).items()).isEmpty();
+        var command=new AppealCommand(state().revision(),UUID.randomUUID().toString(),"请核对这次的静音标记");
+        var appeal=f.f.inTx(()->verification.appeal(owner,f.store,id,command,Instant.now()));
+        assertThat(appeal.state()).isEqualTo("PASSED");
+        assertThat(appeal.canAppeal()).isFalse();
+        assertThat(appeal.appeals().getFirst().recordingReviewRequired()).isTrue();
+        assertThat(verification.queue(reviewer,"PENDING",1,20).items()).hasSize(1);
+        assertThatThrownBy(()->f.f.inTx(()->visits.review(reviewer,f.store,id,new ReviewVisit(appeal.revision(),"RISK_CLEARED","已听"),Instant.now()))).hasMessageContaining("先试听");
+        String version="a".repeat(64);
+        assertThatThrownBy(()->f.f.inTx(()->visits.review(reviewer,f.store,id,new ReviewVisit(appeal.revision(),"INVALID","已听",version),Instant.now()))).hasMessageContaining("不匹配");
+        f.f.inTx(()->visits.review(reviewer,f.store,id,new ReviewVisit(appeal.revision(),"RISK_CLEARED","核对录音和现场材料后排除疑点",version),Instant.now()));
+        assertThat(state().state()).isEqualTo("PASSED");
+        assertThat(state().canAppeal()).isFalse();
+        assertThat(state().appeals().getFirst().decision()).isEqualTo("RISK_CLEARED");
+        assertThat(verification.queue(reviewer,"PENDING",1,20).items()).isEmpty();
+        assertThat(f.f.jdbc.queryForObject("SELECT recording_silent_duration_ms FROM crm_visit WHERE tenant_id=? AND id=?",Long.class,f.f.tenant,id)).isEqualTo(695296L);
+        assertThat(f.f.jdbc.queryForObject("SELECT reviewed_recording_version FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=?",String.class,f.f.tenant,id)).isEqualTo(version);
+        var source=new FieldworkSourceQuery(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(f.f.jdbc));
+        var query=new com.rigour.merchant.api.v1.model.FieldworkSources.Query(java.time.LocalDate.now(),Instant.now(),java.util.List.of(),java.util.List.of(Long.valueOf(id)));
+        var ledger=source.find(f.f.tenant,query).visits().get(Long.valueOf(id));
+        assertThat(ledger.state()).isEqualTo("VALID");
+        assertThat(ledger.recordingRiskReview()).isEqualTo("RISK_CLEARED");
+    }
     @Test void requiresOwnAppealBeforeReviewAndRetainsAuditAfterDecision(){
         var owner=f.f.hangzhou("crm:store:visit-write","2");var reviewer=f.f.hangzhou("crm:store:visit-review","2");
         assertThatThrownBy(()->f.f.inTx(()->visits.review(reviewer,f.store,f.visit.id(),new ReviewVisit(state().revision(),"EFFECTIVE","现场记录确认"),Instant.now()))).isInstanceOf(StateConflictException.class);

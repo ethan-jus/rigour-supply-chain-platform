@@ -30,7 +30,11 @@ public class StoreFactService {
         if(e.cancelledAt()!=null && (e.submittedAt()!=null || e.cancelledAt().isBefore(e.checkedInAt()) || e.cancelledAt().isAfter(e.checkedAt())
                 || e.cancellationReason()==null || e.cancellationReason().isBlank() || e.cancellationReason().length()>200))
             throw new RequestValidationException("取消拜访参数无效");
-        if(e.interruptionReason()!=null && (!"WORK_DAY_CUTOFF".equals(e.interruptionReason()) || e.checkedOutAt()!=null || e.cancelledAt()!=null))
+        if(e.interruptionReason()!=null && (e.cancelledAt()!=null || switch(e.interruptionReason()) {
+            case "WORK_DAY_CUTOFF" -> e.checkedOutAt()!=null;
+            case "PERMISSION_LOST" -> e.checkedOutAt()==null;
+            default -> true;
+        }))
             throw new RequestValidationException("作业截止证据无效");
         authorize(e.tenantId(),"crm:store:visit-source-write");
         store.acceptEvidence(e,clock.instant());

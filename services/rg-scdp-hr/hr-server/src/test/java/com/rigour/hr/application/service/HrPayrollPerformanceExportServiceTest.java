@@ -3,12 +3,24 @@ package com.rigour.hr.application.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import com.rigour.erp.api.v1.model.*;
+import com.rigour.hr.api.HrPayrollPerformanceExportController;
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.*;
 import com.rigour.order.api.v1.model.*;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.web.GlobalExceptionHandler;
 import com.rigour.shared.context.*;
 import org.junit.jupiter.api.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -319,7 +331,7 @@ class HrPayrollPerformanceExportServiceTest {
         when(calc.settledOrders()).thenReturn(List.of(
                 new PayrollCollectionEvidenceView("FULL:42", "OLD", month.atDay(4), n("9000"), "FULLY_PAID")));
         var employee = mock(PayrollEmployeeView.class);
-        when(store.employees(tenant.toString(), List.of("E1"), action)).thenReturn(Map.of("E1", employee));
+        when(store.employeesInScope(tenant.toString(), List.of("E1"), action)).thenReturn(Map.of("E1", employee));
         when(attendance.confirmationsInScope(tenant.toString(), month, List.of("E1"), action))
                 .thenReturn(new HrAttendanceStore.ScopedConfirmations(Set.of(), Map.of()));
         when(workflow.exportSources(query)).thenReturn(List.of(wage));
@@ -332,10 +344,15 @@ class HrPayrollPerformanceExportServiceTest {
         when(employee.payrollCategory()).thenReturn("CITY_MANAGER");
         assertThat(service.export(query)).singleElement()
                 .satisfies(report -> assertThat(report.collectionAmount()).isEqualByComparingTo("5000"));
+        when(attribution.applies(month)).thenReturn(true);
+        assertThat(service.export(query)).singleElement().satisfies(report -> {
+            assertThat(report.collectionAmount()).isEqualByComparingTo("9000");
+            assertThat(report.issues()).anyMatch(issue -> issue.contains("历史回款缺少结清回款人依据"));
+        });
         verify(attribution, never()).calculateBatch(anyString(), any(), anyMap());
     }
 
-    @Test void exportsNinetyEightEmployeesUsingFiveSourceBatchesAndOneSharedProductLookup() {
+    @Test void oneReportReadsNinetyEightPayrollsOnceAndRetriesOnlyTheFailedOrderBatch() {
         var workflow = mock(HrPayrollWorkflowService.class);
         var source = mock(HrPayrollSource.class);
         var targets = mock(TargetSettingsStore.class);
@@ -353,14 +370,14 @@ class HrPayrollPerformanceExportServiceTest {
                 "Sales " + i, 1L, "宁波市", "宁波市", "READY", i, row().calculation(), Instant.EPOCH));
         var ids = wages.stream().map(PayrollDetailView::id).toList();
         var query = new PayrollQuery(0, 200, month.toString(), null, null, null, null, null, null, ids);
-        when(workflow.exportSources(query)).thenReturn(wages);
+        when(workflow.export(query)).thenReturn(wages);
         when(attendance.confirmationsInScope(eq(tenant.toString()), eq(month), anyList(), eq("hr:payroll:read")))
                 .thenReturn(new HrAttendanceStore.ScopedConfirmations(Set.of(), Map.of()));
-        when(store.employees(eq(tenant.toString()), anyList(), eq("hr:payroll:read"))).thenAnswer(call -> {
+        when(store.employeesInScope(eq(tenant.toString()), anyList(), eq("hr:payroll:read"))).thenAnswer(call -> {
             List<String> codes = call.getArgument(1);
             var employees = new HashMap<String, PayrollEmployeeView>();
             for (var code : codes) employees.put(code, new PayrollEmployeeView(code, code, 1L,
-                    "宁波市", null, month.minusMonths(4).atDay(1), null, "SALES"));
+                    "宁波市", null, month.minusMonths(4).atDay(1), null, code.equals("E61") ? "CITY_MANAGER" : "SALES"));
             return employees;
         });
         var orderBatchSizes = new ArrayList<Integer>();
@@ -374,30 +391,63 @@ class HrPayrollPerformanceExportServiceTest {
                     n("100"), BigDecimal.ZERO, month.atDay(2), BigDecimal.ZERO, null, "COMPLETE")));
             return orders;
         });
+        var settlementBatchStarts = new ArrayList<String>();
         when(source.payrollSettlementsBatch(eq(tenant.toString()), anyList(), eq(month.atDay(1)),
                 eq(month.atEndOfMonth()))).thenAnswer(call -> {
             List<String> codes = call.getArgument(1);
+            var first = codes.getFirst();
+            boolean firstAttempt = !settlementBatchStarts.contains(first);
+            settlementBatchStarts.add(first);
+            if (first.equals("E61") && firstAttempt)
+                throw new HttpServerErrorException(HttpStatus.INTERNAL_SERVER_ERROR, "settlement source failure");
             var receipts = new HashMap<String, List<OrderPayrollSettlementView>>();
             for (var code : codes) receipts.put(code, List.of());
+            if (receipts.containsKey("E61")) receipts.put("E61", List.of(new OrderPayrollSettlementView(
+                    "61", "结清单", "E1", "PAY1", "PAY1", "E61", "收款人", "确认凭证", month.atDay(2),
+                    month.atDay(2), n("936"), n("0"), "COMPLETE",
+                    List.of(new OrderPayrollSettlementView.ProductLine("61", 20L, 20L, "方便面", "BUCKET", n("1"), n("936"))), "C1")));
             return receipts;
         });
         when(source.productsByVariants(tenant.toString(), List.of(20L))).thenReturn(List.of(products().get(20L)));
         when(source.productCategories(tenant.toString())).thenReturn(List.copyOf(categories().values()));
 
-        var reports = service.export(query);
+        var combined = service.exportReport(query);
+        assertThat(combined.records()).containsExactlyElementsOf(wages);
+        var reports = combined.facts();
         assertThat(reports).extracting(PayrollPerformanceExportView::payrollId).containsExactlyElementsOf(ids);
         assertThat(reports).extracting(PayrollPerformanceExportView::payrollRevision)
                 .containsExactlyElementsOf(wages.stream().map(PayrollDetailView::revision).toList());
         assertThat(reports).allSatisfy(report -> {
             assertThat(report.salesAmount()).isEqualByComparingTo("100");
-            assertThat(report.collectionAmount()).isEqualByComparingTo("0");
+            assertThat(report.collectionAmount()).isEqualByComparingTo(report.employeeCode().equals("E61") ? "936" : "0");
         });
         assertThat(orderBatchSizes).containsExactly(20, 20, 20, 20, 18);
-        verify(source, times(5)).payrollSettlementsBatch(eq(tenant.toString()), anyList(), any(), any());
-        verify(attendance, times(5)).confirmationsInScope(eq(tenant.toString()), eq(month), anyList(), anyString());
+        assertThat(settlementBatchStarts).containsExactly("E1", "E21", "E41", "E61", "E61", "E81");
+        verify(workflow).export(query);
+        verify(workflow, never()).exportSources(query);
+        verify(attendance).confirmationsInScope(eq(tenant.toString()), eq(month), anyList(), anyString());
+        verify(store).employeesInScope(eq(tenant.toString()), anyList(), anyString());
         verify(source).productsByVariants(tenant.toString(), List.of(20L));
         verify(source, never()).payrollLines(anyString(), any(), any(), any());
         verify(store, never()).employee(anyString(), anyString(), anyString());
+
+        settlementBatchStarts.clear();
+        when(source.payrollSettlementsBatch(eq(tenant.toString()), anyList(), eq(month.atDay(1)),
+                eq(month.atEndOfMonth()))).thenAnswer(call -> {
+            List<String> codes = call.getArgument(1);
+            var first = codes.getFirst();
+            settlementBatchStarts.add(first);
+            if (first.equals("E61")) throw new ResourceAccessException("persistent connection failure");
+            var receipts = new HashMap<String, List<OrderPayrollSettlementView>>();
+            for (var code : codes) receipts.put(code, List.of());
+            return receipts;
+        });
+        assertThatThrownBy(() -> service.exportReport(query))
+                .isInstanceOfSatisfying(BusinessException.class, error -> {
+                    assertThat(error.getErrorCode()).isEqualTo(ErrorCode.HR_PAYROLL_REPORT_SOURCE_UNAVAILABLE);
+                    assertThat(error.getMessage()).contains("整单付清回款", "未生成报表");
+                });
+        assertThat(settlementBatchStarts).containsExactly("E1", "E21", "E41", "E61", "E61");
     }
 
     @Test void authorizationAndSelectionMustPassBeforeReadingOtherDomains() {
@@ -407,11 +457,33 @@ class HrPayrollPerformanceExportServiceTest {
         var service = new HrPayrollPerformanceExportService(workflow, source, targets,
                 mock(HrPayrollStore.class), mock(HrAttendanceStore.class), mock(PayrollSettlementAttribution.class));
         var query = new PayrollQuery(0, 200, "2026-10", null, null, null, null, null, null, List.of("P1"));
-        assertThatThrownBy(() -> service.export(query)).isInstanceOf(AuthorizationDeniedException.class);
+        assertThatThrownBy(() -> service.exportReport(query)).isInstanceOf(AuthorizationDeniedException.class);
         UUID user = UUID.randomUUID(), tenant = UUID.randomUUID();
         TestAuthorizationContext.set(new CallerIdentity("TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of("hr:payroll:read")));
-        when(workflow.exportSources(query)).thenThrow(new IllegalArgumentException("无权导出所选工资单"));
-        assertThatThrownBy(() -> service.export(query)).hasMessageContaining("无权导出");
+        when(workflow.export(query)).thenThrow(new IllegalArgumentException("无权导出所选工资单"));
+        assertThatThrownBy(() -> service.exportReport(query)).hasMessageContaining("无权导出");
         verifyNoInteractions(source, targets);
+    }
+
+    @Test void reportHttpRouteReturnsBothSectionsAndPreservesTheSourceFailureStatus() throws Exception {
+        var service = mock(HrPayrollPerformanceExportService.class);
+        var row = row();
+        var report = HrPayrollPerformanceExportService.summarize(row, List.of(), products(), categories(), null, null);
+        var query = new PayrollQuery(0, 20, "2026-10", null, null, null, null, null, null, List.of("P1"));
+        var mvc = MockMvcBuilders.standaloneSetup(new HrPayrollPerformanceExportController(service,
+                mock(HrPayrollCommissionReviewService.class)))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        when(service.exportReport(query)).thenReturn(new PayrollReportExportView(List.of(row), List.of(report)))
+                .thenThrow(new BusinessException(ErrorCode.HR_PAYROLL_REPORT_SOURCE_UNAVAILABLE, "整单付清回款数据读取失败", List.of()));
+
+        var request = post("/api/v1/hr/payroll/report-export").contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"begin":0,"step":20,"month":"2026-10","payrollIds":["P1"]}
+                        """);
+        mvc.perform(request).andExpect(status().isOk()).andExpect(jsonPath("$.data.records[0].id").value("P1"))
+                .andExpect(jsonPath("$.data.facts[0].payrollId").value("P1"));
+        mvc.perform(request).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("HR_PAYROLL_REPORT_SOURCE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.data").doesNotExist());
     }
 }

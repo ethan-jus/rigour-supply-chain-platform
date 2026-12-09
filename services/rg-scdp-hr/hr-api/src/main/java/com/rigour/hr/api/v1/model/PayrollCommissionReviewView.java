@@ -7,8 +7,10 @@ import java.util.List;
 public record PayrollCommissionReviewView(String payrollId, int payrollRevision, String month,
         String employeeCode, String employeeName, String sourceFingerprint,
         BigDecimal savedCommission, BigDecimal previewCommission, BigDecimal difference,
-        BigDecimal resolvedSubtotal, List<Line> lines, List<String> issues) {
+        BigDecimal resolvedSubtotal, List<Line> lines, List<String> issues, List<OrderIssue> orderIssues) {
     public record Line(String sourceLineId, String recipientRole, String orderNo, String productName,
             String unitCode, BigDecimal quantity, BigDecimal savedAmount, BigDecimal previewAmount,
-            String ruleName, String basis) {}
+            String ruleName, String basis, PayrollCommissionDiagnosticView diagnostic) {}
+
+    public record OrderIssue(String orderNo, PayrollCommissionDiagnosticView diagnostic, String basis) {}
 }

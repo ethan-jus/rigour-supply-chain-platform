@@ -11,7 +11,74 @@ import java.util.*;
 public class JdbcHrDhbBindingReviewStore implements HrDhbBindingReviewStore {
     private final JdbcTemplate jdbc;
     private final HrDataScope scopes;
+    @org.springframework.beans.factory.annotation.Autowired
+    private JdbcHrOrganizationStore organization;
     public JdbcHrDhbBindingReviewStore(JdbcTemplate jdbc,HrDataScope scopes) { this.jdbc=jdbc; this.scopes=scopes; }
+    @Override @Transactional
+    public List<DhbEmployeeBindingBatch.Outcome> reconcile(String tenant, DhbEmployeeBindingBatch batch, String actor) {
+        organization.lockForSource(tenant);
+        String connector = batch.connectorId().toString();
+        var result = new ArrayList<DhbEmployeeBindingBatch.Outcome>();
+        var phones = batch.staff().stream().collect(java.util.stream.Collectors.groupingBy(
+                s -> mobile(s.mobile()), java.util.stream.Collectors.counting()));
+        for (var s : batch.staff()) {
+            // 已确认、待复核及已移除的来源身份都不能被自动改绑或重新启用。
+            var existing = jdbc.queryForList("SELECT employee_code,review_required,deleted FROM hr_employee_source_binding "
+                    + "WHERE tenant_id=? AND source_system='DINGHUOBAO' AND source_tenant_key=? AND source_employee_id=?",
+                    tenant, connector, s.sourceId());
+            if (!existing.isEmpty()) {
+                result.add(new DhbEmployeeBindingBatch.Outcome(s.sourceId(),
+                        Objects.toString(existing.getFirst().get("employee_code"), null), "PRESERVED", "保留已有来源关联及人工复核状态"));
+                continue;
+            }
+            String phone = mobile(s.mobile());
+            var candidates = phone.isEmpty() ? List.<Map<String,Object>>of() : jdbc.queryForList(
+                    "SELECT employee_code,employee_name,department_name_snapshot,employment_status FROM hr_employee "
+                            + "WHERE tenant_id=? AND mobile=? AND deleted=0 FOR UPDATE", tenant, phone);
+            String reason = "未找到唯一同手机号、同姓名、同部门的在职员工";
+            if (!phone.isEmpty() && phones.get(phone) == 1 && candidates.size() == 1) {
+                var e = candidates.getFirst();
+                String code = Objects.toString(e.get("employee_code"));
+                if (s.name().strip().equals(Objects.toString(e.get("employee_name"), "").strip())
+                        && !s.department().isBlank()
+                        && s.department().strip().equals(Objects.toString(e.get("department_name_snapshot"), "").strip())
+                        && "ACTIVE".equals(e.get("employment_status"))) {
+                    Long bound = jdbc.queryForObject("SELECT COUNT(*) FROM hr_employee_source_binding WHERE tenant_id=? "
+                            + "AND source_system='DINGHUOBAO' AND source_tenant_key=? AND employee_code=?", Long.class, tenant, connector, code);
+                    if (bound == 0) {
+                        var now = java.time.LocalDateTime.now(java.time.ZoneOffset.UTC);
+                        byte[] connectorBytes = java.nio.ByteBuffer.allocate(16).putLong(batch.connectorId().getMostSignificantBits())
+                                .putLong(batch.connectorId().getLeastSignificantBits()).array();
+                        jdbc.update("INSERT INTO hr_employee_source_binding(tenant_id,employee_code,connector_id,source_system,source_tenant_key,"
+                                + "source_employee_id,source_account_name,source_employee_name,source_mobile,source_payload_hash,source_payload_json,"
+                                + "review_required,review_version,created_by,updated_by,created_time,updated_time,deleted) "
+                                + "VALUES(?,?,?,'DINGHUOBAO',?,?,?,?,?,?,?,0,1,?,?,?,?,0)", tenant, code, connectorBytes, connector,
+                                s.sourceId(), s.accountName(), s.name(), phone, hash(s.payloadJson()), s.payloadJson(), actor, actor, now, now);
+                        Long id = jdbc.queryForObject("SELECT id FROM hr_employee_source_binding WHERE tenant_id=? AND source_system='DINGHUOBAO' "
+                                + "AND source_tenant_key=? AND source_employee_id=?", Long.class, tenant, connector, s.sourceId());
+                        reason = "完整订货宝目录与HR核对：唯一手机号、姓名、部门一致且在职；仅新增账号关联，保留HR主档";
+                        jdbc.update("INSERT INTO hr_dhb_binding_review_audit(tenant_id,binding_id,before_employee_code,after_employee_code,"
+                                + "source_employee_name,source_mobile,source_account_name,review_reason,actor_id,reviewed_at,review_version) "
+                                + "VALUES(?,?,'',?,?,?,?,?,?,?,1)", tenant, id, code, s.name(), phone, s.accountName(), reason, actor, now);
+                        result.add(new DhbEmployeeBindingBatch.Outcome(s.sourceId(), code, "LINKED", reason));
+                        continue;
+                    }
+                    reason = "员工已有其他订货宝账号关联，需人工确认";
+                }
+            }
+            result.add(new DhbEmployeeBindingBatch.Outcome(s.sourceId(), null, "UNMATCHED", reason));
+        }
+        return List.copyOf(result);
+    }
+    private static String mobile(String value) {
+        return com.rigour.hr.api.v1.HrEmployeeProjectionApi.IdentityLookup.normalizedMobile(value);
+    }
+    private static String hash(String value) {
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
     @Override
     public List<DhbBindingReviewView> pending(String tenant) {
         var p=scopes.employeePredicate("hr:employee:read","e.");

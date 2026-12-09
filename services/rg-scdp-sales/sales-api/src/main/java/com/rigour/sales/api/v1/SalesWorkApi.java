@@ -64,6 +64,7 @@ public interface SalesWorkApi {
     String VISIT_PATH = BASE_PATH + "/me/visits/{visitId}";
     String VISIT_CHECK_OUT_PATH = BASE_PATH + "/me/visits/{visitId}/check-out";
     String VISIT_COMPLETE_PATH = VISIT_PATH + "/complete";
+    String VISIT_INTERRUPT_PATH = VISIT_PATH + "/interrupt";
     String VISIT_CANCEL_PATH = VISIT_PATH + "/cancel";
     String FOLLOWUP_COMPLETE_PATH = VISIT_PLANS_PATH + "/{planId}/complete";
     String VISIT_RESULT_PATH = BASE_PATH + "/me/visits/{visitId}/result";
@@ -79,6 +80,10 @@ public interface SalesWorkApi {
             @RequestParam(name = "page", defaultValue = "1") int page,
             @RequestParam(name = "pageSize", defaultValue = "20") int pageSize);
 
+    @PostMapping(path = CHECK_IN_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> checkInWithPhoto(
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
+
     @PostMapping(CHECK_IN_PATH)
     ApiResponse<WorkDayView> checkIn(@RequestBody CheckInCommand command);
 
@@ -86,9 +91,19 @@ public interface SalesWorkApi {
     ApiResponse<LocationBatchResult> uploadLocationPoints(@PathVariable("workDayId") UUID workDayId,
                                                           @RequestBody LocationBatchCommand command);
 
+    @PostMapping(path = RESUME_WORK_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> resumeWorkWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
+
     @PostMapping(RESUME_WORK_PATH)
     ApiResponse<WorkDayView> resumeWork(@PathVariable("workDayId") UUID workDayId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand command);
+
+    @PostMapping(path = CHECK_OUT_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    ApiResponse<WorkDayView> checkOutWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file);
 
     @PostMapping(CHECK_OUT_PATH)
     ApiResponse<WorkDayView> checkOut(@PathVariable("workDayId") UUID workDayId, @RequestBody CheckOutCommand command);
@@ -143,6 +158,10 @@ public interface SalesWorkApi {
     ApiResponse<VisitView> completeVisit(@PathVariable("visitId") UUID visitId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand command);
 
+    @PostMapping(VISIT_INTERRUPT_PATH)
+    ApiResponse<VisitView> interruptVisit(@PathVariable("visitId") UUID visitId,
+            @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command);
+
     @PostMapping(VISIT_CANCEL_PATH)
     ApiResponse<VisitView> cancelVisit(@PathVariable("visitId") UUID visitId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command);
@@ -191,9 +210,9 @@ public interface SalesWorkApi {
             @RequestParam("captureSource") String captureSource,
             @RequestParam("capturedAt")
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant capturedAt,
-            @RequestParam("longitude") BigDecimal longitude,
-            @RequestParam("latitude") BigDecimal latitude,
-            @RequestParam("accuracyMeters") BigDecimal accuracyMeters);
+            @RequestParam(value = "longitude", required = false) BigDecimal longitude,
+            @RequestParam(value = "latitude", required = false) BigDecimal latitude,
+            @RequestParam(value = "accuracyMeters", required = false) BigDecimal accuracyMeters);
 
     @GetMapping(VISIT_EVIDENCE_PATH)
     ApiResponse<VisitEvidenceSummaryView> visitEvidence(@PathVariable("visitId") UUID visitId);

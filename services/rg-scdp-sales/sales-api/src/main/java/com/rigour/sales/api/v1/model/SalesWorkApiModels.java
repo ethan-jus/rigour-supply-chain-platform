@@ -19,7 +19,8 @@ public final class SalesWorkApiModels {
                                         boolean locationEnabled, int locationIntervalMinutes,
                                         int locationSampleIntervalSeconds, int locationUploadIntervalSeconds,
                                         BigDecimal minimumLocationAccuracyMeters,
-                                        int offlineUploadDeadlineMinutes, boolean allowResume, WorkDayView workDay) {}
+                                        int offlineUploadDeadlineMinutes, boolean allowResume, WorkDayView workDay,
+                                        boolean checkInPhotoRequired, boolean checkOutPhotoRequired) {}
 
     public record FieldPolicyView(
             UUID id, String policyCode, String policyName, int versionNo, String publishStatus,
@@ -110,7 +111,10 @@ public final class SalesWorkApiModels {
 
     public record InterruptionCommand(
             String idempotencyKey, String interruptionType, Instant startedAt,
-            Instant endedAt, Integer durationSeconds, String clientDetail) {
+            Instant endedAt, Integer durationSeconds, String clientDetail, UUID locationSessionId, String episodeId) {
+        public InterruptionCommand(String key, String type, Instant start, Instant end, Integer duration, String detail) {
+            this(key, type, start, end, duration, detail, null, null);
+        }
     }
 
     public record WorkDayView(
@@ -205,7 +209,7 @@ public final class SalesWorkApiModels {
             Instant checkedInAt, Instant checkedOutAt, UUID visitPolicyVersionId,
             VisitTargetSnapshotView targetSnapshot, List<VisitCheckpointView> checkpoints,
             Instant createdAt, String contactOutcome, String kpName, String kpPhone, String intentionLevel,
-            String resultNote, Instant resultSubmittedAt, String visitType, String reviewStatus) {
+            String resultNote, Instant resultSubmittedAt, String visitType, String reviewStatus, String endReason) {
         public VisitView {
             checkpoints = checkpoints == null ? List.of() : List.copyOf(checkpoints);
         }
@@ -219,11 +223,14 @@ public final class SalesWorkApiModels {
     }
 
     public record CompleteVisitCommand(VisitResultCommand result, CheckOutVisitCommand checkout) {}
-    public record CancelVisitCommand(String reason) {}
+    public record CancelVisitCommand(String reason, LocationEvidence location, Instant locationAt) {
+        public CancelVisitCommand(String reason) { this(reason, null, null); }
+    }
 
     public record RecordingClipView(
             UUID clipId, UUID sessionId, String clientClipId, int clipIndex, long objectSizeBytes,
-            Long clientDurationMs, String uploadStatus, Instant createdAt, Long durationMs, boolean durationEstimated) {
+            Long clientDurationMs, String uploadStatus, Instant createdAt, Long durationMs, boolean durationEstimated,
+            String verifyStatus, Long verifiedDurationMs, Long silentDurationMs) {
     }
 
     /** 短录音只登记审计元数据，不保存音频字节，也不计入有效录音时长。 */
@@ -240,9 +247,14 @@ public final class SalesWorkApiModels {
             UUID sessionId, UUID visitId, String status, String evidenceStatus, int clipCount,
             long uploadedTotalDurationMs, long verifiedTotalDurationMs,
             boolean recordingEnabled, int minimumRecordingSeconds, int minimumClipSeconds,
-            List<RecordingClipView> clips) {
+            List<RecordingClipView> clips, boolean duplicateAudioDetected, RecordingSilence silence) {
         public RecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
+        }
+        @com.fasterxml.jackson.annotation.JsonProperty("recordingDurationMs")
+        public Long recordingDurationMs() {
+            return clips.stream().anyMatch(RecordingClipView::durationEstimated) ? null
+                    : clips.stream().mapToLong(RecordingClipView::durationMs).sum();
         }
     }
 
@@ -286,7 +298,8 @@ public final class SalesWorkApiModels {
     /** 签到/签退等 Punch 打点；位置为打卡时实时定位证据。 */
     public record TrackPunchView(
             String eventType, Instant clientOccurredAt, Instant serverReceivedAt,
-            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters, String evidenceStatus, String resumeReason) {
+            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters, String evidenceStatus, String resumeReason,
+            UUID punchId, Boolean photoRequired, boolean hasPhoto) {
     }
 
     /** 轨迹地图上的拜访节点；门店位置来自拜访发生时快照。 */
@@ -294,21 +307,32 @@ public final class SalesWorkApiModels {
             UUID visitId, int sequence, UUID storeId, String storeName,
             BigDecimal longitude, BigDecimal latitude, String status,
             Instant checkedInAt, Instant checkedOutAt, int dwellMinutes,
-            String visitType, String reviewStatus, String storeAddress) {
+            String visitType, String reviewStatus, String storeAddress, String endReason, List<TrackVisitAction> actions) {
     }
 
-    /** 到站行程；管理端首段从工作日签到开始（fromSequence 为 0，fromVisitId 为空）。仅累计连续可靠采样，不补门店之间的直线距离。 */
+    /** Checkpoint coordinates are recorded in the same GCJ02 frame as the immutable target. */
+    public record TrackVisitAction(String type, Instant occurredAt, Instant receivedAt,
+            BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters, BigDecimal distanceMeters) {
+    }
+
+    /** 到站行程；管理端首段从工作日签到开始（fromSequence 为 0，fromVisitId 为空）。轨迹距离与相邻门店快照的直线距离独立返回，首段无门店直线距离。 */
     public record TrackTravelSegmentView(
             UUID fromVisitId, UUID toVisitId, int fromSequence, int toSequence,
             String fromStoreName, String toStoreName, int distanceMeters,
-            int durationMinutes, String distanceSource) {
+            int durationMinutes, String distanceSource, Integer straightDistanceMeters) {
     }
 
     public record TrackLegView(int distanceMeters, List<TrackPointView> points, boolean confirmed) {
         public TrackLegView { points = List.copyOf(points); }
         public TrackLegView(int distanceMeters, List<TrackPointView> points) { this(distanceMeters, points, false); }
     }
+    /** Display-only connections across unconfirmed samples; never included in mileage. */
+    public record TrackReferenceView(List<TrackPointView> points) {
+        public TrackReferenceView { points = List.copyOf(points); }
+    }
     public record TrackGapView(Instant from, Instant to, String reason) {}
+
+    public record TrackHeartbeat(Instant observedAt, Instant receivedAt, Instant sampledAt, Integer pendingPoints) {}
 
     public record WorkDayTrackView(
             UUID workDayId, LocalDate businessDate, String status,
@@ -316,20 +340,23 @@ public final class SalesWorkApiModels {
             List<TrackPointView> points, List<TrackPunchView> punches,
             List<TrackVisitView> visits, List<TrackTravelSegmentView> segments,
             boolean distanceAvailable, int rejectedPointCount,
-            List<TrackLegView> legs, List<TrackGapView> gaps, boolean confirmedTrack) {
+            List<TrackLegView> legs, List<TrackGapView> gaps, boolean confirmedTrack, List<TrackReferenceView> references,
+            Instant lastReportAt, boolean reportOverdue, List<TrackVisitView> cancelledVisits, TrackHeartbeat heartbeat, boolean heartbeatOverdue) {
         public WorkDayTrackView(UUID workDayId, LocalDate businessDate, String status,
                 int totalDistanceMeters, int trackedDurationMinutes, List<TrackPointView> points,
                 List<TrackPunchView> punches, List<TrackVisitView> visits, List<TrackTravelSegmentView> segments) {
             this(workDayId, businessDate, status, totalDistanceMeters, trackedDurationMinutes,
-                    points, punches, visits, segments, false, 0, List.of(), List.of(), false);
+                    points, punches, visits, segments, false, 0, List.of(), List.of(), false, List.of(), null, false, List.of(), null, false);
         }
         public WorkDayTrackView {
+            cancelledVisits = cancelledVisits == null ? List.of() : List.copyOf(cancelledVisits);
             points = points == null ? List.of() : List.copyOf(points);
             punches = punches == null ? List.of() : List.copyOf(punches);
             visits = visits == null ? List.of() : List.copyOf(visits);
             segments = segments == null ? List.of() : List.copyOf(segments);
             legs = legs == null ? List.of() : List.copyOf(legs);
             gaps = gaps == null ? List.of() : List.copyOf(gaps);
+            references = references == null ? List.of() : List.copyOf(references);
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.rigour.sales.infrastructure.persistence;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import com.rigour.sales.application.port.out.SalesWorkAttendanceRepository;
 
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -157,14 +158,14 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
             BigDecimal accuracyMeters,
             String deviceIdHash,
             String networkType,
-            UUID policyVersionId) {
+            UUID policyVersionId, boolean photoRequired, PunchPhotoObject photo) {
         jdbc.update(
                 """
                 INSERT INTO sales_punch_event
                     (id, tenant_id, work_day_id, event_type, device_event_id, client_occurred_at,
                      server_received_at, longitude, latitude, accuracy_meters, device_id_hash,
-                     network_type, evidence_status, policy_version_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, UTC_TIMESTAMP(6))
+                     network_type, evidence_status, policy_version_id, photo_required, photo_object_key, photo_media_type, photo_sha256, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
                 """,
                 bin(id),
                 bin(tenantId),
@@ -178,7 +179,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
                 accuracyMeters,
                 deviceIdHash,
                 networkType,
-                bin(policyVersionId));
+                bin(policyVersionId), photoRequired, photo == null ? null : photo.objectKey(),
+                photo == null ? null : photo.mediaType(), photo == null ? null : photo.sha256());
     }
 
     @Override
@@ -294,6 +296,40 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
     }
 
     @Override
+    public void savePermissionInterruption(UUID id, UUID tenant, UUID day, UUID session, String type,
+                                           Instant observed, Instant recovered, Instant received) {
+        try {
+            jdbc.update("""
+                    INSERT INTO sales_work_interruption
+                        (id,tenant_id,work_day_id,location_session_id,interruption_type,started_at,ended_at,duration_seconds,created_at)
+                    VALUES (?,?,?,?,?,?,?,?,?)
+                    """,bin(id),bin(tenant),bin(day),bin(session),type,Timestamp.from(observed),
+                    recovered == null ? null : Timestamp.from(recovered),
+                    recovered == null ? null : java.time.Duration.between(observed,recovered).getSeconds(),Timestamp.from(received));
+        } catch (org.springframework.dao.DuplicateKeyException existing) {
+            if (recovered != null) jdbc.update("""
+                    UPDATE sales_work_interruption
+                       SET ended_at=?,duration_seconds=TIMESTAMPDIFF(SECOND,started_at,?)
+                     WHERE tenant_id=? AND id=? AND ended_at IS NULL AND started_at<=?
+                    """,Timestamp.from(recovered),Timestamp.from(recovered),bin(tenant),bin(id),Timestamp.from(recovered));
+            return;
+        }
+        jdbc.update("UPDATE sales_location_session SET interruption_count=interruption_count+1,version=version+1 WHERE tenant_id=? AND work_day_id=? AND id=?",
+                bin(tenant),bin(day),bin(session));
+        incrementWorkDayVersion(tenant,day);
+    }
+
+    @Override
+    public boolean hasOpenPermissionInterruption(UUID tenant, UUID profile) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM sales_work_day d JOIN sales_location_session s
+                    ON s.tenant_id=d.tenant_id AND s.work_day_id=d.id AND s.status='ACTIVE'
+                  JOIN sales_work_interruption i ON i.tenant_id=s.tenant_id AND i.location_session_id=s.id
+                  WHERE d.tenant_id=? AND d.sales_profile_id=? AND d.status='ACTIVE' AND i.ended_at IS NULL)
+                """,Boolean.class,bin(tenant),bin(profile)));
+    }
+
+    @Override
     public int incrementInterruptionCount(UUID tenantId, UUID workDayId, UUID locationSessionId) {
         return jdbc.update(
                 """
@@ -401,6 +437,27 @@ VALUES (?, ?, ?, ?, 'PENDING_REVIEW', ?, ?, ?, ?, ?, 0, 0, 0, ?, JSON_ARRAY(), ?
     }
 
     @Override
+    public Optional<TrackHeartbeat> latestTrackHeartbeat(
+            UUID tenantId, UUID dayId, UUID profileId, UUID sessionId) {
+        return jdbc.query("""
+                SELECT e.occurred_at,e.received_at,e.sampled_at,e.event_count
+                  FROM sales_work_diagnostic_event e
+                 WHERE e.tenant_id=? AND e.work_day_id=? AND e.action='TRACK_HEARTBEAT'
+                   AND e.operation_id=? AND EXISTS (
+                       SELECT 1 FROM sales_profile p
+                        WHERE p.tenant_id=e.tenant_id AND p.id=? AND (
+                            p.platform_user_id=e.actor_id OR (p.platform_user_id IS NULL AND EXISTS (
+                                SELECT 1 FROM sales_identity_projection i
+                                 WHERE i.tenant_id=p.tenant_id AND i.employee_id=p.employee_id AND i.platform_user_id=e.actor_id
+                                   AND i.effective_from<=e.occurred_at AND (i.effective_to IS NULL OR i.effective_to>e.occurred_at)))))
+                 ORDER BY e.occurred_at DESC,e.received_at DESC LIMIT 1
+                """, (rs, n) -> new TrackHeartbeat(
+                        instant(rs.getTimestamp("occurred_at")), instant(rs.getTimestamp("received_at")),
+                        instant(rs.getTimestamp("sampled_at")), rs.getObject("event_count", Integer.class)),
+                bin(tenantId), bin(dayId), sessionId.toString(), bin(profileId)).stream().findFirst();
+    }
+
+    @Override
     public List<LocationPointRow> findLocationPoints(UUID tenantId, UUID workDayId) {
         return jdbc.query(
                 """
@@ -439,14 +496,24 @@ SELECT p.longitude, p.latitude, p.accuracy_meters, p.client_occurred_at, p.serve
     }
 
     @Override
+    public Optional<PunchPhotoObject> findPunchPhoto(UUID tenantId, UUID profileId, UUID punchId) {
+        return jdbc.query("""
+                SELECT p.photo_object_key, p.photo_media_type, p.photo_sha256
+                  FROM sales_punch_event p JOIN sales_work_day d ON p.tenant_id=d.tenant_id AND p.work_day_id=d.id
+                 WHERE p.tenant_id=? AND d.sales_profile_id=? AND p.id=? AND p.photo_object_key IS NOT NULL
+                """, (r, i) -> new PunchPhotoObject(r.getString(1), r.getString(2), r.getString(3)),
+                bin(tenantId), bin(profileId), bin(punchId)).stream().findFirst();
+    }
+
+    @Override
     public List<PunchEventRow> findPunchEvents(UUID tenantId, UUID workDayId) {
         return jdbc.query(
                 """
                 SELECT event_type, client_occurred_at, server_received_at, longitude, latitude,
-                       accuracy_meters, evidence_status, resume_reason
+                       accuracy_meters, evidence_status, resume_reason, id, photo_required, photo_object_key IS NOT NULL AS has_photo
                   FROM sales_punch_event
                  WHERE tenant_id=? AND work_day_id=?
-                 ORDER BY server_received_at ASC, created_at ASC
+                 ORDER BY server_received_at ASC, created_at ASC, id ASC
                 """,
                 (rs, row) ->
                         new PunchEventRow(
@@ -456,7 +523,8 @@ SELECT p.longitude, p.latitude, p.accuracy_meters, p.client_occurred_at, p.serve
                                 rs.getBigDecimal("longitude"),
                                 rs.getBigDecimal("latitude"),
                                 rs.getBigDecimal("accuracy_meters"),
-                                rs.getString("evidence_status"), rs.getString("resume_reason")),
+                                rs.getString("evidence_status"), rs.getString("resume_reason"), uuid(rs, "id"),
+                                rs.getObject("photo_required") == null ? null : rs.getBoolean("photo_required"), rs.getBoolean("has_photo")),
                 bin(tenantId),
                 bin(workDayId));
     }

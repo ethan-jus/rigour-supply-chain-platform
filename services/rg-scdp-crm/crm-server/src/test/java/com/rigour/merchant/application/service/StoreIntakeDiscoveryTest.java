@@ -16,7 +16,7 @@ class StoreIntakeDiscoveryTest {
     final StoreReferenceClient references=mock(StoreReferenceClient.class);
     final StorePoolStore store=mock(StorePoolStore.class);
     final StorePoiClient pois=mock(StorePoiClient.class);
-    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois);
+    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class));
     @BeforeEach void scope() {
         when(references.access("crm:lead:create")).thenReturn(new StoreAccessView("t","u","crm:lead:create",1,"e","E","销售","d",Set.of("crm:lead:create"),List.of(new StoreAccessView.Grant("SELF",List.of(),false,false,List.of(new StoreAccessView.Area("v","110101")))),false,List.of()));
         when(references.divisions()).thenReturn(new AdminDivisionCatalog("v","test","test",List.of(new AdminDivisionCatalog.Node("110101","东城区","COUNTY",null,"NORTH"),new AdminDivisionCatalog.Node("110102","西城区","COUNTY",null,"NORTH"))));

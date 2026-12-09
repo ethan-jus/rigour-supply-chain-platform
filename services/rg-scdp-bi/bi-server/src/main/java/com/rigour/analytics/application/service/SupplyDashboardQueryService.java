@@ -225,9 +225,13 @@ public final class SupplyDashboardQueryService {
         boolean comparison = projection == OverviewProjection.CITY_COMPARISON || projection == OverviewProjection.SALES_COMPARISON;
         var data = store.boardOverview(scope.tenantId(), filter, city, comparison);
         var sales = data.sales();
-        // 部门金额和到账趋势沿用资金看板口径；销售看板的到账仍来自销售回款事实。
         var cash = city && funds != null ? funds.overview(filter, scope) : null;
-        boolean cityReceipts = scope.fullTenant() || (filter.ownerStaffCode() == null && filter.productCategoryId() == null);
+        boolean cityReceipts = city && filter.productCategoryId() == null
+                && (scope.fullTenant() || filter.ownerStaffCode() == null);
+        var receiptDays = cityReceipts ? store.operatingReceiptDays(scope.tenantId(), filter)
+                : List.<SupplyDashboardStore.CityReceiptDay>of();
+        BigDecimal received = receiptDays.stream().map(SupplyDashboardStore.CityReceiptDay::receiptAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
         var cards = List.of(
                 metric("sales_amount", "本期交易额", money(sales.salesAmount()), "CNY", "按本期有效订单汇总"),
                 metric("paid_amount", "本期订单累计回款", money(sales.paidAmount()), "CNY", "包含后续月份到账"),
@@ -235,8 +239,8 @@ public final class SupplyDashboardQueryService {
                         "CNY", "按所选期末有效应收余额汇总"),
                 metric("order_count", "订单数", decimal(sales.orderCount()), "COUNT", "本期有效订单数量"),
                 metric("cooperated_customer_count", "成交客户", decimal(sales.orderingCustomerCount()), "COUNT", "本期下单去重客户"),
-                metric("receipt_amount", "本期到账", cash != null && cityReceipts ? cash.received() : null,
-                        "CNY", "按到账日期统计"));
+                metric("receipt_amount", "本期到账", cityReceipts ? money(received) : null,
+                        "CNY", "按到账日期汇总待确认及已确认回款"));
         var freshness = city && !scope.fullTenant() ? List.<SupplyDashboardDataFreshnessView>of()
                 : data.freshness().stream().map(SupplyDashboardQueryService::freshness).toList();
         var cutoff = scope.fullTenant()
@@ -248,7 +252,7 @@ public final class SupplyDashboardQueryService {
         return new SupplyDashboardOverviewView(
                 filter.from(), filter.to(), now, cards,
                 data.salesTrend().stream().map(SupplyDashboardQueryService::trend).toList(),
-                cash != null && cityReceipts ? cash.days() : List.of(), List.of(),
+                receiptTrend(receiptDays), List.of(),
                 data.citySalesRanking().stream().map(SupplyDashboardQueryService::ranking).toList(),
                 data.salesRanking().stream().map(SupplyDashboardQueryService::ranking).toList(), List.of(), List.of(), List.of(),
                 List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
@@ -258,19 +262,25 @@ public final class SupplyDashboardQueryService {
                 List.of(), definitions(now, cutoff), details);
     }
 
+    private static List<SupplyDashboardTrendPointView> receiptTrend(List<SupplyDashboardStore.CityReceiptDay> rows) {
+        var daily = new TreeMap<String, BigDecimal>();
+        rows.forEach(row -> daily.merge(row.day(), row.receiptAmount(), BigDecimal::add));
+        return daily.entrySet().stream()
+                .map(day -> new SupplyDashboardTrendPointView("receipt_amount", day.getKey(), day.getValue(), null))
+                .toList();
+    }
+
     private SupplyDashboardOverviewView operatingOverview(
             String tenantId, SupplyDashboardFilter filter, Instant now, boolean fullTenant, boolean comparison) {
         boolean includeReceipts = filter.productCategoryId() == null
                 && (fullTenant || filter.ownerStaffCode() == null);
         var data = store.operatingOverview(tenantId, filter, comparison, includeReceipts);
         var sales = data.sales();
-        var daily = new TreeMap<String, BigDecimal>();
         var cities = new LinkedHashMap<String, SupplyDashboardOverviewView.CityReceipt>();
         BigDecimal received = BigDecimal.ZERO;
         for (var row : data.receiptDays()) {
             var amount = row.receiptAmount();
             received = received.add(amount);
-            daily.merge(row.day(), amount, BigDecimal::add);
             cities.merge(row.regionCode(),
                     new SupplyDashboardOverviewView.CityReceipt(row.regionCode(), row.regionName(), amount),
                     (city, next) -> new SupplyDashboardOverviewView.CityReceipt(
@@ -283,9 +293,7 @@ public final class SupplyDashboardQueryService {
                 metric("order_count", "订单数", decimal(sales.orderCount()), "COUNT", "本期有效订单数量"),
                 metric("cooperated_customer_count", "成交客户", decimal(sales.orderingCustomerCount()), "COUNT", "本期下单去重客户"),
                 metric("receipt_amount", "本期到账", includeReceipts ? money(received) : null, "CNY", "按到账日期汇总待确认及已确认回款"));
-        var cashTrend = daily.entrySet().stream()
-                .map(day -> new SupplyDashboardTrendPointView("receipt_amount", day.getKey(), day.getValue(), null))
-                .toList();
+        var cashTrend = receiptTrend(data.receiptDays());
         var details = new SupplyDashboardOverviewView.OperatingDetails(
                 List.copyOf(cities.values()),
                 customerRetention(data.customerRetention()),

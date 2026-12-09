@@ -18,6 +18,8 @@ public final class BiSourceDatasets {
 
     public static final List<Dataset> ALL =
             List.of(
+                    new Dataset("ORDER", "ORDER_SETTLEMENT_CONTRIBUTION", "bi_settlement_contribution", false, false,
+                            List.of(new Column("id", false), new Column("tenant_id", false), new Column("order_id", false), new Column("owner_code", false), new Column("owner_name", false), new Column("department_id", false), new Column("settled_at", false), new Column("contribution", false), new Column("needs_review", false), new Column("refund_at", false))),
                     new Dataset("ORDER", "ORDER_RECEIVABLE_OPENING", "bi_receivable_opening", false, false,
                             List.of(new Column("id", false), new Column("tenant_id", false), new Column("baseline_at", false), new Column("opening_paid", false))),
                     new Dataset("ORDER", "ORDER_RECEIVABLE_ADJUSTMENT", "bi_receivable_adjustment", false, false,

@@ -8,6 +8,7 @@ import com.rigour.erp.api.v1.model.*;
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.*;
 import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentDate;
+import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentEvidence;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 
 import org.junit.jupiter.api.*;
@@ -37,6 +38,16 @@ class ConfiguredCommissionServiceTest {
                 new PayrollEmployeeView(
                         "A", "测试", 1L, "销售", null, LocalDate.of(2026, 9, 1), null, "SALES");
         when(store.payrollDepartmentAt(anyString(), anyString(), any())).thenReturn(1L);
+        when(store.payrollDepartmentEvidenceAt(anyString(), anyCollection())).thenAnswer(invocation -> {
+            String tenant = invocation.getArgument(0);
+            Collection<DepartmentDate> dates = invocation.getArgument(1);
+            var matches = new HashMap<DepartmentDate, DepartmentEvidence>();
+            for (var date : dates) {
+                Long department = store.payrollDepartmentAt(tenant, date.employeeCode(), date.date());
+                matches.put(date, new DepartmentEvidence(department, department == null ? 0 : 1, false));
+            }
+            return matches;
+        });
         when(store.releasedForCalculation("t", "A", "2026-10")).thenReturn(Set.of());
         when(source.productsByVariants(eq("t"), anyList()))
                 .thenReturn(List.of(product(1, 10), product(2, 20), product(3, 21)));
@@ -118,6 +129,31 @@ class ConfiguredCommissionServiceTest {
     }
 
     @Test
+    void closingPayerAlsoReceivesIndependentManagementCommissionAndCannotBePaidTwice() {
+        var month = YearMonth.of(2026, 10);
+        var sold = line("manager", 1, "C", true);
+        var manager = new PayrollEmployeeView("B", "城市总", 2L, "其他部门", null,
+                employee.entryDate(), null, "CITY_MANAGER");
+        var settlementSales = new ConfiguredCommissionService.SettlementSales(List.of(sold), List.of());
+        var assignments = List.of(assignment("C", "B", LocalDate.of(2026, 9, 1), LocalDate.MAX));
+        var both = service.calculate("t", manager, month, scheme, List.of(scheme), List.of(sold),
+                assignments, null, settlementSales);
+        assertThat(both.issues()).isEmpty();
+        assertThat(both.released()).isEqualByComparingTo("50");
+        assertThat(both.details()).extracting(PayrollCommissionDetailView::recipientRoleCode)
+                .containsExactly("SALES", "CITY_MANAGER");
+        verify(store, never()).payrollDepartmentAt("t", "B", sold.fullyPaidDate());
+
+        when(store.releasedForCalculation("t", "B", month.toString())).thenReturn(Set.of(sold.lineId() + "|SALES"));
+        var locked = service.calculate("t", manager, month, scheme, List.of(scheme), List.of(sold),
+                assignments, null, settlementSales);
+        assertThat(locked.released()).isEqualByComparingTo("10");
+        assertThat(locked.issues()).containsExactly(sold.orderNo() + "：销售提成已在其他工资计提，请核对原工资单");
+        assertThat(locked.details()).filteredOn(d -> "SALES".equals(d.recipientRoleCode()))
+                .singleElement().satisfies(d -> assertThat(d.released()).isNull());
+    }
+
+    @Test
     void unrelatedCityManagerAssignmentProblemsDoNotBlockConfiguredSalesCommission() {
         var result = calculate(List.of(line("sales", 1, "C", true)), List.of(
                 assignment("C", "B", LocalDate.of(2026, 9, 1), LocalDate.MAX),
@@ -150,13 +186,41 @@ class ConfiguredCommissionServiceTest {
         var dates = Set.of(new DepartmentDate("A", first.orderDate()),
                 new DepartmentDate("A", first.fullyPaidDate()), new DepartmentDate("B", first.orderDate()),
                 new DepartmentDate("B", first.fullyPaidDate()));
-        when(store.payrollDepartmentsAt("t", dates)).thenReturn(Map.of(
-                new DepartmentDate("B", first.orderDate()), 1L));
+        doReturn(Map.of(new DepartmentDate("B", first.orderDate()), new DepartmentEvidence(1L, 1, false)))
+                .when(store).payrollDepartmentEvidenceAt("t", dates);
         var evidence = service.exportEvidence("t", month, Map.of("A", facts), assignments);
         assertThat(service.calculate("t", employee, month, scheme, List.of(scheme), facts, assignments, evidence))
                 .isEqualTo(baseline);
-        verify(store).payrollDepartmentsAt("t", dates);
+        verify(store).payrollDepartmentEvidenceAt("t", dates);
         verify(store, never()).payrollDepartmentAt(anyString(), anyString(), any());
+    }
+
+    @Test
+    void legacyPersonalSchemeMatchesInBothFlowsWhenOrderDepartmentsOverlap() {
+        var json = tools.jackson.databind.json.JsonMapper.builder().build();
+        var definition = (tools.jackson.databind.node.ObjectNode) json.valueToTree(scheme.definition());
+        definition.set("employeeCodes", json.createArrayNode().add("A"));
+        definition.set("departmentIds", json.createArrayNode());
+        scheme = PayrollSchemeTestFixture.version(json.treeToValue(definition, PayrollSchemeDefinition.class));
+        service.setRules(new PayrollRuleResolver(mock(HrPayrollComponentStore.class)));
+        var lineNode = (tools.jackson.databind.node.ObjectNode) json.valueToTree(line("legacy", 1L, "C", true));
+        lineNode.putNull("departmentId");
+        var order = json.treeToValue(lineNode, OrderPayrollLineView.class);
+        var facts = List.of(order);
+        var month = YearMonth.from(order.fullyPaidDate());
+        var orderDate = new DepartmentDate("A", order.orderDate());
+        var paidDate = new DepartmentDate("A", order.fullyPaidDate());
+        when(store.payrollDepartmentAt("t", "A", order.orderDate())).thenReturn(null);
+        doReturn(Map.of(orderDate, new DepartmentEvidence(null, 2, false)))
+                .when(store).payrollDepartmentEvidenceAt("t", Set.of(orderDate, paidDate));
+
+        var baseline = calculate(facts, List.of());
+        var evidence = service.exportEvidence("t", month, Map.of("A", facts), List.of());
+        var batch = service.calculate("t", employee, month, scheme, List.of(scheme), facts, List.of(), evidence);
+
+        assertThat(batch).isEqualTo(baseline);
+        assertThat(baseline.issues()).isEmpty();
+        assertThat(baseline.released()).isEqualByComparingTo("40");
     }
 
     @Test

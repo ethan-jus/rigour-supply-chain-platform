@@ -4,9 +4,11 @@ import com.rigour.sales.api.v1.model.FieldworkReport;
 import com.rigour.sales.application.service.FieldworkReportService;
 import com.rigour.shared.core.api.ApiResponse;
 
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.UUID;
 
 @RestController
@@ -27,9 +29,13 @@ public class FieldworkReportController {
             @RequestParam(required = false) UUID person,
             @RequestParam(required = false) String employeeCode,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "HH:mm") LocalTime checkInFrom,
+            @RequestParam(required = false) @DateTimeFormat(pattern = "HH:mm") LocalTime checkInTo,
+            @RequestParam(required = false) FieldworkReportService.VisitResult visitResult,
             @RequestParam(defaultValue = "false") boolean pendingOnly,
             @RequestParam(defaultValue = "false") boolean riskQueue,
             @RequestParam(defaultValue = "risk") String sort,
+            @RequestParam(defaultValue = "false") boolean ascending,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ApiResponse.success(
@@ -45,7 +51,7 @@ public class FieldworkReportController {
                                 sort,
                                 page,
                                 size,
-                                employeeCode),
+                                employeeCode, ascending, checkInFrom, checkInTo, visitResult),
                         riskQueue));
     }
 

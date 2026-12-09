@@ -58,7 +58,8 @@ class BiSupplyScopeIntegrationTest {
 
     @DynamicPropertySource
     static void db(DynamicPropertyRegistry r) {
-        r.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        r.add("spring.datasource.url", () -> MYSQL.getJdbcUrl() + (MYSQL.getJdbcUrl().contains("?") ? "&" : "?")
+                + "connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true");
         r.add("spring.datasource.username", MYSQL::getUsername);
         r.add("spring.datasource.password", MYSQL::getPassword);
         r.add("spring.datasource.driver-class-name", () -> "com.mysql.cj.jdbc.Driver");
@@ -195,7 +196,7 @@ class BiSupplyScopeIntegrationTest {
     void searchedSalesSummaryCannotExpandAuthorizedScope() {
         fact(1,"A","HZ",10,11,100);
         fact(2,"B","HZ",20,11,900);
-        jdbc.update("UPDATE bi_sales_order_fact SET order_status_code='CONFIRMED',customer_id=order_id WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE bi_sales_order_fact SET order_status_code='COMPLETED',customer_id=order_id WHERE tenant_id=?",tenant);
         var self=policy(List.of(clause("SELF",none(),all(),none())),all(),all());
         when(iam.authorization(any(),any())).thenReturn(self);
         var repository=new com.rigour.analytics.infrastructure.persistence.repository.JdbcSalesDashboardStore(
@@ -207,6 +208,48 @@ class BiSupplyScopeIntegrationTest {
             assertThat(selected.sales()).isEqualByComparingTo("100");
             assertThat(selected.customers()).isEqualTo(1);
             assertThat(repository.summary(tenant,filter,List.of("B")).sales()).isZero();
+        }
+    }
+
+    @Test
+    void settlementRankingUsesCollectorDepartmentAndStillIntersectsCustomerRegion() {
+        fact(1,"B","HZ",20,11,100);
+        fact(2,"A","NB",10,11,500);
+        jdbc.update("INSERT INTO bi_sales_contact_city_dim(tenant_id,region_code,city_name,department_id,department_path) VALUES(?,'HZ','杭州',10,'[1,10]'),(?,'NB','宁波',20,'[2,20]')",tenant,tenant);
+        jdbc.update("INSERT INTO bi_source_snapshot_checkpoint VALUES(?,'ORDER_SETTLEMENT_CONTRIBUTION','ready',UTC_TIMESTAMP())",tenant);
+        jdbc.update("""
+                INSERT INTO bi_settlement_contribution (id,tenant_id,order_id,owner_code,owner_name,department_id,settled_at,contribution,needs_review)
+                VALUES(1,?,1,'A','甲',10,'2026-11-30',70,0),(2,?,1,'B','乙',20,'2026-11-30',30,0),
+                      (3,?,2,'B','乙',20,'2026-11-30',500,0)
+                """,tenant,tenant,tenant);
+        var start = java.time.LocalDateTime.parse("2026-11-01T00:00:00");
+        var end = java.time.LocalDateTime.parse("2026-11-30T23:59:59");
+        var filter = new com.rigour.analytics.application.model.SupplyDashboardFilter(
+                start.toInstant(java.time.ZoneOffset.UTC),end.toInstant(java.time.ZoneOffset.UTC),null,null,null,null,null);
+        var store = new com.rigour.analytics.infrastructure.persistence.repository.JdbcSalesDashboardStore(
+                jdbc.getDataSource(),mock(com.rigour.analytics.infrastructure.persistence.repository.HrDashboardTargets.class));
+        for (var clause : List.of(clause("SELF",none(),all(),none()),clause("DEPARTMENT",specified("10"),all(),none()))) {
+            var scope = policy(List.of(clause),all(),all());
+            when(iam.authorization(any(),any())).thenReturn(scope);
+            try(var context=SupplyAuthorizationContext.open(iam,actor,scope)) {
+                assertThat(store.query(tenant,filter).people()).filteredOn(p -> p.settledPerformance().signum()>0)
+                        .singleElement().satisfies(p -> {
+                            assertThat(p.code()).isEqualTo("A");
+                            assertThat(p.settledPerformance()).isEqualByComparingTo("70");
+                        });
+                assertThat(productionMapper.targetSalesSettlements(tenant,start,end,null,null)).singleElement()
+                        .satisfies(row -> assertThat(row.get("dimensionCode")).isEqualTo("A"));
+                var request = new org.springframework.mock.web.MockHttpServletRequest("GET", "/api/v1/analytics/supply/dashboard/sales-analysis");
+                request.setParameter("customerRegionCode", "NB");
+                var previous = org.springframework.web.context.request.RequestContextHolder.getRequestAttributes();
+                org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                        new org.springframework.web.context.request.ServletRequestAttributes(request));
+                try {
+                    assertThat(productionMapper.targetSalesSettlements(tenant,start,end,null,null)).isEmpty();
+                } finally {
+                    org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(previous);
+                }
+            }
         }
     }
 
@@ -753,6 +796,11 @@ class BiSupplyScopeIntegrationTest {
                     SELECT tenant_id,order_id,order_id,region_code,owner_staff_code,payable_amount/2,order_date,UTC_TIMESTAMP(6)
                       FROM bi_sales_order_fact WHERE tenant_id=?
                     """, tenant);
+            jdbc.update("INSERT INTO bi_source_snapshot_checkpoint VALUES(?,'ORDER_SETTLEMENT_CONTRIBUTION','ready',UTC_TIMESTAMP())", tenant);
+            jdbc.update("""
+                    INSERT INTO bi_settlement_contribution(id,tenant_id,order_id,owner_code,owner_name,department_id,settled_at,contribution,needs_review)
+                    VALUES(1,?,1,'A','甲',11,'2026-10-05',100,0)
+                    """,tenant);
             var allMetrics = new ArrayList<com.rigour.hr.api.v1.model.TargetSettingsModels.Target>();
             for (String code : List.of("HB", "SJZ", "TS"))
                 for (String metric : List.of("SALES_AMOUNT", "RECEIPT_AMOUNT", "ORDERED_STORE_COUNT", "YANGZHANGGUI_SALES_AMOUNT"))
@@ -764,10 +812,21 @@ class BiSupplyScopeIntegrationTest {
             assertThat(completion).hasSize(4).allSatisfy(r -> assertThat(r.dimensionCode()).isEqualTo("HB"));
             for (var r : completion) assertThat(r.actualValue()).isEqualByComparingTo(switch (r.metricCode()) {
                 case "SALES_AMOUNT", "YANGZHANGGUI_SALES_AMOUNT" -> "180";
-                case "RECEIPT_AMOUNT" -> "90";
+                case "RECEIPT_AMOUNT" -> "100";
                 case "ORDERED_STORE_COUNT" -> "1";
                 default -> throw new AssertionError(r.metricCode());
             });
+            when(salesTargets.values(any(), any(), any())).thenReturn(allMetrics);
+            var overview = supplyDashboard.overview(Instant.parse("2026-09-30T16:00:00Z"),
+                    Instant.parse("2026-10-31T15:59:59.999999Z"), null, null, null, null, null,
+                    OverviewProjection.OPERATING).data();
+            assertThat(overview.cityTargetCompletions()).filteredOn(r -> "RECEIPT_AMOUNT".equals(r.metricCode()))
+                    .singleElement().satisfies(r -> {
+                        assertThat(r.dimensionCode()).isEqualTo("HB");
+                        assertThat(r.actualValue()).isEqualByComparingTo("100");
+                        assertThat(r.targetValue()).isEqualByComparingTo("1000");
+                        assertThat(r.achievementRate()).isEqualByComparingTo("10");
+                    });
             var cityFilter = new com.rigour.analytics.application.model.SupplyDashboardFilter(
                     filter.from(), filter.to(), "TS", null, null, null, null);
             assertThat(targets.completions(tenant, cityFilter, "CITY", allMetrics)).hasSize(4)
@@ -775,7 +834,7 @@ class BiSupplyScopeIntegrationTest {
                         assertThat(r.dimensionCode()).isEqualTo("TS");
                         assertThat(r.actualValue()).isEqualByComparingTo(switch (r.metricCode()) {
                             case "SALES_AMOUNT", "YANGZHANGGUI_SALES_AMOUNT" -> "80";
-                            case "RECEIPT_AMOUNT" -> "40";
+                            case "RECEIPT_AMOUNT" -> "0";
                             case "ORDERED_STORE_COUNT" -> "1";
                             default -> throw new AssertionError(r.metricCode());
                         });
@@ -1028,6 +1087,38 @@ class BiSupplyScopeIntegrationTest {
                     java.time.LocalDateTime.parse("2026-09-30T16:00:00"),null,null,null,null);
             assertThat(((Number)result.get("orderingCustomerCount")).longValue()).isEqualTo(1);
             assertThat(((Number)result.get("returningCustomerCount")).longValue()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void customerRegionsRemainSelectableWithoutOrderRegionSnapshots() throws Exception {
+        fact(1,"A","OLD",10,11,100);
+        fact(2,"B","OLD",20,11,200);
+        jdbc.update("UPDATE bi_order_authority SET region_code=NULL,region_path=JSON_ARRAY() WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE bi_sales_order_fact SET customer_id=order_id WHERE tenant_id=?",tenant);
+        for (int id : List.of(1,2,3)) {
+            String region = id == 2 ? "NB" : "HZ";
+            jdbc.update("INSERT INTO bi_customer_authority(tenant_id,customer_id,employee_code,region_code,region_path,source_revision) VALUES(?,?,?,?,JSON_ARRAY('ZJ',?),1)",tenant,id,id==2?"B":"A",region,region);
+            jdbc.update("INSERT INTO bi_customer_dim(tenant_id,customer_id,owner_staff_code,region_code,synced_time) VALUES(?,?,?,?,UTC_TIMESTAMP(6))",tenant,id,id==2?"B":"A",region);
+        }
+        for (String region : List.of("ZJ","HZ","NB"))
+            jdbc.update("INSERT INTO bi_source_crm_crm_customer_area(id,tenant_id,area_code,area_name,status,deleted) VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),?,?,'ACTIVE',0)",UUID.randomUUID().toString(),tenant,region,region);
+        var p=policy(List.of(clause("SELF",all(),all(),all())),all(),all());
+        when(iam.authorization(any(),any())).thenReturn(p);
+        try(var ctx=SupplyAuthorizationContext.open(iam,actor,p)) {
+            var mvc=MockMvcBuilders.standaloneSetup(supplyDashboard).build();
+            mvc.perform(get("/api/v1/analytics/supply/dashboard/department-filters"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customerRegions.length()").value(2));
+            var request=new org.springframework.mock.web.MockHttpServletRequest("GET","/api/v1/analytics/supply/dashboard/overview");
+            request.setParameter("customerRegionCode","ZJ");
+            org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(new org.springframework.web.context.request.ServletRequestAttributes(request));
+            try {
+                var ctes=com.rigour.analytics.infrastructure.persistence.scope.BiScopePredicates.ctes(p);
+                assertThat(jdbc.queryForList("WITH "+ctes.text()+" SELECT order_id FROM bi_sales_order_fact",Long.class,ctes.args().toArray())).containsExactly(1L);
+            } finally {
+                org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+            }
         }
     }
 

@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -40,8 +41,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /** 验证销售管理维护 API 从空库到 H5 上下文可用的前置链路。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesWorkAdminIntegrationTests {
 
     @Container

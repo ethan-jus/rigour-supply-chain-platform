@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -130,16 +131,43 @@ public class SalesWorkManagementService {
         requireReviewTarget(caller, visitId);
         var session = recordingRepository.findSession(caller.tenantId(), visitId);
         if (session.isEmpty()) {
-            return new ManagementRecordingSessionView(visitId, 0, 0L, List.of());
+            return new ManagementRecordingSessionView(visitId, 0, 0L, List.of(), null);
         }
         var clips = recordingRepository.findClips(caller.tenantId(), session.get().id());
         var views = clips.stream()
                 .map(clip -> new ManagementRecordingClipView(clip.id(), clip.clipIndex(),
                         clip.objectSizeBytes(), clip.clientDurationMs(), clip.uploadStatus(),
-                        clip.createdAt(), clip.verifyStatus(), clip.verifiedDurationMs()))
+                        clip.createdAt(), clip.verifyStatus(), clip.verifiedDurationMs(),clip.mediaDurationMs(),clip.recordedFrom()))
                 .toList();
         return new ManagementRecordingSessionView(visitId, views.size(),
-                recordingRepository.uploadedTotalDurationMs(caller.tenantId(), session.get().id()), views);
+                recordingRepository.uploadedTotalDurationMs(caller.tenantId(), session.get().id()), views,
+                SalesWorkRecordingService.recordingSilence(clips));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired private SalesRecordingPlaybackService playback;
+    private CallerIdentity requirePlayback(UUID visitId) {
+        var caller=SalesWorkContextService.requireTenantCaller();
+        AuthorizationContext.requirePermission("sales:recording:sensitive:play");
+        fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
+        requireReviewTarget(caller,visitId);
+        return caller;
+    }
+    public com.rigour.sales.api.v1.model.VisitRecordingPlayback preparePlayback(UUID visitId) {
+        return playback.prepare(requirePlayback(visitId).tenantId(),visitId);
+    }
+    public RecordingContent reviewRecording(UUID visitId,String version) {
+        var caller=requirePlayback(visitId);
+        var bytes=playback.content(caller.tenantId(),visitId,version);
+        auditSink.append(new AuditEvent(caller.tenantId().toString(),RequestContext.getRequestId(),caller.userId().toString(),
+                "SALES_RECORDING_REVIEW_PLAY","SALES_VISIT",visitId.toString(),Map.of("version",version),
+                OffsetDateTime.ofInstant(clock.instant(),ZoneOffset.UTC)));
+        return new RecordingContent("audio/mp4",bytes);
+    }
+
+    public boolean playedForReview(UUID visit, String version, Instant since) {
+        var caller = requirePlayback(visit);
+        return recordingRepository.hasReviewPlayback(caller.tenantId(), caller.userId(), visit, version, since)
+                && version.equals(playback.prepare(caller.tenantId(), visit).version());
     }
 
     public RecordingContent reviewRecordingClip(UUID visitId, UUID clipId) {

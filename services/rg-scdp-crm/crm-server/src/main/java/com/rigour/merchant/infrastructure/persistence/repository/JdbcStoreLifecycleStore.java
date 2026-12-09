@@ -28,6 +28,11 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
     @Override public List<Cycle> pending(int limit, Instant now) {
         return jdbc.query(CYCLES+" WHERE o.ended_at IS NULL AND o.next_check_at<=? ORDER BY o.next_check_at,o.id LIMIT ?",this::cycle,ts(now),Math.min(limit,100));
     }
+    @Override public List<Cycle> dueForOwner(String tenant, String employee, Instant now) {
+        return jdbc.query(CYCLES + " WHERE o.tenant_id=? AND o.owner_employee_id=? AND o.ended_at IS NULL"
+                + " AND o.deadline_at<=? AND (o.hold_reason IS NULL OR o.hold_until<=?) ORDER BY o.store_id",
+                this::cycle, tenant, employee, ts(now), ts(now));
+    }
     @Override public Cycle current(String tenant,String store) {
         var rows=jdbc.query(CYCLES+" WHERE o.tenant_id=? AND o.store_id=? AND o.ended_at IS NULL",this::cycle,tenant,store);
         return rows.isEmpty()?null:rows.getFirst();
@@ -63,7 +68,7 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
         var order=facts.orders().stream().filter(f->c.id().equals(f.ownershipId())&&c.employeeId().equals(f.salespersonId()))
                 .filter(f->f.effectiveAt()!=null&&!f.effectiveAt().isBefore(c.startedAt())&&!f.effectiveAt().isAfter(now))
                 .max(java.util.Comparator.comparing(StoreOrderFacts.Fact::effectiveAt)).orElse(null);
-        var window=OwnershipProtection.calculate(c.policy(),c.startedAt(),visit,order==null?null:order.effectiveAt());
+        var window=OwnershipProtection.calculate(c.policy(),c.startedAt(),protectionVisitAt(c,now),order==null?null:order.effectiveAt());
         // 只投影已确认的新链路事实，不把尚未迁移的订单窗口标为 COMPLETE。
         projectOrders(c.tenant(),c.storeId(),facts.firstStoreOrderAt(),facts.lastStoreOrderAt(),now);
         jdbc.update("UPDATE crm_store_ownership SET phase=?,deadline_at=?,last_valid_visit_id=?,last_valid_visit_at=?,last_valid_order_id=?,last_valid_order_at=?,revision=revision+1,updated_at=?,updated_by='CRM_LIFECYCLE',next_check_at=? WHERE tenant_id=? AND id=?",window.phase(),ts(window.deadline()),visitId,ts(visit),order==null?null:order.orderId(),ts(order==null?null:order.effectiveAt()),ts(now),ts(now.plusSeconds(60)),c.tenant(),c.id());
@@ -71,7 +76,7 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
         if(window.expired(now)) {
             boolean pendingCapture=jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND ownership_id=? AND capture_ref IS NOT NULL AND status_code='IN_PROGRESS' AND (capture_synced_at IS NULL OR capture_synced_at<?)",Long.class,c.tenant(),c.id(),ts(window.deadline()))>0;
             if(pendingCapture)return finish(c,before,setHold(c,now,"SOURCE_UNAVAILABLE"));
-            boolean pendingVisit=jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit v WHERE v.tenant_id=? AND v.ownership_id=? AND (v.status_code='SUBMITTED' OR EXISTS(SELECT 1 FROM crm_visit_appeal a WHERE a.tenant_id=v.tenant_id AND a.visit_id=v.id AND a.status='PENDING')) AND v.checkin_accepted_at<? AND v.submitted_at<?",Long.class,c.tenant(),c.id(),ts(window.deadline()),ts(window.deadline()))>0;
+            boolean pendingVisit=jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit v WHERE v.tenant_id=? AND v.ownership_id=? AND v.status_code='SUBMITTED' AND v.checked_out_at IS NULL AND v.checkin_accepted_at<? AND v.submitted_at<?",Long.class,c.tenant(),c.id(),ts(window.deadline()),ts(window.deadline()))>0;
             if(pendingVisit||facts.pendingAuthorization())return finish(c,before,setHold(c,now,pendingVisit?"PENDING_REVIEW":"PENDING_ORDER"));
             jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason=?,cooldown_until=?,hold_reason=NULL,hold_until=NULL WHERE tenant_id=? AND id=?",ts(now),window.expiryReason(),ts(now.plusSeconds(c.policy().cooldownHours()*3600L)),c.tenant(),c.id());
             jdbc.update("UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,ownership_revision=NULL,phase=NULL,deadline_at=NULL WHERE tenant_id=? AND store_id=? AND current_ownership_id=?",c.tenant(),c.storeId(),c.id());
@@ -81,6 +86,11 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
         jdbc.update("UPDATE crm_store_ownership SET hold_reason=NULL,hold_until=NULL WHERE tenant_id=? AND id=?",c.tenant(),c.id());
         if(!c.deadline().equals(window.deadline()))event(c,"PROTECTION_UPDATED",window.phase(),now);
         return finish(c,before,new RefreshResult(c.id(),"PROTECTED",window.phase(),window.deadline(),null));
+    }
+    // Protection follows completed visits; effective-visit metrics remain separate.
+    Instant protectionVisitAt(Cycle c,Instant now) {
+        var rows=jdbc.queryForList("SELECT checkin_accepted_at FROM crm_visit WHERE tenant_id=? AND store_id=? AND ownership_id=? AND salesperson_id=? AND submitted_at IS NOT NULL AND checked_out_at IS NOT NULL AND status_code IN ('SUBMITTED','EFFECTIVE','INVALID') AND COALESCE(review_source,'') NOT IN ('CANCELLED','RISK','WORK_DAY_CUTOFF','PERMISSION_LOST') AND checkin_accepted_at>=? AND checkin_accepted_at<=? AND submitted_at<=? AND checked_out_at<=? ORDER BY checkin_accepted_at DESC,id DESC LIMIT 1",c.tenant(),c.storeId(),c.id(),c.employeeId(),ts(c.startedAt()),ts(now),ts(now),ts(now));
+        return rows.isEmpty()?null:instant(rows.getFirst().get("checkin_accepted_at"));
     }
     public void projectOrders(String tenant,String store,Instant first,Instant last,Instant now) {
         var policy=policies.currentPolicy(tenant);

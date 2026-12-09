@@ -18,7 +18,7 @@ public record FieldworkReport(
 
     public record Period(Instant start, Instant end) {}
 
-    public record Punch(String type, Instant at, Instant received) {}
+    public record Punch(String type, Instant at, Instant received, UUID punchId) {}
 
     public record Visit(
             UUID id,
@@ -50,7 +50,7 @@ public record FieldworkReport(
             Instant receivedAt,
             boolean hasStorefrontPhoto,
             Long playbackMillis,
-            String communicationResult) {}
+            String communicationResult, Long silentDurationMs, String recordingRiskReview) {}
 
     public record VisitContent(boolean submitted, VisitForm form) {}
     public record VisitContact(String name, String role) {}
@@ -91,7 +91,7 @@ public record FieldworkReport(
             List<Punch> punches,
             List<Visit> visits,
             List<Issue> issues,
-            int pendingReviewCount) {}
+            int pendingReviewCount, Integer storeDistanceMeters, long staySeconds) {}
 
     public record Summary(
             int people,

@@ -27,6 +27,14 @@ public class JdbcSalesFieldworkReviewRepository implements SalesFieldworkReviewR
                 """,bin(UUID.randomUUID()),bin(tenant),bin(profile),bin(day),bin(visit),key,kind,title,evidenceJson,ts(now),ts(now));
     }
 
+    @Override public void recordRecovery(UUID tenant, String key, Instant recovered, Instant received) {
+        jdbc.update("""
+                UPDATE sales_fieldwork_case SET evidence_json=JSON_SET(evidence_json,
+                       '$.recoveredAt',?,'$.recoveryReceivedAt',?),updated_at=?
+                 WHERE tenant_id=? AND evidence_key=? AND JSON_EXTRACT(evidence_json,'$.recoveredAt') IS NULL
+                """,recovered.toString(),received.toString(),ts(received),bin(tenant),key);
+    }
+
     @Override public List<Case> byDay(UUID tenant, UUID day) { return list(tenant,"work_day_id",day); }
     @Override public List<Case> byVisit(UUID tenant, UUID visit) { return list(tenant,"visit_id",visit); }
     private List<Case> list(UUID tenant, String field, UUID id) {

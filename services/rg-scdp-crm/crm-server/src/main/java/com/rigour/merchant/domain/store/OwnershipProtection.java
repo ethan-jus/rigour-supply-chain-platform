@@ -2,7 +2,7 @@ package com.rigour.merchant.domain.store;
 
 import java.time.Instant;
 
-/** 只使用当前归属批次的有效事实；时间均为 UTC，自然日按 24 小时计算。 */
+/** 只使用当前归属批次的完成拜访和有效订单；时间均为 UTC，自然日按 24 小时计算。 */
 public final class OwnershipProtection {
     private OwnershipProtection() {}
     public record Policy(int firstVisitHours, int followupDays, int cooperatingDays, int cooldownHours) {}

@@ -65,7 +65,7 @@ class FieldworkReportServiceTest {
     }
 
     StaffPunch punch(UUID p, String type, String t) {
-        return new StaffPunch(p, new Punch(type, at(t), at(t)));
+        return new StaffPunch(p, new Punch(type, at(t), at(t), UUID.randomUUID()));
     }
 
     VisitFact visit(
@@ -105,7 +105,7 @@ class FieldworkReportServiceTest {
                         null,
                         null,
                         null,
-                        at("10:13"), true, ms, null),
+                        at("10:13"), true, ms, null, null, null),
                 store,
                 null, null);
     }
@@ -129,7 +129,7 @@ class FieldworkReportServiceTest {
                                         now.plusSeconds(3600),
                                         5800,
                                         1,
-                                        false),
+                                        false, now.minusSeconds(100)),
                                 new Profile(
                                         b,
                                         "B",
@@ -140,7 +140,7 @@ class FieldworkReportServiceTest {
                                         now.minusSeconds(1),
                                         null,
                                         null,
-                                        true)));
+                                        true, now)));
         when(directory.organization(eq(tenant), any(), anyList()))
                 .thenReturn(
                         List.of(
@@ -177,6 +177,110 @@ class FieldworkReportServiceTest {
                                                 new FieldworkSources.Contacts(
                                                         "READY", now, List.of(contact))),
                                 Map.of()));
+    }
+
+    private VisitFact locatedVisit(int minute, String store, Double latitude, boolean ongoing) {
+        var at = at("10:00").plusSeconds(minute * 60L);
+        return new VisitFact(new Visit(UUID.randomUUID(), a, day, "A", "销售甲", store, null,
+                ongoing ? "CHECKED_IN" : "CHECKED_OUT", at, ongoing ? null : at.plusSeconds(120),
+                null, null, null, null, minute, ongoing ? "IN_PROGRESS" : "VALID", null, null,
+                10, 1, 0, 0, 0, null, null, null, at, true, 0L, null, null, null), store, null, null,
+                java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
+    }
+
+    private FieldworkReportService.Filters rosterFilter(String sort, boolean ascending, int page,
+            String from, String to, FieldworkReportService.VisitResult result) {
+        return new FieldworkReportService.Filters(null, null, false, null, null, false, sort, page, 1,
+                null, ascending, from == null ? null : LocalTime.parse(from),
+                to == null ? null : LocalTime.parse(to), result);
+    }
+
+    @Test void rosterUsesFirstCheckInAndIncludesBothBoundaryMinutes() {
+        when(facts.punches(tenant, day, access)).thenReturn(List.of(punch(a, "CHECK_IN", "08:45:59"),
+                punch(a, "CHECK_OUT", "12:00"), punch(a, "CHECK_IN", "13:00")));
+        var result = service.report(day, rosterFilter("checkIn", false, 1, "08:45", "08:45", null));
+        assertThat(result.items()).extracting(Employee::salesProfileId).containsExactly(a);
+        assertThat(result.summary().people()).isEqualTo(1);
+        assertThat(service.report(day, rosterFilter("checkIn", false, 1, "13:00", null, null)).total()).isZero();
+        for (boolean ascending : List.of(false, true)) {
+            assertThat(service.report(day, rosterFilter("checkIn", ascending, 2, null, null, null)).items())
+                    .extracting(Employee::salesProfileId).containsExactly(b);
+        }
+        assertThatThrownBy(() -> service.report(day, rosterFilter("checkIn", false, 1, "10:00", "09:00", null)))
+                .hasMessageContaining("签到开始时间");
+    }
+
+    @Test void rosterSeparatesNoVisitFromUnassessedAndFiltersBeforePaging() {
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(locatedVisit(1, "same", null, true)));
+        for (var result : FieldworkReportService.VisitResult.values()) {
+            var report = service.report(day, rosterFilter("visitCount", false, 1, null, null, result));
+            var expected = switch (result) {
+                case NONE -> List.of(b);
+                case NO_EFFECTIVE -> List.of(a);
+                case EFFECTIVE -> List.<UUID>of();
+            };
+            assertThat(report.items()).extracting(Employee::salesProfileId).containsExactlyElementsOf(expected);
+            assertThat(report.total()).isEqualTo(expected.size());
+        }
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(
+                locatedVisit(1, "one", null, true), locatedVisit(2, "two", null, false)));
+        assertThat(service.report(day, rosterFilter("visitCount", false, 1, null, "08:45",
+                FieldworkReportService.VisitResult.EFFECTIVE)).items()).extracting(Employee::salesProfileId)
+                .containsExactly(a);
+        for (var key : List.of("checkIn", "visitCount", "storeCount", "effectiveVisits")) {
+            for (var ascending : List.of(false, true)) {
+                var first = key.equals("checkIn") == ascending ? a : b;
+                assertThat(service.report(day, rosterFilter(key, ascending, 1, null, null, null)).items())
+                        .extracting(Employee::salesProfileId).containsExactly(first);
+                assertThat(service.report(day, rosterFilter(key, ascending, 2, null, null, null)).items())
+                        .extracting(Employee::salesProfileId).containsExactly(first.equals(a) ? b : a);
+            }
+        }
+    }
+
+    @Test void rosterSortsBeforePaginationAndKeepsUnavailableMileageLast() {
+        for (String key : List.of("created", "person", "department", "stay", "track", "storeDistance")) {
+            for (boolean ascending : List.of(true, false)) {
+                var filters = new FieldworkReportService.Filters(null, null, false, null, null, false,
+                        key, 1, 1, null, ascending);
+                UUID first = switch (key) {
+                    case "created", "storeDistance" -> b;
+                    case "track" -> a;
+                    case "stay" -> ascending ? b : a;
+                    default -> ascending ? a : b;
+                };
+                assertThat(service.report(day, filters).items().getFirst().salesProfileId())
+                        .as("%s ascending=%s", key, ascending).isEqualTo(first);
+            }
+        }
+    }
+
+    @Test void rosterSeparatesVisitsDistinctStoresEffectiveAndOrderedStoreDistance() {
+        var first = locatedVisit(0, "A店", 40.0, false);
+        var second = locatedVisit(10, "B店", 40.001, false);
+        var third = locatedVisit(20, "A店", 40.0, false);
+        var ongoing = locatedVisit(30, "C店", 40.002, true);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(ongoing, third, first, second));
+        var report = service.report(day, new FieldworkReportService.Filters(null, null, false, a, null, false, null, 1, 20));
+        var person = report.items().getFirst();
+        assertThat(person.visits()).hasSize(4);
+        assertThat(person.storeCount()).isEqualTo(3);
+        assertThat(person.effectiveVisits()).isEqualTo(3);
+        assertThat(person.storeDistanceMeters()).isEqualTo(444);
+        assertThat(person.staySeconds()).isEqualTo(360);
+        assertThat(person.distanceMeters()).isEqualTo(5800);
+        assertThat(report.summary().stores()).isEqualTo(3);
+    }
+
+    @Test void missingMiddleStoreDoesNotBecomeAShortcutAndLessThanTwoVisitsHasNoStoreLeg() {
+        var filters = new FieldworkReportService.Filters(null, null, false, a, null, false, null, 1, 20);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(
+                locatedVisit(0, "A店", 40.0, false), locatedVisit(10, "B店", null, false), locatedVisit(20, "C店", 40.002, true)));
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isNull();
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(locatedVisit(0, "A店", null, true)));
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isZero();
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of());
+        assertThat(service.report(day, filters).items().getFirst().storeDistanceMeters()).isZero();
     }
 
     @Test
@@ -331,7 +435,7 @@ class FieldworkReportServiceTest {
         var raw = old.visit();
         var historical = new Visit(raw.id(), b, oldDay, "B", "B", raw.store(), null, raw.status(),
                 raw.arrived().minus(Duration.ofDays(730)), raw.departed().minus(Duration.ofDays(730)),
-                null, null, null, null, 1, "VALID", null, null, null, 0, 0, 0, 0, null, null, null, null, false, null, null);
+                null, null, null, null, 1, "VALID", null, null, null, 0, 0, 0, 0, null, null, null, null, false, null, null, null, null);
         when(facts.visits(tenant, null, null, access, null)).thenReturn(List.of(
                 new VisitFact(historical, old.storeKey(), null, null), visit(a, "A", 1, "本月门店", null, 0, 0, 0)));
         var http = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(

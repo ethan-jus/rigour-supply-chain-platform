@@ -57,8 +57,11 @@ public class JdbcStoreFactStore implements StoreFactStore {
             if(policies.isEmpty()) throw new StateConflictException("历史拜访政策尚未迁入 CRM");
             policy=json.readValue(policies.getFirst().get("policy_json").toString(),Policy.class);
         }
-        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,policy_snapshot=COALESCE(policy_snapshot,?) WHERE tenant_id=? AND id=?",
-                e.revision(),ts(e.checkedAt()),json.writeValueAsString(policy),e.tenantId(),e.visitId());
+        jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,policy_snapshot=COALESCE(policy_snapshot,?),recording_silent_duration_ms=COALESCE(?,recording_silent_duration_ms) WHERE tenant_id=? AND id=?",
+                e.revision(),ts(e.checkedAt()),json.writeValueAsString(policy),e.silentDurationMs(),e.tenantId(),e.visitId());
+        if (e.silentDurationMs() != null && e.silentDurationMs() > 0)
+            jdbc.update("UPDATE crm_visit_appeal SET recording_review_required=1 WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND recording_review_required=0",
+                    e.tenantId(), e.visitId());
         if(e.cancelledAt()!=null && !"CANCELLED".equals(v.get("review_source"))) {
             if(!"IN_PROGRESS".equals(v.get("status_code")) || v.get("submitted_at")!=null)
                 throw new StateConflictException("已提交拜访不能被取消事件覆盖");
@@ -68,23 +71,31 @@ public class JdbcStoreFactStore implements StoreFactStore {
             refresh(e.tenantId(),e.storeId(),now);
             return;
         }
-        if("WORK_DAY_CUTOFF".equals(e.interruptionReason()) && "IN_PROGRESS".equals(v.get("status_code"))) {
-            jdbc.update("UPDATE crm_visit SET verification_state='INSUFFICIENT',status_code='SUBMITTED',review_source='WORK_DAY_CUTOFF',review_reason='WORK_DAY_CUTOFF',revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",ts(now),e.tenantId(),e.visitId());
+        if(e.interruptionReason()!=null && "IN_PROGRESS".equals(v.get("status_code"))) {
+            jdbc.update("UPDATE crm_visit SET verification_state='INSUFFICIENT',status_code='SUBMITTED',review_source=?,review_reason=?,checked_out_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",e.interruptionReason(),e.interruptionReason(),e.checkedOutAt()==null?null:ts(e.checkedOutAt()),ts(now),e.tenantId(),e.visitId());
             jdbc.update("UPDATE crm_store_summary SET revision=revision+1,visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
-            jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,occurred_at,reason,request_id,event_seq) VALUES(?,?,?,?,'VISIT',?,'VISIT_INTERRUPTED','SALES_EVIDENCE',?,'WORK_DAY_CUTOFF',?,1)",IdWorker.getId(),e.tenantId(),e.storeId(),e.ownershipId(),e.visitId(),ts(now),UUID.randomUUID().toString());
+            jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,occurred_at,reason,request_id,event_seq) VALUES(?,?,?,?,'VISIT',?,'VISIT_INTERRUPTED','SALES_EVIDENCE',?,?,?,1)",IdWorker.getId(),e.tenantId(),e.storeId(),e.ownershipId(),e.visitId(),ts(now),e.interruptionReason(),UUID.randomUUID().toString());
             refresh(e.tenantId(),e.storeId(),now);
             return;
         }
-        if("WORK_DAY_CUTOFF".equals(v.get("review_source"))) return;
+        if(java.util.Set.of("WORK_DAY_CUTOFF","PERMISSION_LOST").contains(Objects.toString(v.get("review_source"),""))) return;
         if(e.fieldwork()!=null && !"CANCELLED".equals(v.get("review_source"))) {
             if(fieldwork==null)throw new IllegalStateException("拜访资料投影不可用");
             fieldwork.apply(e,now);
         }
         if(Set.of("MANUAL","RISK","CANCELLED").contains(Objects.toString(v.get("review_source"),""))) return;
-        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",Integer.class,e.tenantId(),e.visitId())>0)return;
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND COALESCE(original_reason,'')<>'RECORDING_SILENCE'",Integer.class,e.tenantId(),e.visitId())>0)return;
         // A result submitted before checkout is already pending review; keep that
         // receipt so a later capture heartbeat cannot make the cycle look idle.
-        if(e.submittedAt()==null) return;
+        if(e.submittedAt()==null) {
+            // Automatic departure ends collection even when the salesperson has not submitted the form.
+            // Keep the draft editable; the query projects this as PENDING_SUBMIT, never IN_PROGRESS.
+            if(e.checkedOutAt()!=null && v.get("checked_out_at")==null && "IN_PROGRESS".equals(v.get("status_code"))) {
+                jdbc.update("UPDATE crm_visit SET checked_out_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",ts(e.checkedOutAt()),ts(now),e.tenantId(),e.visitId());
+                jdbc.update("UPDATE crm_store_summary SET revision=revision+1,visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
+            }
+            return;
+        }
         var anomalies=VisitEvidenceAssessment.anomalies(policy,e);
         boolean late=v.get("submitted_at")==null && !e.submittedAt().isBefore(instant(v.get("deadline_at")));
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);

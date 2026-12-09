@@ -59,7 +59,7 @@ public class JdbcFieldworkFacts implements FieldworkFacts {
                                 Timestamp.from(date.plusDays(1).atStartOfDay(z).toInstant()));
         return jdbc.query(
                 """
-SELECT p.id,p.sales_no,p.hr_employee_id,p.hr_employee_code,d.id day_id,d.status,d.timezone_id,f.business_day_cutoff,
+SELECT p.id,p.created_at,p.sales_no,p.hr_employee_id,p.hr_employee_code,d.id day_id,d.status,d.timezone_id,f.business_day_cutoff,
   m.distance_meters,m.gap_count,d.id IS NOT NULL AND (m.work_day_id IS NULL OR m.source_version<d.version) pending
 FROM sales_profile p LEFT JOIN sales_work_day d ON d.tenant_id=p.tenant_id AND d.sales_profile_id=p.id AND d.business_date=:date
 LEFT JOIN sales_field_policy_version f ON f.tenant_id=d.tenant_id AND f.id=d.field_policy_version_id
@@ -86,7 +86,7 @@ WHERE p.tenant_id=:tenant AND (d.id IS NOT NULL OR (p.effective_from<:end AND (p
                                             .toInstant(),
                             (Integer) r.getObject("distance_meters"),
                             (Integer) r.getObject("gap_count"),
-                            r.getBoolean("pending"));
+                            r.getBoolean("pending"), time(r, "created_at"));
                 });
     }
 
@@ -134,7 +134,7 @@ WHERE a.tenant_id=:tenant AND a.action_code='RESTOCK' AND a.status=:status
 
     public List<StaffPunch> punches(UUID tenant, LocalDate date, Access scope) {
         return jdbc.query(
-                "SELECT p.id,b.event_type,b.client_occurred_at,b.server_received_at FROM"
+                "SELECT p.id,b.id AS punch_id,b.event_type,b.client_occurred_at,b.server_received_at FROM"
                     + " sales_profile p"
                         + DAY
                         + """
@@ -150,7 +150,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND b.event_type IN ('CHECK_
                                 new Punch(
                                         r.getString("event_type"),
                                         time(r, "client_occurred_at"),
-                                        time(r, "server_received_at"))));
+                                        time(r, "server_received_at"), uuid(r, "punch_id"))));
     }
 
     public List<StaffPlan> plans(UUID tenant, LocalDate date, Access scope) {
@@ -272,30 +272,30 @@ WITH visits AS (
                         + person
                         + """
 ), clips AS (
-  SELECT s.visit_id,c.verify_status,c.verified_duration_ms,
-    COALESCE(IF(c.verify_status='VERIFIED',NULLIF(c.verified_duration_ms,0),NULL),
+  SELECT s.visit_id,s.silent_duration_ms,s.verified_total_duration_ms,c.verify_status,c.verified_duration_ms,
+    COALESCE(NULLIF(c.media_duration_ms,0),
              NULLIF(c.client_duration_ms,0),
              IF(c.recorded_to>c.recorded_from,TIMESTAMPDIFF(MICROSECOND,c.recorded_from,c.recorded_to) DIV 1000,NULL)) playback_ms
   FROM visits v JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
   JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
 ), recordings AS (
-  SELECT visit_id,COUNT(*) files,
+  SELECT visit_id,COUNT(*) files,MAX(silent_duration_ms) silent_ms,
     SUM(verify_status='VERIFIED' AND verified_duration_ms IS NOT NULL) verified_files,
-    SUM(IF(verify_status='VERIFIED',COALESCE(verified_duration_ms,0),0)) duration,
+    MAX(verified_total_duration_ms) duration,
     IF(COUNT(playback_ms)=COUNT(*),SUM(playback_ms),NULL) playback_duration
   FROM clips GROUP BY visit_id
 ), storefront AS (
   SELECT e.visit_id,COUNT(*) total,SUM(e.evidence_status='TECHNICALLY_VERIFIED') verified
   FROM visits v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
   WHERE e.evidence_type='PHOTO' AND e.evidence_role='STOREFRONT' GROUP BY e.visit_id)
-SELECT v.*,t.store_name,t.customer_name,
+SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
   IF(v.result_submitted_at IS NULL, NULL,
      JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json, CONCAT('$.labels.',JSON_QUOTE(CONCAT('VISIT_CONTACT_OUTCOME:',
        JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
   plan.objective,r.version_no,r.minimum_dwell_minutes,
   (SELECT MAX(cp.server_received_at) FROM sales_visit_checkpoint cp WHERE cp.tenant_id=v.tenant_id AND cp.visit_id=v.id) received_at,
   sf.verified photos,sf.total storefront_total,
-  rec.files,rec.verified_files,rec.duration,rec.playback_duration
+  rec.files,rec.verified_files,rec.duration,rec.playback_duration,rec.silent_ms
 FROM visits v LEFT JOIN sales_visit_target_snapshot t ON t.tenant_id=v.tenant_id AND t.visit_id=v.id
 LEFT JOIN sales_visit_plan plan ON plan.tenant_id=v.tenant_id AND plan.id=v.visit_plan_id
 LEFT JOIN sales_visit_policy_version r ON r.tenant_id=v.tenant_id AND r.id=v.visit_policy_version_id
@@ -310,7 +310,7 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                     String status = r.getString("status");
                     Instant departure = time(r, "checked_out_at");
                     String assessment =
-                            departure == null
+                            departure == null && "CHECKED_IN".equals(status)
                                     ? "IN_PROGRESS"
                                     : switch (Objects.toString(
                                             r.getString("final_reason_code"), "")) {
@@ -350,9 +350,9 @@ ORDER BY v.business_date DESC,v.checked_in_at,v.id
                                     null,
                                     time(r, "received_at"),
                                     r.getInt("storefront_total") > 0,
-                                    r.getObject("playback_duration", Long.class), r.getString("communication_result")),
+                                    r.getObject("playback_duration", Long.class), r.getString("communication_result"), r.getObject("silent_ms", Long.class), null),
                             store == null ? null : "S" + store,
-                            (Long) r.getObject("crm_visit_id"), crmStore);
+                            (Long) r.getObject("crm_visit_id"), crmStore, r.getBigDecimal("store_longitude"), r.getBigDecimal("store_latitude"));
                 });
     }
 }

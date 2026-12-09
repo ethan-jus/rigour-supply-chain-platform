@@ -189,12 +189,18 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     @Override
     public Map<String, PayrollEmployeeView> employees(
             String tenant, Collection<String> codes, String action) {
-        if (codes.isEmpty()) return Map.of();
         var requested = Set.copyOf(codes);
-        var result = references.employees(employeeQuery(tenant, action).in("e.employee_code", requested))
-                .stream().collect(Collectors.toUnmodifiableMap(PayrollEmployeeView::employeeCode, e -> e));
+        var result = employeesInScope(tenant, requested, action);
         if (!result.keySet().equals(requested)) throw error(ErrorCode.NOT_FOUND, "员工不存在或无权限");
         return result;
+    }
+
+    @Override
+    public Map<String, PayrollEmployeeView> employeesInScope(
+            String tenant, Collection<String> codes, String action) {
+        if (codes.isEmpty()) return Map.of();
+        return references.employees(employeeQuery(tenant, action).in("e.employee_code", codes))
+                .stream().collect(Collectors.toUnmodifiableMap(PayrollEmployeeView::employeeCode, e -> e));
     }
 
     @Override
@@ -241,14 +247,50 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
 
     @Override
     public Map<DepartmentDate, Long> payrollDepartmentsAt(String tenant, Collection<DepartmentDate> dates) {
+        return payrollDepartmentEvidenceAt(tenant, dates).entrySet().stream()
+                .filter(entry -> entry.getValue().departmentId() != null)
+                .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, entry -> entry.getValue().departmentId()));
+    }
+
+    @Override
+    public Map<DepartmentDate, DepartmentEvidence> payrollDepartmentEvidenceAt(
+            String tenant, Collection<DepartmentDate> dates) {
         if (dates.isEmpty()) return Map.of();
-        var requested = dates.stream().distinct()
-                .map(date -> Map.of("employeeCode", date.employeeCode(), "date", date.date().toString()))
-                .toList();
-        return references.payrollDepartmentsOnDates(tenant, json.writeValueAsString(requested)).stream()
+        return references.payrollDepartmentsOnDates(tenant, departmentDatesJson(dates)).stream()
                 .collect(Collectors.toUnmodifiableMap(
                         row -> new DepartmentDate(row.employeeCode(), row.businessDate()),
-                        HrPayrollReferenceMapper.DepartmentOnDate::departmentId));
+                        row -> new DepartmentEvidence(row.departmentId(), row.departmentCount(), row.leftBeforeDate(),
+                                row.beforeEntryDate())));
+    }
+
+    private static final java.time.format.DateTimeFormatter ORDER_TIMESTAMP_SQL =
+            java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss.SSSSSS");
+
+    @Override
+    public Map<DepartmentInstant, Long> payrollDepartmentsAtOrderTime(String tenant, Collection<DepartmentInstant> instants) {
+        if (instants.isEmpty()) return Map.of();
+        var requested = instants.stream().distinct()
+                .map(key -> Map.of("employeeCode", key.employeeCode(), "orderAtUtc", key.orderAtUtc().format(ORDER_TIMESTAMP_SQL)))
+                .toList();
+        return references.payrollDepartmentsOnInstants(tenant, json.writeValueAsString(requested)).stream()
+                .collect(Collectors.toUnmodifiableMap(row -> new DepartmentInstant(row.employeeCode(), row.orderAtUtc()),
+                        HrPayrollReferenceMapper.DepartmentOnInstant::departmentId));
+    }
+
+    @Override
+    public Map<DepartmentDate, CommissionRosterDepartment> commissionRosterDepartments(
+            String tenant, Collection<DepartmentDate> orderDates) {
+        if (orderDates.isEmpty()) return Map.of();
+        return references.commissionRosterDepartmentDates(tenant, departmentDatesJson(orderDates)).stream()
+                .collect(Collectors.toUnmodifiableMap(
+                        row -> new DepartmentDate(row.employeeCode(), row.businessDate()),
+                        row -> new CommissionRosterDepartment(row.departmentId(), row.sourceCity())));
+    }
+
+    private String departmentDatesJson(Collection<DepartmentDate> dates) {
+        return json.writeValueAsString(dates.stream().distinct()
+                .map(date -> Map.of("employeeCode", date.employeeCode(), "date", date.date().toString()))
+                .toList());
     }
 
     @Override

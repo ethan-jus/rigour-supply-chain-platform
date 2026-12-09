@@ -41,6 +41,7 @@ public class CustomerWorkbenchService {
         validate(from,to,null,null,1);var s=scope();
         StoreScope publicScope=null;
         try {publicScope=pools.scope("crm:pool:public-read");}catch(AuthorizationDeniedException denied){/* Independent public permission. */}
+        pools.refreshPrivateList(s);
         var visiblePublic=publicScope;
         boolean orders=AuthorizationContext.hasPermission("order:read");
         // Resolve both current authorities before every cache read; never cache the permission decision.

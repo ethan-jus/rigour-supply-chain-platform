@@ -59,7 +59,7 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     @Override @Transactional(readOnly = true)
     public Totals performanceTotals(String tenant, String employee, String action, Instant from, Instant until) {
         var scope = scopes.paymentPredicate(action, "o.", "p.");
-        return queryCache.read(tenant, "workbench-performance-contributions", List.of(employee, action, scope, from, until), 10,
+        return queryCache.read(tenant, "workbench-settled-performance-v2", List.of(employee, action, scope, from, until), 10,
                 new tools.jackson.core.type.TypeReference<Totals>() {}, () -> {
                     var page = performance(tenant, employee, scope, from, until, 0, 0);
                     return new Totals(page.total(), page.amount());
@@ -105,44 +105,20 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     /** 结清月份入账，每位回款人仅计其在结清前的实际贡献，超收不重复计业绩。 */
     private Page performance(String tenant, String employee, OrderDataScope.Predicate scope, Instant from, Instant until, int begin, int step) {
         String cte = """
-                WITH scoped AS (
-                  SELECT o.* FROM order_sales_order o
-                  WHERE o.tenant_id=? AND o.deleted=0 AND o.order_status_code IN ('SUBMITTED','COMPLETED')
-                    AND EXISTS(SELECT 1 FROM order_payment_record own WHERE own.tenant_id=o.tenant_id AND own.order_id=o.id
-                      AND own.payment_owner_code=? AND own.payment_owner_evidence IS NOT NULL
-                      AND own.deleted=0 AND own.payment_status_code IN ('RECEIVED','CHECKED'))
-                ), running AS (
-                  SELECT p.id,p.tenant_id,p.order_id,p.paid_amount,p.payment_owner_code,p.payment_owner_evidence,
-                    p.allocation_effective_at payment_time,
-                    SUM(p.paid_amount) OVER(PARTITION BY p.tenant_id,p.order_id ORDER BY p.allocation_effective_at,p.id ROWS UNBOUNDED PRECEDING) cumulative
-                  FROM order_verified_payment_v p JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
-                  WHERE p.allocation_effective_at<?
-                ), settled AS (
-                  SELECT r.order_id,r.payment_time,r.id,
-                    ROW_NUMBER() OVER(PARTITION BY r.order_id ORDER BY r.payment_time,r.id) settlement_rank
-                  FROM running r JOIN scoped o ON o.id=r.order_id
-                  WHERE o.payable_amount>0 AND r.cumulative-COALESCE((SELECT SUM(f.refund_amount) FROM order_refund_record f
-                    WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0 AND f.refund_status_code='CONFIRMED'
-                    AND f.refund_time<=r.payment_time),0)>=o.payable_amount
-                ), eligible AS (
-                  SELECT o.id,o.order_no,o.customer_name_snapshot,s.payment_time fully_paid_time,
-                    SUM(LEAST(p.paid_amount,GREATEST(o.payable_amount-(p.cumulative-p.paid_amount),0))) contribution,
-                    CASE WHEN o.data_quality_status_code='COMPLETE' AND NOT EXISTS(
-                      SELECT 1 FROM order_refund_record f WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
-                      AND f.refund_status_code='CONFIRMED' AND f.refund_amount>0 AND f.refund_time<?)
-                      AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot a WHERE a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state<>'FROZEN')
-                      THEN 'PAID' ELSE 'PENDING_REVIEW' END performance_status
-                  FROM scoped o JOIN settled s ON s.order_id=o.id AND s.settlement_rank=1
-                  JOIN running p ON p.order_id=o.id AND p.tenant_id=o.tenant_id
-                    AND (p.payment_time<s.payment_time OR (p.payment_time=s.payment_time AND p.id<=s.id))
-                  WHERE s.payment_time>=? AND s.payment_time<? AND p.payment_owner_code=? AND p.payment_owner_evidence IS NOT NULL AND
+                WITH eligible AS (
+                  SELECT o.id,o.order_no,o.customer_name_snapshot,c.settled_at fully_paid_time,
+                    SUM(c.contribution) contribution,
+                    CASE WHEN MAX(c.needs_review)=1 OR MIN(c.refund_at)<? THEN 'PENDING_REVIEW' ELSE 'PAID' END performance_status
+                  FROM order_sales_settlement_contribution_v c
+                  JOIN order_sales_order o ON o.tenant_id=c.tenant_id AND o.id=c.order_id
+                  JOIN order_payment_record p ON p.tenant_id=c.tenant_id AND p.id=c.id
+                  WHERE c.tenant_id=? AND c.owner_code=? AND c.settled_at>=? AND c.settled_at<? AND
                 """ + scope.sql() + """
-                  GROUP BY o.id,o.order_no,o.customer_name_snapshot,s.payment_time,performance_status
-                  HAVING contribution>0
+                  GROUP BY o.id,o.order_no,o.customer_name_snapshot,c.settled_at
                 )
                 """;
-        List<Object> args = new ArrayList<>(List.of(tenant, employee, Timestamp.from(until), Timestamp.from(until),
-                Timestamp.from(from), Timestamp.from(until), employee));
+        List<Object> args = new ArrayList<>(List.of(Timestamp.from(until), tenant, employee,
+                Timestamp.from(from), Timestamp.from(until)));
         args.addAll(scope.args());
         var total = jdbc.queryForObject(cte + "SELECT COUNT(*) n,COALESCE(SUM(contribution),0) amount,"
                 + "COALESCE(SUM(CASE WHEN performance_status='PENDING_REVIEW' THEN 1 ELSE 0 END),0) review FROM eligible",

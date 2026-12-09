@@ -33,6 +33,19 @@ public final class HttpHrDhbStaffSyncClient implements HrDhbStaffSyncClient {
     }
 
     @Override
+    public List<com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch.Outcome> reconcileBindings(
+            CallerIdentity caller, com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch batch) {
+        URI uri = UriComponentsBuilder.fromUri(baseUri).path("/internal/v1/hr/employees/dhb-bindings/reconcile")
+                .build().encode().toUri();
+        var type = new TypeReference<ApiResponse<List<com.rigour.hr.api.v1.model.DhbEmployeeBindingBatch.Outcome>>>() {};
+        var response = restClient.post().uri(uri).contentType(MediaType.APPLICATION_JSON)
+                .headers(headers -> SignedDomainRequest.signedHeaders(signer, "POST", uri, caller).forEach(headers::set))
+                .header(RequestHeaders.REQUEST_ID, SignedDomainRequest.requestId()).body(batch)
+                .exchange((request, httpResponse) -> SignedDomainRequest.readResponse(httpResponse, type, "HR订货宝账号核对"));
+        return SignedDomainRequest.required(response, "HR订货宝账号核对");
+    }
+
+    @Override
     public List<ResolvedEmployee> resolve(CallerIdentity caller, String sourceTenantKey,
                                           List<String> sourceStaffIds, List<String> sourceStaffNames) {
         URI uri = UriComponentsBuilder.fromUri(baseUri)

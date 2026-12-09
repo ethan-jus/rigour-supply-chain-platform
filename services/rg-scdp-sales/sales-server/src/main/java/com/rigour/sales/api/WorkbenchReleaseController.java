@@ -22,6 +22,17 @@ public class WorkbenchReleaseController implements WebMvcConfigurer {
     @GetMapping(SalesWorkApi.BASE_PATH + "/me/mobile-release/{platform}")
     public ApiResponse<WorkbenchReleasePolicy.Release> release(@PathVariable String platform) {
         AuthorizationContext.requireCurrent();
+        var release = policy.release(platform);
+        // Clients through build 229 prompt on latestBuild alone.
+        if (release.optionalUpdateMode() == WorkbenchReleasePolicy.OptionalUpdateMode.SILENT)
+            return ApiResponse.success(new WorkbenchReleasePolicy.Release(release.minimumBuild(), release.minimumBuild(),
+                    release.installUrl(), release.notes(), release.optionalUpdateMode()));
+        return ApiResponse.success(release);
+    }
+
+    @GetMapping(SalesWorkApi.BASE_PATH + "/mobile-release/{platform:android|ios|harmony}")
+    public ApiResponse<WorkbenchReleasePolicy.Release> publicRelease(@PathVariable String platform, HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
         return ApiResponse.success(policy.release(platform));
     }
 

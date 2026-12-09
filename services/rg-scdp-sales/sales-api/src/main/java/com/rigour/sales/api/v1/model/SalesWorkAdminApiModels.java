@@ -44,8 +44,10 @@ public final class SalesWorkAdminApiModels {
 
     public record FieldTeamOption(UUID id, String name) {}
 
+    public record PunchPhotoRule(Boolean checkInRequired, Boolean checkOutRequired, Long revision) {}
+
     public record FieldPolicyVersionView(UUID id, int versionNo, String publishStatus,
-            Instant createdAt, Instant effectiveFrom, FieldPolicyCommand policy) {
+            Instant createdAt, Instant effectiveFrom, FieldPolicyCommand policy, PunchPhotoRule punchPhotos) {
     }
 
     /** 维护拜访规则并追加一个新版本；scopeType 语义同外勤规则。 */

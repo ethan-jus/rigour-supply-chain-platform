@@ -1,6 +1,8 @@
 package com.rigour.sales.api.v1;
 
 import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.FieldPolicyVersionView;
+import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule;
+import org.springframework.web.bind.annotation.PathVariable;
 import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.AssignmentCommand;
 import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.AssignmentView;
 import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.FieldPolicyCommand;
@@ -41,6 +43,11 @@ public interface SalesWorkAdminApi {
 
     @org.springframework.web.bind.annotation.GetMapping(FIELD_POLICY_PATH)
     ApiResponse<java.util.List<FieldPolicyVersionView>> fieldPolicies();
+
+    String PUNCH_PHOTO_RULE_PATH = FIELD_POLICY_PATH + "/{policyCode}/punch-photos";
+
+    @PutMapping(PUNCH_PHOTO_RULE_PATH)
+    ApiResponse<PunchPhotoRule> updatePunchPhotoRule(@PathVariable("policyCode") String code, @RequestBody PunchPhotoRule rule);
 
     @PutMapping(FIELD_POLICY_PATH)
     ApiResponse<PolicyVersionView> upsertFieldPolicy(@RequestBody FieldPolicyCommand command);

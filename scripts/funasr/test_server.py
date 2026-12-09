@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 import server
-from alignment import speech_windows, timed_words, phrases, join_words, punctuate
+from alignment import speech_windows, timed_words, phrases, phrase_turns, join_words, punctuate
 
 
 class SpeechWindowTest(unittest.TestCase):
@@ -43,12 +43,52 @@ class SpeechWindowTest(unittest.TestCase):
 
     def test_phrase_crossing_overlap_is_not_assigned_to_the_louder_person(self):
         server.app.state.speakers = unittest.mock.Mock()
-        server.app.state.speakers.segments.return_value = ([(0,1000,0),(1000,2000,None),(2000,3000,1)], [])
+        server.app.state.speakers.segments.return_value = ([(0,1000,0),(1000,2000,server.OVERLAP),(2000,3000,1)], [])
         server.app.state.asr = lambda chunk: [{"preds":"同时讲话", "timestamp":[[500,2500]]}]
         with patch("server.decode_audio",return_value=np.zeros(48000)):
             result = server.transcribe_bytes(b"fixture",[])
         self.assertIsNone(result["segments"][0]["speakerId"])
         server.app.state.speakers.identify.assert_not_called()
+
+    def test_single_unclustered_voice_gets_an_acoustic_match_instead_of_an_overlap_veto(self):
+        server.app.state.speakers = unittest.mock.Mock()
+        profiles = [{"id": 0, "embedding": [1.0] + [0.0] * 191}]
+        server.app.state.speakers.segments.return_value = ([(0,3000,None)], profiles)
+        server.app.state.speakers.identify.return_value = 0
+        server.app.state.asr = lambda chunk: [{"preds":"你好", "timestamp":[[500,2500]]}]
+        with patch("server.decode_audio", return_value=np.zeros(48000)):
+            result = server.transcribe_bytes(b"fixture", [])
+        self.assertEqual(result["segments"][0]["speakerId"], 0)
+        server.app.state.speakers.identify.assert_called_once()
+
+    def test_a_phrase_with_two_substantial_turns_is_not_given_to_one_speaker(self):
+        server.app.state.speakers = unittest.mock.Mock()
+        server.app.state.speakers.segments.return_value = ([(0,1500,0),(1500,3000,1)], [])
+        server.app.state.asr = lambda chunk: [{"preds":"你好", "timestamp":[[500,2500]]}]
+        with patch("server.decode_audio", return_value=np.zeros(48000)):
+            result = server.transcribe_bytes(b"fixture", [])
+        self.assertIsNone(result["segments"][0]["speakerId"])
+        server.app.state.speakers.identify.assert_not_called()
+
+    def test_short_reply_uses_only_audio_inside_one_clean_turn_for_a_second_match(self):
+        speakers = server.app.state.speakers = unittest.mock.Mock()
+        speakers.identify.side_effect = [None, 0]
+        wave = np.arange(80000)
+        spans = [(0,1000,1),(1000,3300,None),(3300,5000,server.OVERLAP)]
+        self.assertEqual(server.phrase_speaker(wave,1200,1750,spans,[{}]),0)
+        direct, context = speakers.identify.call_args_list
+        np.testing.assert_array_equal(direct.args[0], wave[1200*16:1750*16])
+        np.testing.assert_array_equal(context.args[0], wave[1000*16:3300*16])
+
+    def test_short_reply_cannot_borrow_a_different_speakers_words(self):
+        speakers = server.app.state.speakers = unittest.mock.Mock()
+        wave = np.zeros(64000)
+        speakers.identify.return_value = None
+        self.assertIsNone(server.phrase_speaker(wave,1400,1900,[(0,1600,None),(1600,4000,None)],[{}]))
+        self.assertEqual(speakers.identify.call_count,1)
+        speakers.identify.side_effect = [None,1]
+        self.assertIsNone(server.phrase_speaker(wave,1400,1900,[(0,4000,0)],[{}]))
+        self.assertEqual(speakers.identify.call_count,3)
 
     def test_speaker_boundary_does_not_cut_a_word_or_recognize_audio_twice(self):
         windows = list(speech_windows([(0,9380,0),(9380,9970,None),(9970,34000,1)],34000))
@@ -67,6 +107,21 @@ class SpeechWindowTest(unittest.TestCase):
         self.assertEqual([w for phrase in grouped for w in phrase], words)
         self.assertEqual(join_words(["欢迎","来","Happy","CLUB"]),"欢迎来Happy CLUB")
 
+    def test_a_reply_in_one_punctuation_phrase_keeps_each_turns_words(self):
+        words = [(300,650,"请"), (650,1400,"稍等"), (1400,1750,"好"), (1750,2000,"的")]
+        self.assertEqual(list(phrase_turns(words, [(0,1400,0), (1400,2200,1)])), [[words[:2], words[2:]]])
+        crossing = [(800,1700,"稍等")]
+        self.assertEqual(list(phrase_turns(crossing, [(0,1000,0),(1000,1500,server.OVERLAP),(1500,2200,1)])), [[crossing]])
+
+    def test_unresolved_turns_keep_one_readable_phrase(self):
+        server.app.state.speakers = unittest.mock.Mock()
+        server.app.state.speakers.segments.return_value = ([(0,600,None),(600,1000,server.OVERLAP)], [])
+        server.app.state.speakers.identify.return_value = None
+        server.app.state.asr = lambda chunk: [{"preds":"你 好", "timestamp":[[100,580],[580,900]]}]
+        with patch("server.decode_audio", return_value=np.zeros(16000)):
+            result = server.transcribe_bytes(b"fixture", [])
+        self.assertEqual(result["segments"], [{"startMs":100, "endMs":900, "text":"你好", "speakerId":None}])
+
     def test_punctuation_cannot_rewrite_names_or_add_content(self):
         words=[(0,400,"你好"),(400,1600,"张松")]
         self.assertEqual(punctuate(words,lambda text:("你好，张松。",[])),
@@ -75,28 +130,83 @@ class SpeechWindowTest(unittest.TestCase):
             punctuate(words,lambda text:("你好，张三。",[]))
 
 
+class InferenceIsolationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_each_process_exposes_only_its_job_and_owns_its_models(self):
+        self.assertIn("/v1/transcriptions", {r.path for r in server.app.routes})
+        self.assertNotIn("/v1/voice-profile", {r.path for r in server.app.routes})
+        self.assertEqual({r.path for r in server.enrollment_app.routes}, {"/health", "/v1/voice-profile"})
+        with patch.dict("os.environ", {"RIGOUR_ASR_MODELS": "/fixtures", "RIGOUR_ASR_TOKEN": "a"*32}), \
+                patch("server.SpeakerDiarizer", side_effect=[object(), object()]), \
+                patch("funasr_onnx.Paraformer") as asr, patch("funasr_onnx.CT_Transformer") as punctuation:
+            async with server.enrollment_app.router.lifespan_context(server.enrollment_app):
+                asr.assert_not_called()
+                punctuation.assert_not_called()
+                async with server.app.router.lifespan_context(server.app):
+                    self.assertIsNot(server.app.state.speakers, server.enrollment_app.state.speakers)
+                    with server.app.state.slot:
+                        self.assertFalse(server.enrollment_app.state.slot.locked())
+                        with self.assertRaises(server.HTTPException) as busy:
+                            server.transcribe(None, "[]")
+                        self.assertEqual((busy.exception.status_code, busy.exception.detail), (429, "ASR_BUSY"))
+                    with server.enrollment_app.state.slot:
+                        self.assertFalse(server.app.state.slot.locked())
+                        with self.assertRaises(server.HTTPException) as busy:
+                            server.voice_profile(None)
+                        self.assertEqual((busy.exception.status_code, busy.exception.detail), (429, "ASR_BUSY"))
+                    asr.assert_called_once()
+                    punctuation.assert_called_once()
+
+
+class DecoderFailureTest(unittest.TestCase):
+    def test_operational_errors_are_retryable_and_corrupt_input_is_terminal(self):
+        for failure, expected in [
+            (FileNotFoundError("ffmpeg"), (503, "AUDIO_DECODER_UNAVAILABLE")),
+            (subprocess.TimeoutExpired("ffmpeg", 30), (503, "AUDIO_DECODER_UNAVAILABLE")),
+            (subprocess.CalledProcessError(-9,"ffmpeg"), (503, "AUDIO_DECODER_UNAVAILABLE")),
+            (subprocess.CalledProcessError(1,"ffmpeg",stderr=b"Cannot allocate memory"), (503, "AUDIO_DECODER_UNAVAILABLE")),
+            (subprocess.CalledProcessError(1,"ffmpeg",stderr=b"Invalid data found when processing input"), (422, "AUDIO_INVALID_MEDIA")),
+        ]:
+            with self.subTest(failure=failure), patch("server.subprocess.run",side_effect=failure):
+                with self.assertRaises(server.HTTPException) as caught:
+                    server.decode_audio(b"recording")
+                self.assertEqual((caught.exception.status_code,caught.exception.detail),expected)
+
+
 class VoiceEnrollmentTest(unittest.TestCase):
     def setUp(self):
-        server.app.state.speakers = unittest.mock.Mock()
+        server.enrollment_app.state.speakers = unittest.mock.Mock()
         self.waveform = np.zeros(20 * 16000, dtype="<f4")
 
     def test_single_speaker_returns_only_features_and_quality(self):
         features = [1.0] + [0.0] * 191
-        server.app.state.speakers.segments.return_value = ([(0, 12000, 0)], [{"id": 0, "embedding": features}])
+        server.enrollment_app.state.speakers.segments.return_value = ([(0, 12000, 0)], [{"id": 0, "embedding": features}])
+        server.enrollment_app.state.speakers.embedding.return_value = np.asarray(features)
         result = server.enrollment(self.waveform)
+        halves = [call.args[0] for call in server.enrollment_app.state.speakers.embedding.call_args_list]
+        self.assertEqual([len(h) for h in halves], [96000, 96000])
+        self.assertFalse(np.shares_memory(*halves))
         self.assertEqual(result["embedding"], features)
         self.assertEqual(result["speechMs"], 12000)
         self.assertEqual(set(result), {"model", "embedding", "speechMs"})
 
     def test_short_silent_or_multiple_speakers_require_another_recording(self):
-        with self.assertRaises(server.HTTPException):
+        with self.assertRaises(server.HTTPException) as short:
             server.enrollment(self.waveform[:16000])
-        for spans, profiles in [([], []), ([(0, 6000, 0)], [{"id": 0}]),
-                                ([(0, 12000, 0), (12000, 18000, 1)], [{"id": 0}, {"id": 1}])]:
-            server.app.state.speakers.segments.return_value = (spans, profiles)
+        self.assertEqual(short.exception.detail, "VOICE_DURATION")
+        for spans, profiles, reason in [([], [], "VOICE_TOO_LITTLE_SPEECH"),
+                ([(0, 6000, 0)], [{"id": 0}], "VOICE_TOO_LITTLE_SPEECH"),
+                ([(0, 12000, 0), (12000, 18000, 1)], [{"id": 0}, {"id": 1}], "VOICE_MULTIPLE")]:
+            server.enrollment_app.state.speakers.segments.return_value = (spans, profiles)
             with self.assertRaises(server.HTTPException) as error:
                 server.enrollment(self.waveform)
-            self.assertEqual(error.exception.detail, "VOICE_QUALITY")
+            self.assertEqual(error.exception.detail, reason)
+
+    def test_inconsistent_halves_of_one_recording_request_another_sample(self):
+        server.enrollment_app.state.speakers.segments.return_value = ([(0, 16000, 0)], [{"id": 0}])
+        server.enrollment_app.state.speakers.embedding.side_effect = np.eye(192)[:2]
+        with self.assertRaises(server.HTTPException) as error:
+            server.enrollment(self.waveform)
+        self.assertEqual(error.exception.detail, "VOICE_INCONSISTENT")
 
 
 if __name__ == "__main__":

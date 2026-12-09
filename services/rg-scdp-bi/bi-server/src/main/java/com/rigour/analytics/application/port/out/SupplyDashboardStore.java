@@ -36,6 +36,10 @@ public interface SupplyDashboardStore {
         return operatingAnalysis(tenantId, filter, previousFilter);
     }
 
+    default List<CityReceiptDay> operatingReceiptDays(String tenantId, SupplyDashboardFilter filter) {
+        throw new UnsupportedOperationException("operatingReceiptDays");
+    }
+
     default BoardOverviewData boardOverview(
             String tenantId, SupplyDashboardFilter filter, boolean city, boolean comparison) {
         throw new UnsupportedOperationException("boardOverview");

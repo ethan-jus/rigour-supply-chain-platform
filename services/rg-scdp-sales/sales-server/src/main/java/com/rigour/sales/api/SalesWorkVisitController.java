@@ -87,6 +87,12 @@ public final class SalesWorkVisitController {
         return ApiResponse.success(service.completeVisit(visitId, command));
     }
 
+    @PostMapping(SalesWorkApi.VISIT_INTERRUPT_PATH)
+    public ApiResponse<VisitView> interruptVisit(@PathVariable("visitId") UUID visitId,
+            @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command) {
+        return ApiResponse.success(service.interruptVisit(visitId,command));
+    }
+
     @PostMapping(SalesWorkApi.VISIT_CANCEL_PATH)
     public ApiResponse<VisitView> cancelVisit(@PathVariable("visitId") UUID visitId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand command) {

@@ -1,6 +1,7 @@
 package com.rigour.merchant.application.service;
 
 import com.rigour.merchant.api.v1.model.StoreWorkModels.RefreshResult;
+import com.rigour.merchant.api.v1.model.StoreModels.Row;
 import com.rigour.merchant.application.port.out.StoreLifecycleStore;
 import com.rigour.merchant.application.port.out.StoreFactStore;
 import java.time.Clock;
@@ -21,6 +22,16 @@ public class StoreLifecycleService {
     public RefreshResult refresh(String tenant, String storeId) {
         var cycle = store.current(tenant, storeId);
         return cycle == null ? new RefreshResult(null, "PUBLIC", null, null, null) : refresh(cycle);
+    }
+    void refreshDueForOwner(String tenant, String employee) {
+        for (var cycle : store.dueForOwner(tenant, employee, clock.instant())) refresh(cycle);
+    }
+    boolean refreshIfDue(String tenant, Row row) {
+        var now=clock.instant();
+        if (row.deadlineAt()==null || now.isBefore(row.deadlineAt())) return false;
+        if (row.holdReason()!=null && (row.holdUntil()==null || now.isBefore(row.holdUntil()))) return false;
+        refresh(tenant,row.id());
+        return true;
     }
     private RefreshResult refresh(StoreLifecycleStore.Cycle cycle) {
         var now=clock.instant();

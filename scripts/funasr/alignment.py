@@ -1,5 +1,7 @@
 """Contextual ASR windows and timestamp-based, non-overlapping display phrases."""
 import math
+from bisect import bisect_right
+from itertools import groupby
 
 
 def speech_windows(spans, duration):
@@ -48,6 +50,17 @@ def phrases(words):
             result.append([])
         result[-1].append((start, end, word))
     return result
+
+
+def phrase_turns(words, spans):
+    # A punctuation phrase may contain a reply from the next person. Split only
+    # between timestamped words; a word spanning two voices stays intact for verification.
+    boundaries = [(previous[1] + current[0]) // 2 for previous, current in zip(spans, spans[1:])
+                  if previous[2] != current[2]]
+    def turn(word):
+        return bisect_right(boundaries, (word[0] + word[1]) // 2)
+    for phrase in phrases(words):
+        yield [list(group) for _, group in groupby(phrase, turn)]
 
 
 def punctuate(words, model):

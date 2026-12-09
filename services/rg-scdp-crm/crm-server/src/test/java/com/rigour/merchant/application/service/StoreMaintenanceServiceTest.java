@@ -16,7 +16,7 @@ class StoreMaintenanceServiceTest {
     final StoreReferenceClient refs=mock(StoreReferenceClient.class);
     final StorePoolStore store=mock(StorePoolStore.class);
     final StorePoiClient pois=mock(StorePoiClient.class);
-    final StorePoolService service=new StorePoolService(refs,mock(CrmEmployeeClient.class),store,pois);
+    final StorePoolService service=new StorePoolService(refs,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class));
     final Poi poi=new Poi("B001","测试球馆","湖墅南路1号",null,"080113","330105",new BigDecimal("120.15"),new BigDecimal("30.28"));
     @BeforeEach void scope() {
         when(refs.access("crm:store:manage")).thenReturn(new StoreAccessView("T","U","crm:store:manage",1,"1","E1","管理","10",

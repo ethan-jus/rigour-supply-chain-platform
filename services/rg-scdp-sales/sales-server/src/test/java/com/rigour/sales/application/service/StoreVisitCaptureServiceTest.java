@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 import com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context;
+import com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted;
+import com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.*;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationEvidence;
 import com.rigour.sales.application.port.out.*;
@@ -57,7 +59,7 @@ class StoreVisitCaptureServiceTest {
         verify(store,times(2)).create(eq(tenant),eq(profile),eq(day),eq(first.captureId()),argThat(c->c.checkedInAt().equals(now)&&c.storeId().equals("100")),eq(location),isNull());
     }
     @Test void missingVoiceLeavesCrmAndVisitCaptureUntouched() {
-        doThrow(new StateConflictException("先登记")).when(admission).checkVoice(tenant,profile,"E232");
+        doThrow(new StateConflictException("先登记")).when(admission).checkAction(eq(tenant),argThat(employee -> employee.id().equals(profile)));
         assertThatThrownBy(()->service.create(command)).hasMessageContaining("先登记");
         verifyNoInteractions(crm);
         verify(store,never()).create(any(),any(),any(),any(),any(),any(),any());
@@ -67,6 +69,31 @@ class StoreVisitCaptureServiceTest {
         when(visits.findActiveVisit(tenant,profile)).thenReturn(Optional.of(active));
         assertThatThrownBy(()->service.create(command)).isInstanceOf(StateConflictException.class);
         verifyNoInteractions(crm,store);
+    }
+    @Test void followupMustBeAfterTodayInShanghaiButAnAcceptedRetryStillSucceeds() {
+        var capture=UUID.randomUUID();
+        var midnight=Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"),ZoneOffset.UTC);
+        var captureService=new StoreVisitCaptureService(context,days,store,crm,midnight,visits,admission);
+        var evidence=mock(SalesWorkManagementRepository.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(captureService,"evidence",evidence);
+        when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200"));
+        var draft=mock(Draft.class);
+        for(var invalid:List.of(LocalDate.of(2026,12,31),LocalDate.of(2027,1,1))) {
+            when(draft.nextContactDate()).thenReturn(invalid);
+            assertThatThrownBy(()->captureService.saveFieldwork(tenant,capture,draft)).hasMessageContaining("最早可选明天");
+        }
+        verifyNoInteractions(evidence);
+        var facts=mock(SalesWorkManagementRepository.VisitAssessmentRow.class);
+        when(facts.verifiedStorefrontPhotoCount()).thenReturn(1L);
+        when(evidence.findVisitAssessment(tenant,capture)).thenReturn(Optional.of(facts));
+        when(draft.nextContactDate()).thenReturn(LocalDate.of(2027,1,2));
+        var accepted=new Accepted(draft,user.toString(),null,Map.of(),List.of());
+        when(crm.validateFieldwork("100","300",draft)).thenReturn(accepted);
+        assertThat(captureService.saveFieldwork(tenant,capture,draft)).isTrue();
+        when(store.fieldwork(tenant,capture,true)).thenReturn(accepted);
+        var nextDay=new StoreVisitCaptureService(context,days,store,crm,Clock.offset(midnight,Duration.ofDays(1)),visits,admission);
+        assertThat(nextDay.saveFieldwork(tenant,capture,draft)).isFalse();
+        verify(store).fieldwork(tenant,capture,accepted);
     }
     @Test void expiredBusinessDayRejectsBeforeCreatingCrmFact() {
         var expired=new StoreVisitCaptureService(context,days,store,crm,

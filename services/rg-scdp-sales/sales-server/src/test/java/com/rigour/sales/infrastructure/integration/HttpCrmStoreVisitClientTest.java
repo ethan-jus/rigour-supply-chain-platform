@@ -12,6 +12,7 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.web.client.RestClient;
 
 class HttpCrmStoreVisitClientTest {
@@ -28,10 +29,12 @@ class HttpCrmStoreVisitClientTest {
         setter.invoke(null,new CallerIdentity("TENANT",user,UUID.randomUUID(),user,null,UUID.randomUUID(),1,1,1,Set.of(),Set.of("crm:store:visit-write")));
     }
     @AfterEach void clear() throws Exception {server.stop(0);var clear=AuthorizationContext.class.getDeclaredMethod("clear");clear.setAccessible(true);clear.invoke(null);}
-    @Test void distanceRejectionRetainsStableCodeInsteadOfBecomingServerError(){
-        status=409;body="{\"code\":\"CRM_STORE_VISIT_OUTSIDE_RADIUS\",\"message\":\"private upstream diagnostic\"}";
+    @ParameterizedTest @EnumSource(value=ErrorCode.class,
+            names={"CRM_STORE_VISIT_OUTSIDE_RADIUS","CRM_STORE_OWNERSHIP_CHANGED"})
+    void visitRejectionRetainsItsStableBusinessCode(ErrorCode reason){
+        status=409;body="{\"code\":\""+reason.getCode()+"\",\"message\":\"private upstream diagnostic\"}";
         assertThatThrownBy(()->client.checkIn("100",new CheckIn("request-123456789","200",null,null,"GCJ02",null)))
-            .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS))
+            .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getErrorCode()).isEqualTo(reason))
             .hasMessageNotContaining("private");
     }
     @ParameterizedTest @CsvSource({"400,BAD_REQUEST","403,FORBIDDEN","404,NOT_FOUND","409,CONFLICT"})

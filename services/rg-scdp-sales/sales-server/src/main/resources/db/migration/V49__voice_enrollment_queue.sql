@@ -1,0 +1,23 @@
+CREATE TABLE sales_voice_enrollment_job (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    tenant_id BINARY(16) NOT NULL,
+    sales_profile_id BINARY(16) NOT NULL,
+    actor_id BINARY(16) NOT NULL,
+    employee_name VARCHAR(128) NOT NULL,
+    request_id VARBINARY(96) NOT NULL,
+    expected_revision BIGINT UNSIGNED NOT NULL,
+    audio_hash BINARY(32) NOT NULL,
+    audio MEDIUMBLOB NULL,
+    status VARCHAR(16) NOT NULL,
+    message VARCHAR(160) NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    due_at DATETIME(6) NOT NULL,
+    lease_id BINARY(16) NULL,
+    submitted_at DATETIME(6) NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_voice_job_request (tenant_id,sales_profile_id,request_id),
+    KEY idx_voice_job_latest (tenant_id,sales_profile_id,id),
+    KEY idx_voice_job_due (status,due_at,id),
+    CHECK (status IN ('QUEUED','PROCESSING','RETRYING','SUCCEEDED','REJECTED','CANCELLED')),
+    CHECK ((status IN ('QUEUED','PROCESSING','RETRYING')) = (audio IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;

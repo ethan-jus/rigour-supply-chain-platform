@@ -23,6 +23,7 @@ import com.rigour.shared.core.exception.BusinessException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -36,9 +37,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+@Testcontainers(disabledWithoutDocker = true)
+@DirtiesContext
 @SpringBootTest
 @org.springframework.test.context.ActiveProfiles("test")
-@Testcontainers(disabledWithoutDocker = true)
 class CrmApplicationTests {
 
     @Container
@@ -296,7 +298,7 @@ class CrmApplicationTests {
                                  WHERE table_schema = DATABASE() AND table_name LIKE 'crm\\_%'
                                 """,
                                 Integer.class))
-                .isEqualTo(53);
+                .isEqualTo(54);
         assertThat(
                         jdbcTemplate.queryForList(
                                 """
@@ -310,6 +312,7 @@ class CrmApplicationTests {
                         "crm_store_master",
                         "crm_store_identity",
                         "crm_store_lead",
+                        "crm_store_lead_photo",
                         "crm_pool_policy",
                         "crm_segment_policy",
                         "crm_store_ownership",

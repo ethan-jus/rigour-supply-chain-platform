@@ -16,6 +16,10 @@ public class JdbcStoreVisitCaptureStore implements StoreVisitCaptureStore {
         int updated=jdbc.update("UPDATE sales_visit SET status='CANCELLED',cancelled_at=?,cancellation_reason=?,checked_out_at=COALESCE(checked_out_at,?),finalized_at=?,final_reason_code='USER_CANCELLED',version=version+1,updated_at=? WHERE tenant_id=? AND id=? AND crm_visit_id IS NOT NULL AND result_submitted_at IS NULL AND status IN ('CHECKED_IN','CHECKED_OUT')",
                 java.sql.Timestamp.from(now),reason,java.sql.Timestamp.from(now),java.sql.Timestamp.from(now),java.sql.Timestamp.from(now),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         if(updated==1){
+            jdbc.update("""
+                    UPDATE sales_recording_analysis SET status='CANCELLED',lease_id=NULL,lease_until=NULL,updated_at=?
+                    WHERE tenant_id=? AND visit_id=? AND status IN ('PENDING','PROCESSING','FAILED')
+                    """, java.sql.Timestamp.from(now), SalesUuidCodec.encode(tenant), SalesUuidCodec.encode(capture));
             jdbc.update("UPDATE sales_visit_plan p JOIN sales_visit v ON v.tenant_id=p.tenant_id AND v.visit_plan_id=p.id SET p.status='PLANNED',p.version=p.version+1,p.updated_at=? WHERE v.tenant_id=? AND v.id=? AND p.status IN ('IN_PROGRESS','COMPLETED')",java.sql.Timestamp.from(now),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
             jdbc.update("UPDATE sales_visit SET visit_plan_id=NULL WHERE tenant_id=? AND id=?",SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         }

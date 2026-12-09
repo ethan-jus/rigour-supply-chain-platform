@@ -34,7 +34,7 @@ public final class BiScopedLanguageDriver extends MybatisXMLLanguageDriver {
                 throw new AuthorizationDeniedException("BI 源数据必须通过领域投影读取");
             if (sql.contains("bi_source_") && !BiScopePredicates.unrestricted(policy))
                 throw new AuthorizationDeniedException("bi-source-governance-scope");
-            var scopes = BiScopePredicates.ctes(policy);
+            var scopes = BiScopePredicates.ctes(policy, sql.contains("bi_settlement_contribution"));
             boolean with = sql.regionMatches(true, 0, "WITH", 0, 4);
             if (with
                     && sql.substring(4)

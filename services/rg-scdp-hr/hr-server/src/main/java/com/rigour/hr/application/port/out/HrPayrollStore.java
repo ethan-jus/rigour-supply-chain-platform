@@ -49,6 +49,9 @@ public interface HrPayrollStore {
 
     Map<String, PayrollEmployeeView> employees(String tenant, Collection<String> codes, String action);
 
+    /** 包含调用者当前可见的员工档案，允许部分员工在当前范围外。 */
+    Map<String, PayrollEmployeeView> employeesInScope(String tenant, Collection<String> codes, String action);
+
     /** 报销城市人员引用：本城市员工和费用发生日有效的城市管辖人，仍受调用者人员范围限制。 */
     List<PayrollEmployeeView> expenseEmployees(
             String tenant, String action, String cityCode, String cityName, LocalDate at);
@@ -64,6 +67,29 @@ public interface HrPayrollStore {
     record DepartmentDate(String employeeCode, LocalDate date) {}
 
     Map<DepartmentDate, Long> payrollDepartmentsAt(String tenant, Collection<DepartmentDate> dates);
+
+    record DepartmentEvidence(Long departmentId, int departmentCount, boolean leftBeforeDate, boolean beforeEntryDate) {
+        public DepartmentEvidence(Long departmentId, int departmentCount, boolean leftBeforeDate) {
+            this(departmentId, departmentCount, leftBeforeDate, false);
+        }
+
+        public boolean departedWithoutDepartment() {
+            return leftBeforeDate && departmentCount == 0;
+        }
+    }
+
+    Map<DepartmentDate, DepartmentEvidence> payrollDepartmentEvidenceAt(
+            String tenant, Collection<DepartmentDate> dates);
+
+    record DepartmentInstant(String employeeCode, LocalDateTime orderAtUtc) {}
+
+    Map<DepartmentInstant, Long> payrollDepartmentsAtOrderTime(
+            String tenant, Collection<DepartmentInstant> instants);
+
+    record CommissionRosterDepartment(long departmentId, String sourceCity) {}
+
+    Map<DepartmentDate, CommissionRosterDepartment> commissionRosterDepartments(
+            String tenant, Collection<DepartmentDate> orderDates);
 
     /** Employee codes must already have passed the caller's data scope. */
     List<SalaryTemplateAssignment> salaryTemplateAssignments(

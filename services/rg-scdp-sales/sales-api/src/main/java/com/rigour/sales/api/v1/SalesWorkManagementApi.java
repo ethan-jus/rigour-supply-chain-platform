@@ -40,6 +40,7 @@ public interface SalesWorkManagementApi {
     String REVIEW_RECORDINGS_PATH = MANAGEMENT_BASE_PATH + "/visits/{visitId}/recordings";
     String REVIEW_RECORDING_CLIP_PATH = REVIEW_RECORDINGS_PATH + "/clips/{clipId}";
     String REVIEW_EVIDENCE_PATH = MANAGEMENT_BASE_PATH + "/visits/{visitId}/evidence";
+    String PUNCH_PHOTO_PATH = MANAGEMENT_BASE_PATH + "/profiles/{profile}/punches/{punchId}/photo";
     String REVIEW_EVIDENCE_PHOTO_PATH = REVIEW_EVIDENCE_PATH + "/photos/{evidenceId}";
     String MANAGEMENT_TRACK_PATH = MANAGEMENT_BASE_PATH + "/profiles/{salesProfileId}/track";
     String VISIT_PLANS_PATH = MANAGEMENT_BASE_PATH + "/visit-plans";
@@ -77,6 +78,9 @@ public interface SalesWorkManagementApi {
     @GetMapping(REVIEW_EVIDENCE_PATH)
     ApiResponse<ManagementVisitEvidenceView> reviewEvidence(
             @PathVariable("visitId") UUID visitId);
+
+    @GetMapping(PUNCH_PHOTO_PATH)
+    ResponseEntity<byte[]> punchPhoto(@PathVariable("profile") UUID profile, @PathVariable("punchId") UUID punchId);
 
     @GetMapping(REVIEW_EVIDENCE_PHOTO_PATH)
     ResponseEntity<byte[]> reviewEvidencePhoto(

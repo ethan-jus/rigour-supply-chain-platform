@@ -42,6 +42,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -50,8 +51,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /** 验证签退后重新签到（重开工作日）与本人当日轨迹查询的真实事务闭环。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest
+@DirtiesContext
 class SalesWorkReopenAndTrackIntegrationTests {
 
     @Container
@@ -64,6 +66,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
     static void databaseProperties(DynamicPropertyRegistry registry) {
         registry.add("rigour.workbench.releases.android.latest-build", () -> 226);
         registry.add("rigour.workbench.releases.android.minimum-build", () -> 225);
+        registry.add("rigour.workbench.releases.android.optional-update-mode", () -> "SILENT");
         registry.add("rigour.workbench.releases.android.install-url", () -> "https://example.org/install");
         registry.add("spring.datasource.url", () -> utcJdbcUrl(MYSQL));
         registry.add("spring.datasource.username", MYSQL::getUsername);
@@ -229,14 +232,20 @@ class SalesWorkReopenAndTrackIntegrationTests {
             jdbc.update("INSERT INTO sales_visit_target_snapshot(id,tenant_id,visit_id,target_type,store_name,store_address,store_longitude,store_latitude,captured_at) VALUES(?,?,?,'STORE','测试门店','测试地址',116,40,UTC_TIMESTAMP(6))",bin(UUID.randomUUID()),bin(tenantId),bin(visit));
         }
         jdbc.update("UPDATE sales_visit SET status='CANCELLED' WHERE id=?",bin(cancelled));
+        jdbc.update("UPDATE sales_visit_target_snapshot SET store_latitude=40.001 WHERE visit_id=?",bin(last));
         var track=attendanceService.track(date);
         assertThat(track.visits()).extracting(v->v.visitId()).containsExactly(first,last);
+        assertThat(track.cancelledVisits()).extracting(v->v.visitId()).containsExactly(cancelled);
         assertThat(track.visits()).extracting(v->v.sequence()).containsExactly(1,2);
         assertThat(track.segments()).hasSize(1);
         assertThat(track.segments().getFirst().fromVisitId()).isEqualTo(first);
         assertThat(track.segments().getFirst().toVisitId()).isEqualTo(last);
         assertThat(track.segments().getFirst().fromSequence()).isEqualTo(1);
         assertThat(track.segments().getFirst().toSequence()).isEqualTo(2);
+        assertThat(track.segments().getFirst().straightDistanceMeters()).isEqualTo(111);
+        var facts = dailyFacts.visits(tenantId, date, date, new com.rigour.sales.application.port.out.SalesManagementDirectory.Access(true, Set.of()), null);
+        assertThat(facts).hasSize(2);
+        assertThat(facts.stream().filter(f -> f.visit().id().equals(last)).findFirst().orElseThrow().latitude()).isEqualByComparingTo("40.001");
         assertThat(track.distanceAvailable()).isFalse();
     }
 
@@ -283,8 +292,12 @@ class SalesWorkReopenAndTrackIntegrationTests {
     @Test
     void oldBuildCanReadReleaseAndFinishWorkButCannotStartANewVisit() throws Exception {
         var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppContextSetup(web).build();
+        mvc.perform(get("/api/v1/sales/mobile-release/android"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.optionalUpdateMode").value("SILENT"))
+                .andExpect(jsonPath("$.data.minimumBuild").value(225)).andExpect(jsonPath("$.data.latestBuild").value(226));
         mvc.perform(get("/api/v1/sales/me/mobile-release/android"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.minimumBuild").value(225));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.minimumBuild").value(225))
+                .andExpect(jsonPath("$.data.latestBuild").value(225));
         mvc.perform(post("/api/v1/sales/work/store-visits")
                         .header("X-Workbench-Platform", "android").header("X-Workbench-Build", "224"))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("CONFLICT"));
@@ -522,14 +535,14 @@ class SalesWorkReopenAndTrackIntegrationTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"APP_GPS", "APP_IOS_LOCATION"})
+    @ValueSource(strings = {"APP_GPS", "APP_ANDROID_FUSED", "APP_IOS_LOCATION", "APP_HARMONY_LOCATION"})
     void confirmedTrackBackfillsAcrossBatchesWithoutReprocessingAnOlderSession(String source) {
         jdbc.update("UPDATE sales_field_policy_version SET location_sample_interval_seconds=5 WHERE id=?", bin(policyVersionId));
         var lng = new BigDecimal("120.100000");
         var lat = new BigDecimal("30.200000");
         var accuracy = new BigDecimal("4");
         var location = new LocationEvidence(lng, lat, accuracy, "APP_NATIVE");
-        var now = Instant.now();
+        var now = Instant.ofEpochMilli(System.currentTimeMillis());
         var old = attendanceService.checkIn(new CheckInCommand("old-in", "client", now, location, null, null));
         assertThat(old.confirmedTrack()).isFalse();
         attendanceService.uploadLocationPoints(old.id(), new LocationBatchCommand("old-batch", List.of(
@@ -558,7 +571,7 @@ class SalesWorkReopenAndTrackIntegrationTests {
                 List.of("new-2","new-3"), List.of("new-3","new-4"), List.of("new-4","new-5"), List.of("new-5","new-6"));
         var points = java.util.stream.IntStream.range(0, original.size()).mapToObj(index ->
                 new LocationPointCommand("new-" + index, null, null, accuracy, now.minusSeconds(45 - index * 5L),
-                        index == 7 && "APP_GPS".equals(source) ? "APP_GPS_STILL" : source,
+                        index == 7 ? "APP_GPS_STILL" : source,
                         original.get(index).longitude(), original.get(index).latitude(), "WGS84", proofs.get(index))).toList();
         var first = new LocationBatchCommand("confirmed-first", points.subList(0,2), day.locationSessionId());
         var second = new LocationBatchCommand("confirmed-second", points.subList(2,8), day.locationSessionId());
@@ -566,6 +579,14 @@ class SalesWorkReopenAndTrackIntegrationTests {
         assertThat(attendanceService.track(day.businessDate()).legs()).isEqualTo(oldTrack.legs());
         assertThat(attendanceService.uploadLocationPoints(day.id(), second).acceptedCount()).isEqualTo(6);
         assertThat(attendanceService.uploadLocationPoints(day.id(), second).acceptedCount()).isEqualTo(6);
+        var storedTimes = jdbc.query(
+                "SELECT client_occurred_at, server_received_at FROM sales_location_point WHERE location_session_id=? ORDER BY client_occurred_at",
+                (rs, row) -> {
+                    var sampledAt = rs.getTimestamp(1).toInstant();
+                    assertThat(rs.getTimestamp(2).toInstant()).isAfter(sampledAt);
+                    return sampledAt;
+                }, bin(day.locationSessionId()));
+        assertThat(storedTimes).containsExactlyElementsOf(points.stream().map(LocationPointCommand::clientOccurredAt).toList());
         verify(maps).convertGpsBatch(original.subList(0,2));
         verify(maps).convertGpsBatch(original.subList(2,8));
         var track = attendanceService.track(day.businessDate());

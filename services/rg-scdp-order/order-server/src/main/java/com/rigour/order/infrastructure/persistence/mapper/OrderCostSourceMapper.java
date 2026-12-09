@@ -20,6 +20,27 @@ import java.util.List;
 
 @Mapper
 public interface OrderCostSourceMapper extends BaseMapper<InternalSalesOrderEntity> {
+    // The registration evidence is tied to the order owner and timestamp. Cast both employee
+    // codes to the connection collation because legacy order columns can have different collations.
+    String PAYROLL_ORDER_DEPARTMENT = """
+            COALESCE(a.department_id, CASE
+                WHEN CAST(o.register_employee_code AS CHAR(50)) = CAST(o.owner_employee_code AS CHAR(50))
+                 AND o.register_order_date = o.order_date
+                 AND (a.employee_code IS NULL
+                      OR CAST(a.employee_code AS CHAR(50)) = CAST(o.owner_employee_code AS CHAR(50)))
+                THEN o.register_department_id
+            END)
+            """;
+
+    // Integration appends and preserves this dedicated CRM-generated line only when the DHB seller
+    // is absent and no owner was already assigned. A frozen owner is separately verified evidence.
+    String UNVERIFIED_PAYROLL_ORIGINAL_OWNER = """
+            CASE WHEN NULLIF(TRIM(a.employee_code),'') IS NULL
+                   AND o.source_system_code='DINGHUOBAO' AND o.synced_by='系统自动同步'
+                   AND REGEXP_LIKE(o.remark,'^订货宝订单未设置业务员，按.+城市负责人默认归属：.+$','m')
+                 THEN 1 ELSE 0 END
+            """;
+
     @Select(
 """
 SELECT CONCAT('PAYMENT:',p.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
@@ -147,7 +168,9 @@ WITH scoped AS (
  WHERE f.tenant_id=#{tenant} AND f.deleted=0 AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;#{until} GROUP BY f.order_id
 )
 SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
- COALESCE(a.employee_code,o.owner_employee_code) employeeCode,COALESCE(a.region_code,o.region_code) cityCode,a.department_id departmentId,
+ COALESCE(a.employee_code,o.owner_employee_code) employeeCode,COALESCE(a.region_code,o.region_code) cityCode,
+ """ + PAYROLL_ORDER_DEPARTMENT + """
+ AS departmentId,
  l.product_id productId,l.product_variant_id productVariantId,l.product_name_snapshot productName,l.unit_code unitCode,
  DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) orderDate,l.quantity,l.line_amount lineAmount,
  SUM(l.line_amount) OVER(PARTITION BY o.id) orderLineTotal,o.payable_amount orderAmount,
@@ -161,7 +184,7 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
        AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
        AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
            WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus
+      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus,o.order_date orderAtUtc
 FROM scoped o JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
 LEFT JOIN paid ON paid.order_id=o.id LEFT JOIN refunds ON refunds.order_id=o.id
@@ -188,8 +211,9 @@ ORDER BY o.id,l.id LIMIT #{limit}
         return queryPayrollLines(tenant, employee, city, null, null, null, until, 20001);
     }
 
-    // 候选范围允许纳入未经核销的回款记录，核销状态和到账时间统一由 payments 核对。
     // 保留候选订单的全部已核销回款，才能确定首次结清整单的回款。
+    // 人员编码使用参数比较，兼容不同安装批次的字段排序规则。待核对归属按订单一次归集。
+    // MySQL 复用已核销回款的物化结果，避免两处分别展开到账和核销视图。
     @Select(
 """
 <script>
@@ -215,8 +239,13 @@ WITH requested AS (
       AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_owner_code IN
         <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
 ), scoped AS (
-    SELECT o.*,COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
-           COALESCE(a.region_code,o.region_code) AS order_city_code
+    SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.data_quality_status_code,
+""" + PAYROLL_ORDER_DEPARTMENT + """
+           AS original_department_id,
+           COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
+           COALESCE(a.region_code,o.region_code) AS order_city_code,
+""" + UNVERIFIED_PAYROLL_ORIGINAL_OWNER + """
+           AS unverified_payroll_original_owner
     FROM candidate_orders c
     JOIN order_sales_order o ON o.id=c.order_id AND o.tenant_id=#{tenant}
     LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
@@ -228,31 +257,51 @@ WITH requested AS (
            NULLIF(TRIM(p.payment_owner_code),'') AS owner_code,
            NULLIF(TRIM(p.payment_owner_name),'') AS owner_name,
            NULLIF(TRIM(p.payment_owner_evidence),'') AS owner_evidence,
-           GREATEST(p.allocation_effective_at,p.actual_cash_at) AS payment_time,
-           MAX(GREATEST(p.allocation_effective_at,p.actual_cash_at)) OVER (
-               PARTITION BY p.tenant_id,p.order_id
-           ) AS last_payment_time
+           GREATEST(p.allocation_effective_at,p.actual_cash_at) AS payment_time
     FROM order_verified_payment_v p
     JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
     WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
 ), running AS (
-    SELECT p.*,SUM(p.paid_amount) OVER (
+    SELECT /*+ NO_MERGE(p) */ p.*,SUM(p.paid_amount) OVER (
         PARTITION BY p.tenant_id,p.order_id ORDER BY p.payment_time,p.id ROWS UNBOUNDED PRECEDING
-    ) AS cumulative
+    ) AS cumulative,MAX(p.payment_time) OVER (PARTITION BY p.tenant_id,p.order_id) AS last_payment_time
     FROM payments p
-    WHERE p.last_payment_time&gt;=#{from}
 ), crossings AS (
     SELECT r.*,ROW_NUMBER() OVER (PARTITION BY r.tenant_id,r.order_id ORDER BY r.payment_time,r.id) AS settlement_rank
     FROM running r
     JOIN scoped o ON o.tenant_id=r.tenant_id AND o.id=r.order_id
-    WHERE r.cumulative-COALESCE((
+    WHERE r.last_payment_time&gt;=#{from} AND r.cumulative-COALESCE((
         SELECT SUM(f.refund_amount)
         FROM order_refund_record f
         WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
           AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;=r.payment_time
     ),0)&gt;=o.payable_amount
+), settled AS (
+    SELECT * FROM crossings WHERE settlement_rank=1 AND payment_time&gt;=#{from}
+), requested_activity AS (
+    SELECT /*+ NO_MERGE(p) */ c.order_id,e.slot,
+           MAX(CASE WHEN
+           <foreach collection="employees" item="code" index="slot" separator=" OR ">
+               (e.slot=#{slot} AND p.raw_owner_code=#{code})
+           </foreach>
+           THEN 1 ELSE 0 END) AS verified_owner,
+           MAX(CASE WHEN
+               (p.payment_time&lt;c.payment_time OR (p.payment_time=c.payment_time AND p.id&lt;c.id))
+               AND <foreach collection="employees" item="code" index="slot" open="(" separator=" OR " close=")">
+                   (e.slot=#{slot} AND p.owner_code=#{code})
+               </foreach>
+               THEN 1 ELSE 0 END) AS prior_owner
+    FROM settled c
+    JOIN payments p ON p.tenant_id=c.tenant_id AND p.order_id=c.order_id
+    JOIN requested e ON
+    <foreach collection="employees" item="code" index="slot" separator=" OR ">
+        (e.slot=#{slot} AND (p.raw_owner_code=#{code} OR p.owner_code=#{code}))
+    </foreach>
+    WHERE c.owner_code IS NULL OR c.owner_evidence IS NULL OR c.raw_owner_code&lt;&gt;c.owner_code
+    GROUP BY c.order_id,e.slot
 )
-SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS originalEmployeeCode,
+SELECT o.id AS orderId,o.order_no AS orderNo,
+       CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_employee_code END AS originalEmployeeCode,
        CAST(p.id AS CHAR) AS paymentId,p.payment_no AS paymentNo,
        CASE WHEN p.owner_evidence IS NOT NULL THEN p.owner_code END AS paymentOwnerCode,
        CASE WHEN p.owner_evidence IS NOT NULL AND p.owner_code IS NOT NULL THEN p.owner_name END AS paymentOwnerName,
@@ -283,24 +332,24 @@ SELECT o.id AS orderId,o.order_no AS orderNo,o.original_employee_code AS origina
            ) THEN 'ATTRIBUTION_PENDING'
            ELSE o.data_quality_status_code
        END AS qualityStatus,
-       o.order_city_code AS orderCityCode,TRIM(e.employee_code) AS requestedEmployeeCode
+       o.order_city_code AS orderCityCode,TRIM(e.employee_code) AS requestedEmployeeCode,
+       DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) AS orderDate,
+       CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_department_id END AS originalDepartmentId,
+       p.cumulative AS verifiedPaidAmount,o.order_date AS orderAtUtc,
+       CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode
 FROM scoped o
-JOIN crossings p ON p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.settlement_rank=1
+JOIN settled p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
 JOIN requested e ON
-<foreach collection="employees" item="code" index="slot" separator=" OR ">
-  (e.slot=#{slot} AND (o.original_employee_code=#{code} OR EXISTS (
-       SELECT 1 FROM payments verified_owner
-       WHERE verified_owner.tenant_id=p.tenant_id AND verified_owner.order_id=p.order_id
-         AND verified_owner.raw_owner_code=#{code}
-   )) AND (p.owner_code=#{code}
-    OR ((p.owner_code IS NULL OR p.owner_evidence IS NULL)
-        AND (o.original_employee_code=#{code} OR EXISTS (
-            SELECT 1 FROM payments own
-            WHERE own.tenant_id=p.tenant_id AND own.order_id=p.order_id AND own.owner_code=#{code}
-              AND (own.payment_time&lt;p.payment_time OR (own.payment_time=p.payment_time AND own.id&lt;p.id))
-        )))))
-</foreach>
-WHERE p.payment_time&gt;=#{from}
+    <foreach collection="employees" item="code" index="slot" separator=" OR ">
+        (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL OR p.owner_evidence IS NULL))
+    </foreach>
+LEFT JOIN requested_activity a ON a.order_id=o.id AND a.slot=e.slot
+WHERE
+    <foreach collection="employees" item="code" index="slot" separator=" OR ">
+        (e.slot=#{slot}
+          AND (o.original_employee_code=#{code} OR p.raw_owner_code=#{code} OR a.verified_owner=1)
+          AND (p.owner_code=#{code} OR o.original_employee_code=#{code} OR a.prior_owner=1))
+    </foreach>
 ORDER BY p.payment_time,p.id,o.id,e.slot LIMIT #{limit}
 </script>
 """)
@@ -346,7 +395,12 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             BigDecimal refundedAmount,
             String qualityStatus,
             String orderCityCode,
-            String requestedEmployeeCode) {}
+            String requestedEmployeeCode,
+            LocalDate orderDate,
+            Long originalDepartmentId,
+            BigDecimal verifiedPaidAmount,
+            LocalDateTime orderAtUtc,
+            String bookedEmployeeCode) {}
 
     record PayrollProductLine(
             long orderId,

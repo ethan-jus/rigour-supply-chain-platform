@@ -2,6 +2,12 @@ package com.rigour.hr;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -9,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.rigour.hr.api.HrPayrollComponentController;
 import com.rigour.hr.api.HrPayrollController;
+import com.rigour.hr.api.HrPayrollPerformanceExportController;
 import com.rigour.hr.api.HrPayrollSalaryTemplateController;
 import com.rigour.hr.api.v1.model.PayrollAllowanceStandard;
 import com.rigour.hr.api.v1.model.PayrollComponentActionCommand;
@@ -24,36 +31,53 @@ import com.rigour.hr.api.v1.model.PayrollSchemeBaseSalary;
 import com.rigour.hr.application.port.out.HrAttendanceStore;
 import com.rigour.hr.application.port.out.HrPayrollComponentStore;
 import com.rigour.hr.application.port.out.HrPayrollStore;
+import com.rigour.hr.application.port.out.TargetSettingsStore;
+import com.rigour.hr.application.service.HrPayrollCommissionReviewService;
+import com.rigour.hr.application.service.HrPayrollPerformanceExportService;
 import com.rigour.hr.application.service.HrPayrollWorkflowService;
 import com.rigour.hr.application.service.PayrollSchemeTestFixture;
+import com.rigour.hr.application.service.PayrollSettlementAttribution;
+import com.rigour.hr.infrastructure.integration.HttpHrPayrollSource;
+import com.rigour.shared.context.AuthorizationContext;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.context.CallerIdentity;
+import com.rigour.shared.context.ContextTrustProperties;
+import com.rigour.shared.context.OutboundContextHeaders;
 import com.rigour.shared.context.RequestContext;
+import com.rigour.shared.context.RequestContextFilter;
+import com.rigour.shared.context.RequestHeaders;
 import com.rigour.shared.context.TestAuthorizationContext;
+import com.rigour.shared.context.TrustedContextSigner;
 import com.rigour.shared.core.web.GlobalExceptionHandler;
 import com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.json.JsonCompareMode;
+import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.client.RestClient;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
+import java.net.URI;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -104,6 +128,10 @@ class HrApplicationTests {
     @Autowired private HrPayrollComponentStore payrollComponents;
 
     @Autowired private HrPayrollWorkflowService payrollWorkflow;
+
+    @Autowired private TargetSettingsStore payrollTargets;
+
+    @Autowired private HrPayrollCommissionReviewService payrollCommissionReview;
 
     @Autowired private HrPayrollController payrollController;
 
@@ -620,6 +648,181 @@ class HrApplicationTests {
             TestAuthorizationContext.clear();
         }
         assertThat(templateTestPayroll(tenant)).isEqualTo(before);
+    }
+
+    @Test
+    void signedPayrollReportKeepsSaleAndReceiptWithTheirOwnersAndPreservesArchivedPayroll() throws Exception {
+        var fixture = latePayrollAssignment();
+        var tenant = fixture.tenant();
+        var month = "2026-11";
+        for (var code : List.of("A-SELLER", "B-PAYER", "C-PAID")) {
+            var transferred = code.equals("C-PAID");
+            addTemplateEmployee(tenant, code, transferred ? fixture.next() : fixture.first(),
+                    LocalDate.of(2026, 1, 1), "SALES");
+            insertPayrollEvidence(tenant, code, month, transferred ? "PAID" : "READY", "SALES", "FULLY_PAID", code);
+        }
+        insertPayrollEvidence(tenant, "D-HIDDEN", month, "CONFIRMED", "SALES", "FULLY_PAID", "HIDDEN");
+        jdbcTemplate.update("""
+                UPDATE hr_payroll SET department_id=IF(employee_code='D-HIDDEN',?,?), city_name='员工当前城市',
+                    calculation_json=JSON_SET(calculation_json,'$.commission',0,'$.details',JSON_ARRAY(),
+                        '$.sourceFingerprint','original')
+                WHERE tenant_id=?
+                """, fixture.next(), fixture.first(), tenant);
+        jdbcTemplate.update("""
+                UPDATE hr_payroll SET calculation_json=JSON_SET(calculation_json,'$.commission',37.44,
+                    '$.details',JSON_ARRAY(JSON_OBJECT('sourceLineId','41','released',37.44,'ruleRevision',1,'trace',
+                        JSON_OBJECT('orderId','42','cityCode','NINGBO','product',JSON_OBJECT('categoryId',3)))))
+                WHERE tenant_id=? AND employee_code='B-PAYER'
+                """, tenant);
+        jdbcTemplate.update("""
+                UPDATE hr_payroll SET calculation_json=JSON_SET(JSON_REMOVE(calculation_json,'$.details'),
+                    '$.commission',4,'$.settledOrders',
+                    JSON_ARRAY(JSON_OBJECT('sourceId','FULL:43','orderNo','SO-43','date','2026-11-08',
+                        'amount',88,'kind','FULLY_PAID','paymentOwnerCode','C-PAID')))
+                WHERE tenant_id=? AND employee_code='C-PAID'
+                """, tenant);
+        var before = templateTestPayroll(tenant);
+        var ids = jdbcTemplate.queryForList("SELECT id FROM hr_payroll WHERE tenant_id=? ORDER BY employee_code",
+                String.class, tenant);
+        authorizePayrollScope(tenant, fixture.first(), Set.of("hr:payroll:read", "hr:payroll:calculate"));
+        var caller = AuthorizationContext.requireCurrent();
+        try {
+            var codes = List.of("A-SELLER", "B-PAYER", "C-PAID");
+            assertThat(payroll.employeesInScope(tenant, codes, "hr:payroll:read")).containsOnlyKeys("A-SELLER", "B-PAYER");
+            assertThatThrownBy(() -> payroll.employees(tenant, codes, "hr:payroll:read"))
+                    .hasMessageContaining("员工不存在或无权限");
+        } finally {
+            TestAuthorizationContext.clear();
+        }
+
+        var trust = new ContextTrustProperties();
+        trust.setKeysBase64(Map.of("v1", Base64.getEncoder().encodeToString(new byte[32])));
+        var signer = new TrustedContextSigner(trust);
+        var builder = RestClient.builder();
+        var upstream = MockRestServiceServer.bindTo(builder).build();
+        var source = new HttpHrPayrollSource(builder, signer, "https://sales.test", "https://order.test",
+                "https://erp.test", "https://settings.test", "https://crm.test");
+        var service = new HrPayrollPerformanceExportService(payrollWorkflow, source, payrollTargets, payroll,
+                attendance, new PayrollSettlementAttribution(source, payroll, month));
+        var mvc = MockMvcBuilders.standaloneSetup(new HrPayrollPerformanceExportController(service, payrollCommissionReview))
+                .setControllerAdvice(new GlobalExceptionHandler()).addFilters(new RequestContextFilter(signer)).build();
+
+        var denied = new CallerIdentity("TENANT", caller.principalId(), caller.tenantId(), caller.userId(), null,
+                caller.sessionId(), 1, 1, 1, Set.of(), Set.of());
+        mvc.perform(payrollReportRequest(signer, denied, month, List.of(ids.getFirst())))
+                .andExpect(status().isForbidden());
+        mvc.perform(payrollReportRequest(signer, caller, month, List.of(ids.getFirst(), ids.getLast())))
+                .andExpect(status().isNotFound());
+        var readOnly = new CallerIdentity("TENANT", caller.principalId(), caller.tenantId(), caller.userId(), null,
+                caller.sessionId(), 1, 1, 1, Set.of(), Set.of("hr:payroll:read"));
+        mvc.perform(payrollReportRequest(signer, readOnly, month, List.of(ids.getFirst()), "commission-review-report"))
+                .andExpect(status().isForbidden());
+        mvc.perform(payrollReportRequest(signer, caller, month, List.of(ids.getFirst(), ids.getLast()), "commission-review-report"))
+                .andExpect(status().isNotFound());
+
+        upstream.expect(requestTo("https://crm.test/api/v1/crm/customer-areas?begin=0&step=200"))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":{"total":2,"begin":0,"step":200,"items":[
+                          {"code":"BEIJING","name":"北京市"},{"code":"NINGBO","name":"宁波市"}]}}
+                        """, MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo("https://erp.test/api/v1/erp/payroll-products/categories"))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":[{"id":3,"name":"方便面","sortOrder":0}]}
+                        """, MediaType.APPLICATION_JSON));
+        var order = "https://order.test/api/v1/orders/cost-sources";
+        upstream.expect(requestTo(order + "/payroll-lines/batch")).andExpect(method(HttpMethod.POST))
+                .andExpect(header(RequestHeaders.TENANT_ID, tenant))
+                .andExpect(content().json("""
+                        {"employeeCodes":["A-SELLER","B-PAYER","C-PAID"],"from":"2026-11-01","to":"2026-11-30",
+                         "historicalOrderIds":[42,43]}
+                        """, JsonCompareMode.STRICT))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":{"A-SELLER":[{"orderId":"42","orderNo":"SO-42","employeeCode":"A-SELLER",
+                          "cityCode":"BEIJING","productId":20,"productVariantId":20,"productName":"方便面","unitCode":"BOX",
+                          "lineId":"41","orderDate":"2026-11-10","quantity":12,"lineAmount":936,"orderLineTotal":936,
+                          "orderAmount":936,"paidAmount":936,"fullyPaidDate":"2026-11-18","refundedAmount":0,
+                          "qualityStatus":"COMPLETE"},{"orderId":"45","orderNo":"SO-45","employeeCode":"A-SELLER",
+                          "cityCode":"BEIJING","productId":20,"productVariantId":20,"productName":"方便面","unitCode":"BOX",
+                          "lineId":"46","orderDate":"2026-11-19","quantity":1,"lineAmount":78,"orderLineTotal":78,
+                          "orderAmount":78,"paidAmount":0,"qualityStatus":"COMPLETE"}],"B-PAYER":[],
+                          "C-PAID":[{"orderId":"43","orderNo":"SO-43",
+                          "employeeCode":"C-PAID","cityCode":"NINGBO","productId":20,"productVariantId":20,
+                          "productName":"方便面","unitCode":"BOX","lineId":"44","orderDate":"2026-10-28","quantity":1,
+                          "lineAmount":88,"orderLineTotal":88,"orderAmount":88,"qualityStatus":"COMPLETE"}]}}
+                        """, MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo(order + "/payroll-settlements/batch")).andRespond(withServerError());
+        upstream.expect(requestTo(order + "/payroll-settlements/batch")).andExpect(method(HttpMethod.POST))
+                .andExpect(header(RequestHeaders.TENANT_ID, tenant))
+                .andExpect(content().json("""
+                        {"employeeCodes":["A-SELLER","B-PAYER"],"from":"2026-11-01","to":"2026-11-30",
+                         "historicalOrderIds":[]}
+                        """, JsonCompareMode.STRICT))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":{"A-SELLER":[],"B-PAYER":[{"orderId":"42","orderNo":"SO-42",
+                          "originalEmployeeCode":"A-SELLER","paymentId":"456","paymentNo":"RC-42","paymentOwnerCode":"B-PAYER",
+                          "paymentOwnerEvidence":"人工确认","fullyPaidDate":"2026-11-18","actualCashDate":"2026-11-18",
+                          "orderAmount":936,"refundedAmount":0,"qualityStatus":"COMPLETE","orderCityCode":"BEIJING",
+                          "orderDate":"2026-11-10","verifiedPaidAmount":936,"lines":[{"lineId":"41","productId":20,
+                          "productVariantId":20,"productName":"方便面","unit":"BOX","quantity":12,"lineAmount":936}]}]}}
+                        """, MediaType.APPLICATION_JSON));
+        upstream.expect(requestTo("https://erp.test/api/v1/erp/payroll-products/by-variants?ids=20"))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":[{"productId":20,"productVariantId":20,"categoryId":3,
+                          "categoryName":"方便面","productName":"方便面","unitCode":"BOX"}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        var response = mvc.perform(payrollReportRequest(signer, caller, month, ids.subList(0, 3)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.facts[2].entryDate").doesNotExist())
+                .andExpect(jsonPath("$.data.facts[2].leaveDate").doesNotExist()).andReturn().getResponse();
+        var report = json.readTree(response.getContentAsByteArray()).get("data");
+        var records = report.get("records");
+        var facts = report.get("facts");
+        assertThat(records.size()).isEqualTo(3);
+        assertThat(facts.size()).isEqualTo(records.size());
+        for (int i = 0; i < records.size(); i++) {
+            assertThat(facts.get(i).get("payrollId").asText()).isEqualTo(records.get(i).get("id").asText());
+            assertThat(facts.get(i).get("payrollRevision").asInt()).isEqualTo(records.get(i).get("revision").asInt());
+        }
+        assertThat(facts.get(0).get("employeeCode").asText()).isEqualTo("A-SELLER");
+        assertThat(facts.get(0).get("salesAmount").decimalValue()).isEqualByComparingTo("1014");
+        assertThat(facts.get(0).get("collectionAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(facts.get(0).get("commission").decimalValue()).isEqualByComparingTo("0");
+        var sellerCategory = facts.get(0).get("categories").get(0);
+        assertThat(sellerCategory.get("code").asText()).isEqualTo("NOODLES");
+        assertThat(sellerCategory.get("salesAmount").decimalValue()).isEqualByComparingTo("1014");
+        assertThat(facts.get(1).get("employeeCode").asText()).isEqualTo("B-PAYER");
+        assertThat(facts.get(1).get("salesAmount").decimalValue()).isEqualByComparingTo("0");
+        assertThat(facts.get(1).get("collectionAmount").decimalValue()).isEqualByComparingTo("936");
+        assertThat(facts.get(1).get("commission").decimalValue()).isEqualByComparingTo("37.44");
+        assertThat(facts.get(1).get("categories").get(0).get("collectionAmount").decimalValue())
+                .isEqualByComparingTo("936");
+        var payerCity = facts.get(1).get("cityBreakdown").get(0);
+        assertThat(payerCity.get("cityName").asText()).isEqualTo("北京市");
+        assertThat(payerCity.get("collectionAmount").decimalValue()).isEqualByComparingTo("936");
+        assertThat(payerCity.get("commission").decimalValue()).isEqualByComparingTo("37.44");
+        assertThat(facts.get(2).get("employeeCode").asText()).isEqualTo("C-PAID");
+        assertThat(facts.get(2).get("collectionAmount").decimalValue()).isEqualByComparingTo("88");
+        assertThat(facts.get(2).get("commission").decimalValue()).isEqualByComparingTo("4");
+        assertThat(facts.get(2).get("role").asText()).isEqualTo("SALES");
+        assertThat(facts.get(2).get("issues").toString()).contains("入职阶段待核定", "工资快照缺少提成明细");
+        assertThat(records.get(2).get("statusCode").asText()).isEqualTo("PAID");
+        assertThat(records.get(2).get("departmentId").asLong()).isEqualTo(fixture.first());
+        upstream.verify();
+        assertThat(templateTestPayroll(tenant)).isEqualTo(before);
+    }
+
+    private MockHttpServletRequestBuilder payrollReportRequest(
+            TrustedContextSigner signer, CallerIdentity caller, String month, List<String> ids) {
+        return payrollReportRequest(signer, caller, month, ids, "report-export");
+    }
+
+    private MockHttpServletRequestBuilder payrollReportRequest(
+            TrustedContextSigner signer, CallerIdentity caller, String month, List<String> ids, String route) {
+        var path = URI.create("/api/v1/hr/payroll/" + route);
+        var request = post(path).contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(new PayrollQuery(0, 20, month, null, null, null, null, null, null, ids)));
+        OutboundContextHeaders.caller(signer, "POST", path, caller).forEach(request::header);
+        return request;
     }
 
     private void insertPayrollEvidence(String tenant, String employee, String month, String status,
@@ -1455,6 +1658,22 @@ class HrApplicationTests {
         assertThat(payroll.payrollDepartmentAt(tenant, "E1", transferDay)).isNull();
         assertThat(payroll.payrollDepartmentsAt(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
                 entry, fixture.first(), beforeTransfer, fixture.first()));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, dates))
+                .containsEntry(beforeEntry, new HrPayrollStore.DepartmentEvidence(null, 0, false, true))
+                .containsEntry(onTransfer, new HrPayrollStore.DepartmentEvidence(null, 2, false))
+                .doesNotContainKey(missing);
+
+        var leaveTime = nextStart.plusDays(3).plusHours(8);
+        jdbcTemplate.update("UPDATE hr_employee SET employment_status='LEFT',leave_date=? WHERE tenant_id=? AND employee_code='E1'",
+                leaveTime, tenant);
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1' AND effective_from=?",
+                leaveTime, tenant, nextStart);
+        var leaveDay = new HrPayrollStore.DepartmentDate("E1", transferDay.plusDays(3));
+        var afterLeave = new HrPayrollStore.DepartmentDate("E1", transferDay.plusDays(4));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(leaveDay, afterLeave)))
+                .containsExactlyInAnyOrderEntriesOf(Map.of(
+                        leaveDay, new HrPayrollStore.DepartmentEvidence(fixture.next(), 1, false),
+                        afterLeave, new HrPayrollStore.DepartmentEvidence(null, 0, true)));
     }
 
     @Test
@@ -1481,6 +1700,129 @@ class HrApplicationTests {
         assertThat(payroll.payrollDepartmentAt(rehired.tenant(), "E1", monthEnd)).isNull();
         assertThat(payroll.preparationDepartments(rehired.tenant(), List.of("E1"), "2026-10", monthEnd))
                 .isEmpty();
+    }
+
+    @Test
+    void exactOrderTimeSeparatesSameDayTransfersAndRejectsTrueOverlaps() {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var fixture = latePayrollAssignment(entry, entry);
+        String tenant = fixture.tenant();
+        var transfer = LocalDateTime.parse("2026-09-16T05:12:08.123456");
+        jdbcTemplate.update("UPDATE hr_employee_assignment SET effective_to=? WHERE tenant_id=? AND employee_code='E1'",
+                transfer, tenant);
+        addPayrollAssignment(tenant, fixture.next(), transfer, null, "transfer");
+        var day = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 9, 16));
+        assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(day)).get(day).departmentCount()).isEqualTo(2);
+        var justBefore = new HrPayrollStore.DepartmentInstant("E1", transfer.minusNanos(1_000));
+        var atTransfer = new HrPayrollStore.DepartmentInstant("E1", transfer);
+        var overlappingTime = new HrPayrollStore.DepartmentInstant("E1", transfer.plusHours(1));
+        var dates = List.of(justBefore, atTransfer, overlappingTime);
+        assertThat(payroll.payrollDepartmentsAtOrderTime(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                justBefore, fixture.first(), atTransfer, fixture.next(), overlappingTime, fixture.next()));
+        assertThat(payroll.payrollDepartmentsAtOrderTime(UUID.randomUUID().toString(), dates)).isEmpty();
+
+        addPayrollAssignment(tenant, fixture.first(), transfer.plusMinutes(30), transfer.plusHours(2), "overlap");
+        assertThat(payroll.payrollDepartmentsAtOrderTime(tenant, dates)).containsExactlyInAnyOrderEntriesOf(Map.of(
+                justBefore, fixture.first(), atTransfer, fixture.next()));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ROSTER_IMPORT", "SHIFTED_UPDATE", "DUPLICATE_CREATION",
+            "COMPETING_REGISTRATION", "WRONG_ACTOR", "REHIRE", "OUTSIDE_LEGACY_BATCH"})
+    void payrollAcceptsOnlyUniqueAuditedLegacyRosterRegistration(String scenario) {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var registration = LocalDateTime.parse("2026-09-16T02:18:20.125000");
+        if (scenario.equals("OUTSIDE_LEGACY_BATCH")) registration = registration.plusDays(1);
+        var fixture = latePayrollAssignment(entry, registration);
+        String tenant = fixture.tenant();
+        var localAudit = registration.plusHours(8).plusNanos(850_000);
+        if (scenario.equals("SHIFTED_UPDATE")) {
+            payrollOrgEvent(tenant, 1, "EMPLOYEE_CREATE", "onboarding", registration.minusDays(2).toString());
+            payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "registration", localAudit.toString());
+        } else {
+            String actor = scenario.equals("WRONG_ACTOR") ? "unrelated" : "registration";
+            payrollOrgEvent(tenant, 1, "EMPLOYEE_ROSTER_IMPORT", actor, localAudit.toString());
+            payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "profile-update", registration.plusDays(7).toString());
+        }
+        if (scenario.equals("DUPLICATE_CREATION"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_CREATE", "external-source", registration.plusDays(10).toString());
+        if (scenario.equals("COMPETING_REGISTRATION"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_UPDATE", "registration", registration.plusSeconds(1).toString());
+        if (scenario.equals("REHIRE"))
+            addPayrollAssignment(tenant, fixture.next(), entry.minusMonths(3), entry.minusMonths(1), "earlier-actor");
+
+        var entryDay = LocalDate.of(2026, 8, 3);
+        var beforeEntry = new HrPayrollStore.DepartmentDate("E1", entryDay.minusDays(1));
+        var onEntry = new HrPayrollStore.DepartmentDate("E1", entryDay);
+        var historicalOrder = new HrPayrollStore.DepartmentDate("E1", LocalDate.of(2026, 9, 10));
+        Long expectedDepartment = scenario.equals("ROSTER_IMPORT") ? fixture.first() : null;
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", beforeEntry.date())).isNull();
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", onEntry.date())).isEqualTo(expectedDepartment);
+        assertThat(payroll.payrollDepartmentAt(tenant, "E1", historicalOrder.date())).isEqualTo(expectedDepartment);
+        var matches = payroll.payrollDepartmentEvidenceAt(tenant, List.of(beforeEntry, onEntry, historicalOrder));
+        assertThat(matches.get(beforeEntry).departmentId()).isNull();
+        assertThat(matches.get(onEntry).departmentId()).isEqualTo(expectedDepartment);
+        assertThat(matches.get(historicalOrder).departmentId()).isEqualTo(expectedDepartment);
+
+        var stored = jdbcTemplate.queryForObject("""
+                SELECT effective_from FROM hr_employee_assignment
+                WHERE tenant_id=? AND employee_code='E1' AND department_id=?
+                """, LocalDateTime.class, tenant, fixture.first());
+        assertThat(stored).isEqualTo(registration);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"VERIFIED", "ACTIVE", "HAS_ASSIGNMENT", "WRONG_SOURCE",
+            "WRONG_SOURCE_ENTRY", "WRONG_HIRE_SERIAL", "WRONG_LEAVE_SERIAL", "DUPLICATE_DEPARTMENT", "DUPLICATE_IMPORT",
+            "PREHIRE_ORDER", "POST_LEAVE_ORDER", "OTHER_IMPORT_DATE", "SOURCE_REWRITTEN"})
+    void onlyCommissionReadsAuditedRosterCityForFormerEmployeesWithNoAssignments(String scenario) {
+        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
+        var leave = LocalDateTime.parse("2026-09-06T08:00:00");
+        var fixture = latePayrollAssignment(entry, LocalDateTime.parse("2026-09-16T02:18:20.125000"));
+        String tenant = fixture.tenant();
+        var excelEpoch = LocalDate.of(1899, 12, 30);
+        long hireSerial = excelEpoch.until(LocalDate.of(2026, 8, 3), java.time.temporal.ChronoUnit.DAYS);
+        long leaveSerial = excelEpoch.until(LocalDate.of(2026, 9, 6), java.time.temporal.ChronoUnit.DAYS);
+        if (!scenario.equals("HAS_ASSIGNMENT"))
+            jdbcTemplate.update("DELETE FROM hr_employee_assignment WHERE tenant_id=?", tenant);
+        jdbcTemplate.update("UPDATE hr_department SET department_name='东莞市' WHERE tenant_id=? AND id=?",
+                tenant, fixture.first());
+        jdbcTemplate.update("""
+                UPDATE hr_employee SET employment_status=?,leave_date=?,department_id=?,city_name='金华',
+                  source_system=?,source_created_at=?,source_payload_json=JSON_OBJECT('城市','东莞','入职日期',?,'离职日期',?)
+                WHERE tenant_id=? AND employee_code='E1'
+                """, scenario.equals("ACTIVE") ? "ACTIVE" : "LEFT", scenario.equals("ACTIVE") ? null : leave,
+                fixture.next(), scenario.equals("WRONG_SOURCE") ? "DINGHUOBAO" : "FEISHU",
+                scenario.equals("WRONG_SOURCE_ENTRY") ? entry.plusDays(1) : entry,
+                scenario.equals("WRONG_HIRE_SERIAL") ? hireSerial + 1 : hireSerial,
+                scenario.equals("WRONG_LEAVE_SERIAL") ? leaveSerial + 1 : leaveSerial, tenant);
+        payrollOrgEvent(tenant, 1, "EMPLOYEE_ROSTER_IMPORT", "roster",
+                scenario.equals("OTHER_IMPORT_DATE") ? "2026-09-17T10:18:20" : "2026-09-16T10:18:20");
+        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "profile", "2026-10-02T02:00:00");
+        if (scenario.equals("DUPLICATE_IMPORT"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_CREATE", "source", "2026-10-03T02:00:00");
+        if (scenario.equals("SOURCE_REWRITTEN"))
+            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_UPDATE", "source", "2026-10-03T02:00:00");
+        if (scenario.equals("DUPLICATE_DEPARTMENT"))
+            jdbcTemplate.update("UPDATE hr_department SET department_name='东莞' WHERE tenant_id=? AND id=?",
+                    tenant, fixture.next());
+        var orderDate = switch (scenario) {
+            case "PREHIRE_ORDER" -> LocalDate.of(2026, 8, 2);
+            case "POST_LEAVE_ORDER" -> LocalDate.of(2026, 9, 7);
+            default -> LocalDate.of(2026, 8, 20);
+        };
+        var key = new HrPayrollStore.DepartmentDate("E1", orderDate);
+
+        var actual = payroll.commissionRosterDepartments(tenant, List.of(key));
+        if (scenario.equals("VERIFIED")) {
+            assertThat(actual).containsExactlyEntriesOf(Map.of(key,
+                    new HrPayrollStore.CommissionRosterDepartment(fixture.first(), "东莞")));
+            assertThat(payroll.commissionRosterDepartments(UUID.randomUUID().toString(), List.of(key))).isEmpty();
+            assertThat(payroll.payrollDepartmentAt(tenant, "E1", orderDate)).isNull();
+            assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(key)).get(key).departmentId()).isNull();
+        } else {
+            assertThat(actual).isEmpty();
+        }
     }
 
     private record LatePayrollAssignment(String tenant, long employeeId, long first, long next) {}

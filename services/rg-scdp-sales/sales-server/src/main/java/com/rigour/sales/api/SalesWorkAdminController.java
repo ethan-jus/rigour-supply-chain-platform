@@ -15,6 +15,8 @@ import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.StoreProjectionView
 import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.VisitPolicyCommand;
 import com.rigour.sales.application.service.SalesWorkAdminService;
 import com.rigour.shared.core.api.ApiResponse;
+import com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
@@ -45,6 +47,11 @@ public final class SalesWorkAdminController {
     @org.springframework.web.bind.annotation.GetMapping(SalesWorkAdminApi.FIELD_POLICY_PATH)
     public ApiResponse<java.util.List<FieldPolicyVersionView>> fieldPolicies() {
         return ApiResponse.success(service.fieldPolicies());
+    }
+
+    @PutMapping(SalesWorkAdminApi.PUNCH_PHOTO_RULE_PATH)
+    public ApiResponse<PunchPhotoRule> updatePunchPhotoRule(@PathVariable("policyCode") String code, @RequestBody PunchPhotoRule rule) {
+        return ApiResponse.success(service.updatePunchPhotoRule(code, rule));
     }
 
     @PutMapping(SalesWorkAdminApi.FIELD_POLICY_PATH)

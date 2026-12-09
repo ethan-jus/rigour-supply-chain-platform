@@ -1,5 +1,6 @@
 package com.rigour.sales.application.port.out;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -46,7 +47,10 @@ public interface SalesWorkAttendanceRepository {
             BigDecimal accuracyMeters,
             String deviceIdHash,
             String networkType,
-            UUID policyVersionId);
+            UUID policyVersionId, boolean photoRequired, PunchPhotoObject photo);
+
+    record PunchPhotoObject(String objectKey, String mediaType, String sha256) {}
+    Optional<PunchPhotoObject> findPunchPhoto(UUID tenantId, UUID profileId, UUID punchId);
 
     void setResumeReason(UUID tenantId, UUID workDayId, String deviceEventId, String reason);
 
@@ -79,6 +83,10 @@ public interface SalesWorkAttendanceRepository {
             Integer durationSeconds,
             String clientDetail);
 
+    void savePermissionInterruption(UUID id, UUID tenant, UUID day, UUID session, String type,
+                                    Instant observed, Instant recovered, Instant received);
+    boolean hasOpenPermissionInterruption(UUID tenant, UUID profile);
+
     int incrementInterruptionCount(UUID tenantId, UUID workDayId, UUID locationSessionId);
 
     int finishWorkDay(UUID tenantId, UUID workDayId, Instant checkedOutAt, int verifiedWorkMinutes);
@@ -105,6 +113,8 @@ public interface SalesWorkAttendanceRepository {
             Instant finalizedAt,
             int summaryVersion);
 
+    Optional<TrackHeartbeat> latestTrackHeartbeat(
+            UUID tenantId, UUID dayId, UUID profileId, UUID sessionId);
     List<LocationPointRow> findLocationPoints(UUID tenantId, UUID workDayId);
 
     List<PunchEventRow> findPunchEvents(UUID tenantId, UUID workDayId);
@@ -163,5 +173,5 @@ public interface SalesWorkAttendanceRepository {
             BigDecimal longitude,
             BigDecimal latitude,
             BigDecimal accuracyMeters,
-            String evidenceStatus, String resumeReason) {}
+            String evidenceStatus, String resumeReason, UUID punchId, Boolean photoRequired, boolean hasPhoto) {}
 }

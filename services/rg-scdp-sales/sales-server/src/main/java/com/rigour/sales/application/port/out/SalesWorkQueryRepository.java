@@ -49,7 +49,7 @@ public interface SalesWorkQueryRepository {
                        boolean allowAdjustment, Integer adjustmentDeadlineHours, boolean locationEnabled,
                        int locationIntervalMinutes, int locationSampleIntervalSeconds, int locationUploadIntervalSeconds,
                        BigDecimal minimumLocationAccuracyMeters,
-                       int offlineUploadDeadlineMinutes, Instant effectiveFrom) {
+                       int offlineUploadDeadlineMinutes, Instant effectiveFrom, boolean checkInPhotoRequired, boolean checkOutPhotoRequired) {
     }
 
     record VisitTarget(UUID projectionId, String targetType, UUID customerId, UUID storeId,

@@ -73,7 +73,7 @@ public class GatewaySecurityConfiguration {
     ) throws Exception {
         http.authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH, CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH).permitAll()
+                        .requestMatchers(HttpMethod.GET, CurrentTokenValidationFilter.PUBLIC_GET_PATHS.toArray(String[]::new)).permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer
                         .jwt(jwt -> jwt.decoder(jwtDecoder))
@@ -130,7 +130,7 @@ public class GatewaySecurityConfiguration {
             GatewaySecurityFailureWriter failureWriter) throws Exception {
         http.authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH, CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH).permitAll()
+                        .requestMatchers(HttpMethod.GET, CurrentTokenValidationFilter.PUBLIC_GET_PATHS.toArray(String[]::new)).permitAll()
                         .anyRequest().denyAll())
                 .csrf(csrf -> csrf.ignoringRequestMatchers("/api/**"))
                 .exceptionHandling(exceptions -> exceptions

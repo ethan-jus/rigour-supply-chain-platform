@@ -12,6 +12,14 @@ import com.rigour.sales.api.v1.model.SalesWorkApiModels.WorkDayView;
 import com.rigour.sales.application.service.SalesWorkAttendanceService;
 import com.rigour.shared.core.api.ApiResponse;
 
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand;
+import com.rigour.shared.core.exception.RequestValidationException;
+import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -27,13 +35,22 @@ public final class SalesWorkAttendanceController {
 
     private final SalesWorkAttendanceService service;
 
-    public SalesWorkAttendanceController(SalesWorkAttendanceService service) {
+    private final ObjectMapper json;
+
+    public SalesWorkAttendanceController(SalesWorkAttendanceService service, ObjectMapper json) {
+        this.json = json;
         this.service = service;
     }
 
     @GetMapping("/api/v1/sales/me/attendance-context")
     public ApiResponse<com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceContextView> attendanceContext() {
         return ApiResponse.success(service.attendanceContext());
+    }
+
+    @PostMapping(path = SalesWorkApi.CHECK_IN_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<WorkDayView> checkInWithPhoto(
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file) {
+        return ApiResponse.success(service.checkIn(decode(command, CheckInCommand.class), file));
     }
 
     @PostMapping(SalesWorkApi.CHECK_IN_PATH)
@@ -47,10 +64,24 @@ public final class SalesWorkAttendanceController {
         return ApiResponse.success(service.uploadLocationPoints(workDayId, command));
     }
 
+    @PostMapping(path = SalesWorkApi.RESUME_WORK_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<WorkDayView> resumeWorkWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file) {
+        return ApiResponse.success(service.resumeWork(workDayId, decode(command, ResumeWorkCommand.class), file));
+    }
+
     @PostMapping(SalesWorkApi.RESUME_WORK_PATH)
     public ApiResponse<WorkDayView> resumeWork(@PathVariable("workDayId") UUID workDayId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand command) {
         return ApiResponse.success(service.resumeWork(workDayId, command));
+    }
+
+    @PostMapping(path = SalesWorkApi.CHECK_OUT_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<WorkDayView> checkOutWithPhoto(
+            @PathVariable("workDayId") UUID workDayId,
+            @RequestParam("command") String command, @RequestPart("file") MultipartFile file) {
+        return ApiResponse.success(service.checkOut(workDayId, decode(command, CheckOutCommand.class), file));
     }
 
     @PostMapping(SalesWorkApi.CHECK_OUT_PATH)
@@ -63,6 +94,11 @@ public final class SalesWorkAttendanceController {
     public ApiResponse<WorkDayView> reportInterruption(
             @PathVariable("workDayId") UUID workDayId, @RequestBody InterruptionCommand command) {
         return ApiResponse.success(service.reportInterruption(workDayId, command));
+    }
+
+    private <T> T decode(String command, Class<T> type) {
+        try { return json.readValue(command, type); }
+        catch (JacksonException e) { throw new RequestValidationException("打卡信息格式不正确"); }
     }
 
     @GetMapping(SalesWorkApi.WORK_DAY_PATH)

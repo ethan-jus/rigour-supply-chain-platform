@@ -1,6 +1,9 @@
 package com.rigour.hr.application.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.rigour.hr.api.v1.model.PayrollCollectionEvidenceView;
+import com.rigour.hr.api.v1.model.PayrollCommissionDiagnosticView;
+import com.rigour.hr.api.v1.model.PayrollCommissionReviewView.OrderIssue;
 import com.rigour.hr.application.port.out.HrPayrollSource;
 import com.rigour.hr.application.port.out.HrPayrollStore;
 import com.rigour.hr.domain.payroll.SalarySchemeCalculator;
@@ -73,8 +76,9 @@ public class PayrollSettlementAttribution {
     }
 
     static Result unavailable() {
-        return new Result(null, List.of(),
-                List.of("回款人整单付清来源暂不可用，不能按零业绩确认工资"), List.of());
+        String message = "回款人整单付清来源暂不可用，不能按零业绩确认工资";
+        return new Result(null, List.of(), List.of(message), List.of(),
+                List.of(orderIssue(null, "SETTLEMENT_SOURCE_UNAVAILABLE", message)));
     }
 
     private static List<String> sourceIds(String employee, List<OrderPayrollSettlementView> rows) {
@@ -91,13 +95,16 @@ public class PayrollSettlementAttribution {
                 .collect(Collectors.groupingBy(OrderPayrollSettlementView::orderId, Collectors.counting()));
         List<String> issues = new ArrayList<>();
         List<PayrollCollectionEvidenceView> evidence = new ArrayList<>();
+        List<OrderIssue> orderIssues = new ArrayList<>();
         boolean complete = true;
         BigDecimal amount = BigDecimal.ZERO;
         for (var row : rows) {
             String order = Objects.toString(row.orderNo(), "未知订单");
             if ("PAYMENT_OWNER_PENDING".equals(row.qualityStatus())
                     || !hasText(row.paymentOwnerCode()) || !hasText(row.paymentOwnerEvidence())) {
-                issues.add(order + "：首次收齐尾款的收款记录缺少回款人归属依据");
+                String message = "首次收齐尾款的收款记录缺少回款人归属依据";
+                issues.add(order + "：" + message);
+                orderIssues.add(orderIssue(row, "CLOSING_PAYER_UNVERIFIED", message));
                 complete = false;
                 continue;
             }
@@ -107,13 +114,17 @@ public class PayrollSettlementAttribution {
                     || !hasText(row.paymentId()) || row.fullyPaidDate() == null
                     || !month.equals(YearMonth.from(row.fullyPaidDate()))
                     || row.orderAmount() == null || row.orderAmount().signum() <= 0) {
-                issues.add(order + "：首次付清业绩基数或归属待核定");
+                String message = "首次付清业绩基数或归属待核定";
+                issues.add(order + "：" + message);
+                orderIssues.add(orderIssue(row, "SETTLEMENT_EVIDENCE_PENDING", message));
                 complete = false;
                 continue;
             }
             String sourceId = "FULL:" + row.orderId();
             if (lockedSources.contains(sourceId)) {
-                issues.add(order + "：已计入确认或发放的薪酬，归属变更须核对原工资单");
+                String message = "已计入确认或发放的薪酬，归属变更须核对原工资单";
+                issues.add(order + "：" + message);
+                orderIssues.add(orderIssue(row, "ALREADY_RELEASED", message));
                 complete = false;
                 continue;
             }
@@ -133,7 +144,18 @@ public class PayrollSettlementAttribution {
                     row.refundedAmount(), lines));
         }
         return new Result(complete ? SalarySchemeCalculator.money(amount) : null,
-                List.copyOf(evidence), issues.stream().distinct().toList(), rows);
+                List.copyOf(evidence), issues.stream().distinct().toList(), rows,
+                orderIssues.stream().distinct().toList());
+    }
+
+    static OrderIssue orderIssue(OrderPayrollSettlementView row, String code, String message) {
+        if (row == null) return new OrderIssue(null, new PayrollCommissionDiagnosticView(
+                null, null, null, null, null, null, null, null, null, null, null, null, code), message);
+        String payer = hasText(row.paymentOwnerEvidence()) && !"PAYMENT_OWNER_PENDING".equals(row.qualityStatus())
+                ? row.paymentOwnerCode() : null;
+        return new OrderIssue(row.orderNo(), new PayrollCommissionDiagnosticView(row.originalEmployeeCode(), null,
+                payer, row.originalDepartmentId(), row.originalDepartmentId() == null ? null : "ORDER_ATTRIBUTION",
+                row.orderDate(), row.fullyPaidDate(), null, null, null, null, null, code, row.orderAtUtc()), message);
     }
 
     private static boolean hasText(String value) {
@@ -144,5 +166,11 @@ public class PayrollSettlementAttribution {
             BigDecimal amount,
             List<PayrollCollectionEvidenceView> evidence,
             List<String> issues,
-            List<OrderPayrollSettlementView> rows) {}
+            List<OrderPayrollSettlementView> rows,
+            @JsonIgnore List<OrderIssue> orderIssues) {
+        public Result(BigDecimal amount, List<PayrollCollectionEvidenceView> evidence, List<String> issues,
+                      List<OrderPayrollSettlementView> rows) {
+            this(amount, evidence, issues, rows, List.of());
+        }
+    }
 }

@@ -23,6 +23,9 @@ import java.util.concurrent.TimeUnit;
 public final class CurrentTokenValidationFilter extends OncePerRequestFilter {
     public static final String PUBLIC_HUOLALA_START_PATH = "/api/v1/integration/huolala/oauth/start";
     public static final String PUBLIC_HUOLALA_CALLBACK_PATH = "/api/v1/integration/huolala/oauth/callback";
+    public static final java.util.List<String> PUBLIC_GET_PATHS = java.util.List.of(
+            PUBLIC_HUOLALA_START_PATH, PUBLIC_HUOLALA_CALLBACK_PATH,
+            "/api/v1/sales/mobile-release/android", "/api/v1/sales/mobile-release/ios", "/api/v1/sales/mobile-release/harmony");
     private static final Logger log = LoggerFactory.getLogger(CurrentTokenValidationFilter.class);
     private final RestClient restClient;
     private final GatewaySecurityProperties properties;
@@ -39,7 +42,7 @@ public final class CurrentTokenValidationFilter extends OncePerRequestFilter {
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
-        if ("GET".equalsIgnoreCase(request.getMethod()) && (PUBLIC_HUOLALA_START_PATH.equals(request.getRequestURI()) || PUBLIC_HUOLALA_CALLBACK_PATH.equals(request.getRequestURI()))) return true;
+        if ("GET".equals(request.getMethod()) && PUBLIC_GET_PATHS.contains(request.getRequestURI())) return true;
         return !properties.isCurrentTokenValidationEnabled()
                 || request.getRequestURI().startsWith("/actuator/health");
     }

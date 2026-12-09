@@ -1,6 +1,7 @@
 package com.rigour.sales.infrastructure.persistence;
 
 import com.rigour.sales.application.port.out.SalesWorkRecordingRepository;
+import com.rigour.sales.application.port.out.RecordingMediaVerifier.SignalMeasurement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import tools.jackson.databind.ObjectMapper;
 
 /** 拜访录音元数据 JDBC 仓储；只写 Sales Work 自有 Schema。 */
 @Repository
@@ -21,9 +23,11 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
     private static final long OVERLAP_REVIEW_TOLERANCE_MS = 1_000L;
 
     private final JdbcTemplate jdbc;
+    private final ObjectMapper json;
 
-    public JdbcSalesWorkRecordingRepository(JdbcTemplate jdbc) {
+    public JdbcSalesWorkRecordingRepository(JdbcTemplate jdbc, ObjectMapper json) {
         this.jdbc = jdbc;
+        this.json = json;
     }
 
     @Override
@@ -70,7 +74,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
             UUID tenantId, UUID sessionId, String clientClipId) {
         List<RecordingClipRow> rows = jdbc.query("""
                 SELECT id, recording_session_id, client_clip_id, clip_index, object_key, media_type,
-                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms,
+                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms, media_duration_ms, recording_signal,
                        upload_status, verify_status, recorded_from, recorded_to, created_at
                   FROM sales_recording_clip
                  WHERE tenant_id=? AND recording_session_id=? AND client_clip_id=?
@@ -83,7 +87,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
     public Optional<RecordingClipRow> findClipBySha256(UUID tenantId, UUID sessionId, String sha256) {
         List<RecordingClipRow> rows = jdbc.query("""
                 SELECT id, recording_session_id, client_clip_id, clip_index, object_key, media_type,
-                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms,
+                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms, media_duration_ms, recording_signal,
                        upload_status, verify_status, recorded_from, recorded_to, created_at
                   FROM sales_recording_clip
                  WHERE tenant_id=? AND recording_session_id=? AND sha256=?
@@ -98,7 +102,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
             UUID tenantId, UUID sessionId, String decodedContentHash) {
         List<RecordingClipRow> rows = jdbc.query("""
                 SELECT id, recording_session_id, client_clip_id, clip_index, object_key, media_type,
-                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms,
+                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms, media_duration_ms, recording_signal,
                        upload_status, verify_status, recorded_from, recorded_to, created_at
                   FROM sales_recording_clip
                  WHERE tenant_id=? AND recording_session_id=? AND perceptual_hash=?
@@ -113,7 +117,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
             UUID tenantId, UUID sessionId, String decodedContentHash) {
         List<RecordingClipRow> rows = jdbc.query("""
                 SELECT id, recording_session_id, client_clip_id, clip_index, object_key, media_type,
-                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms,
+                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms, media_duration_ms, recording_signal,
                        upload_status, verify_status, recorded_from, recorded_to, created_at
                   FROM sales_recording_clip
                  WHERE tenant_id=? AND recording_session_id<>? AND perceptual_hash=?
@@ -121,6 +125,16 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
                  LIMIT 1
                 """, (rs, row) -> clip(rs), bin(tenantId), bin(sessionId), decodedContentHash);
         return rows.stream().findFirst();
+    }
+
+    @Override
+    public Optional<RecordingClipRow> findClipByContentAndInterval(UUID tenantId, UUID sessionId,
+            String decodedContentHash, Instant from, Instant to) {
+        return jdbc.query("""
+                SELECT * FROM sales_recording_clip WHERE tenant_id=? AND recording_session_id=?
+                 AND perceptual_hash=? AND recorded_from=? AND recorded_to=? LIMIT 1
+                """, (rs, row) -> clip(rs), bin(tenantId), bin(sessionId), decodedContentHash,
+                timestamp(from), timestamp(to)).stream().findFirst();
     }
 
     @Override
@@ -169,20 +183,20 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
 
     @Override
     public int refreshSessionVerification(UUID tenantId, UUID sessionId,
-                                          int maximumClipGapSeconds, Instant verifiedAt) {
+                                          int maximumClipGapSeconds, Instant verifiedAt, List<RecordingClipRow> clips, Long silentDurationMs) {
         String currentEvidenceStatus = jdbc.queryForObject("""
                 SELECT evidence_status FROM sales_recording_session
                  WHERE tenant_id=? AND id=?
                 """, String.class, bin(tenantId), bin(sessionId));
-        EvidenceSummary summary = summarize(findClips(tenantId, sessionId), maximumClipGapSeconds,
+        EvidenceSummary summary = summarize(clips, maximumClipGapSeconds,
                 "REVIEW_REQUIRED".equals(currentEvidenceStatus));
         return jdbc.update("""
                 UPDATE sales_recording_session
-                   SET verified_total_duration_ms=?, maximum_observed_gap_ms=?, evidence_status=?,
+                   SET verified_total_duration_ms=?, maximum_observed_gap_ms=?, evidence_status=?, silent_duration_ms=?,
                        version=version+1, updated_at=?
                  WHERE tenant_id=? AND id=?
                 """, summary.verifiedTotalDurationMs(), summary.maximumObservedGapMs(),
-                summary.evidenceStatus(), timestamp(verifiedAt), bin(tenantId), bin(sessionId));
+                summary.evidenceStatus(), silentDurationMs, timestamp(verifiedAt), bin(tenantId), bin(sessionId));
     }
 
     @Override
@@ -192,6 +206,37 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
                    SET evidence_status='REVIEW_REQUIRED', version=version+1, updated_at=?
                  WHERE tenant_id=? AND id=? AND evidence_status<>'REVIEW_REQUIRED'
                 """, timestamp(detectedAt), bin(tenantId), bin(sessionId));
+    }
+
+    @Override
+    public boolean hasReviewPlayback(UUID tenant, UUID reviewer, UUID visit, String version, Instant since) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM sales_audit_log
+                 WHERE tenant_id=? AND target_type='SALES_VISIT' AND target_id=? AND actor_id=?
+                   AND action_code='SALES_RECORDING_REVIEW_PLAY' AND result='SUCCESS' AND occurred_at>=?
+                   AND detail_json->>'$.version'=?)
+                """, Boolean.class, bin(tenant), bin(visit), bin(reviewer), timestamp(since), version));
+    }
+
+    @Override
+    public boolean hasDuplicateAudioAudit(UUID tenantId, UUID visitId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM sales_audit_log
+                 WHERE tenant_id=? AND target_type='SALES_VISIT' AND target_id=?
+                   AND action_code='SALES_RECORDING_DUPLICATE_AUDIO_DETECTED')
+                """, Boolean.class, bin(tenantId), bin(visitId)));
+    }
+
+    @Override
+    public void recordMediaDuration(UUID tenantId, UUID clipId, long durationMs) {
+        if (durationMs <= 0) throw new IllegalArgumentException("Audio duration must be positive");
+        jdbc.update("UPDATE sales_recording_clip SET media_duration_ms=? WHERE tenant_id=? AND id=?", durationMs, bin(tenantId), bin(clipId));
+    }
+
+    @Override
+    public void recordDecodedMedia(UUID tenantId, UUID clipId, long durationMs, SignalMeasurement signal) {
+        jdbc.update("UPDATE sales_recording_clip SET media_duration_ms=?, recording_signal=? WHERE tenant_id=? AND id=?",
+                durationMs, signal == null ? null : json.writeValueAsString(signal), bin(tenantId), bin(clipId));
     }
 
     @Override
@@ -208,7 +253,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
     public List<RecordingClipRow> findClips(UUID tenantId, UUID sessionId) {
         return jdbc.query("""
                 SELECT id, recording_session_id, client_clip_id, clip_index, object_key, media_type,
-                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms,
+                       object_size_bytes, sha256, perceptual_hash, client_duration_ms, verified_duration_ms, media_duration_ms, recording_signal,
                        upload_status, verify_status, recorded_from, recorded_to, created_at
                   FROM sales_recording_clip
                  WHERE tenant_id=? AND recording_session_id=?
@@ -251,7 +296,8 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
                 timestamp(recordedFrom), timestamp(recordedTo), reason, timestamp(now));
     }
 
-    private static RecordingClipRow clip(java.sql.ResultSet rs) throws java.sql.SQLException {
+    private RecordingClipRow clip(java.sql.ResultSet rs) throws java.sql.SQLException {
+        String signal = rs.getString("recording_signal");
         return new RecordingClipRow(
                 SalesUuidCodec.decode(rs.getBytes("id")),
                 SalesUuidCodec.decode(rs.getBytes("recording_session_id")),
@@ -263,7 +309,8 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
                 rs.getObject("verified_duration_ms", Long.class),
                 rs.getString("upload_status"), rs.getString("verify_status"),
                 timestamp(rs, "recorded_from"), timestamp(rs, "recorded_to"),
-                rs.getTimestamp("created_at").toInstant());
+                rs.getTimestamp("created_at").toInstant(),rs.getObject("media_duration_ms",Long.class),
+                signal == null ? null : json.readValue(signal, SignalMeasurement.class));
     }
 
     /** 仅聚合服务端已核验区间；客户端时间只定义位置，不能把重叠片段重复计时。 */
@@ -287,7 +334,7 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
                     || clip.decodedContentHash().isBlank()
                     ? "file:" + clip.sha256()
                     : "decoded:" + clip.decodedContentHash();
-            if (!contentIdentities.add(contentIdentity)) {
+            if ((clip.signal() == null || !clip.signal().entirelySilent()) && !contentIdentities.add(contentIdentity)) {
                 reviewRequired = true;
                 continue;
             }
@@ -325,8 +372,9 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
         IntervalScan claimed = scan(claimedIntervals);
         IntervalScan verified = scan(verifiedIntervals);
         reviewRequired |= claimed.overlapDetected() || verified.overlapDetected();
-        long maximumAllowedGapMs = Math.max(0L, (long) maximumClipGapSeconds * 1_000L);
-        if (verified.maximumGapMs() > maximumAllowedGapMs) reviewRequired = true;
+        if (maximumClipGapSeconds > 0 && verified.maximumGapMs() > maximumClipGapSeconds * 1_000L) {
+            reviewRequired = true;
+        }
         long verifiedTotalDurationMs = unionDuration(verifiedIntervals);
         String evidenceStatus;
         if (reviewRequired) {

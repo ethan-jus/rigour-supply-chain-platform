@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckInCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckOutCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckOutVisitCommand;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CreateVisitCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.DiscardRecordingClipCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationEvidence;
@@ -53,6 +54,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -60,8 +62,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /** 隔离MySQL验证拜访闭环：我的门店/POI双来源、到店签到、离店、CRM投影沉淀和幂等。 */
-@SpringBootTest
 @Testcontainers(disabledWithoutDocker = true)
+@SpringBootTest(properties = "rigour.sales.crm-delivery.enabled=false")
+@DirtiesContext
 class SalesWorkVisitIntegrationTests {
 
     @Container
@@ -185,6 +188,22 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void permissionInterruptionEndsVisitWithoutCreatingCheckoutEvidence() {
+        var day=attendanceService.checkIn(new CheckInCommand("lost-day","client",Instant.now(),location("120.10000","30.20000"),null,"ONLINE"));
+        var visit=visitService.createVisit(new CreateVisitCommand("lost-in",day.id(),null,"MY_STORE",storeId,null,
+                location("120.10000","30.20000"),Instant.now(),"lost-in-event"));
+        var reason=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("手机定位未授权");
+        var closed=visitService.interruptVisit(visit.id(),reason);
+        assertThat(closed.endReason()).isEqualTo("PERMISSION_LOST");
+        assertThat(closed.checkedOutAt()).isNotNull();
+        assertThat(closed.resultSubmittedAt()).isNull();
+        assertThat(visitService.interruptVisit(visit.id(),reason).checkedOutAt()).isEqualTo(closed.checkedOutAt());
+        var stop=attendanceService.managementTrack(profileId,day.businessDate()).visits().getFirst();
+        assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN");
+        assertThat(stop.checkedOutAt()).isNotNull();
+    }
+
+    @Test
     void employeeStatementsAreAppendOnlyAndReviewUsesCurrentEvidenceVersion() {
         var now=Instant.now();
         var day=attendanceService.checkIn(new CheckInCommand("case-day","client",now,location("120.1000000","30.2000000"),null,"ONLINE"));
@@ -206,6 +225,59 @@ class SalesWorkVisitIntegrationTests {
         caseRows.detect(tenantId,UUID.randomUUID(),day.id(),null,"foreign-case","DEVICE","设备待核查","{}",now);
         var foreign=caseRows.byDay(tenantId,day.id()).stream().filter(c->c.kind().equals("DEVICE")).findFirst().orElseThrow();
         assertThatThrownBy(()->caseService.statement(foreign.id(),new com.rigour.sales.api.v1.model.SalesFieldworkReviewModels.Statement("foreign","无权填写"))).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "RIGOUR_ASR_QA_AUDIO_DIR", matches = ".+")
+    void enrollmentFinishesDuringRealLongTranscription(
+            @Autowired com.rigour.shared.file.FileStorage files,
+            @Autowired com.rigour.sales.application.port.out.SalesVoiceEnrollmentQueue enrollments,
+            @Autowired com.rigour.sales.application.port.out.SalesVoiceProfileRepository profiles) throws Exception {
+        var audioDir = java.nio.file.Path.of(System.getenv("RIGOUR_ASR_QA_AUDIO_DIR"));
+        var now = Instant.now();
+        var day = attendanceService.checkIn(new CheckInCommand("real-asr-day","client",now,location("120.1","30.2"),null,"ONLINE"));
+        var visit = visitService.createVisit(new CreateVisitCommand("real-asr-visit",day.id(),null,"MY_STORE",storeId,null,
+                location("120.1","30.2"),now,"asr-device"));
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(now.minusSeconds(241)),bin(visit.id()));
+        var recording = new MockMultipartFile("file","visit.m4a","audio/mp4",java.nio.file.Files.readAllBytes(audioDir.resolve("visit.m4a")));
+        var clip = recordingService.uploadClip(visit.id(), recording, "real-asr", 240_000L, now.minusSeconds(240), now, "APP_RECORDER");
+        var finished = visitService.completeVisit(visit.id(), new CompleteVisitCommand(
+                new VisitResultCommand("CONTACTED", "测试店长", "13800000001", "LOW", "并发转写验收"),
+                new CheckOutVisitCommand("real-asr-checkout", Instant.now(), location("120.1","30.2"), "asr-device")));
+        assertThat(finished.status()).isEqualTo("CHECKED_OUT");
+        assertThat(analysisRows.list(tenantId,visit.id()).getFirst().clipId()).isEqualTo(clip.clipId());
+
+        var sendingClip = new java.util.concurrent.CountDownLatch(1);
+        var builder = org.springframework.web.client.RestClient.builder().requestInterceptor((request, body, next) -> {
+            if (request.getURI().getPath().equals("/v1/transcriptions")) sendingClip.countDown();
+            return next.execute(request,body);
+        });
+        var client = new com.rigour.sales.infrastructure.integration.HttpFunasrSpeechTranscriber(files,builder,
+                System.getenv("RIGOUR_ASR_QA_TRANSCRIPTION_URL"), System.getenv("RIGOUR_ASR_QA_ENROLLMENT_URL"),
+                System.getenv("RIGOUR_ASR_QA_TOKEN"));
+        var clock = java.time.Clock.systemUTC();
+        var transcriber = new com.rigour.sales.application.service.SalesRecordingAnalysisWorker(analysisRows,client,clock);
+        var registrar = new com.rigour.sales.application.service.SalesVoiceEnrollmentWorker(enrollments,client,clock);
+        try (var executor = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var started = clock.instant();
+            var transcription = executor.submit(transcriber::process);
+            assertThat(sendingClip.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            var accepted = enrollments.submit(tenantId, profileId, userId, "并发验收", 0, "real-voice",
+                    java.nio.file.Files.readAllBytes(audioDir.resolve("enrollment.wav")), clock.instant());
+            assertThat(accepted.status()).isEqualTo("QUEUED");
+            registrar.process();
+            assertThat(enrollments.latest(tenantId,profileId).status()).isEqualTo("SUCCEEDED");
+            assertThat(profiles.read(tenantId,profileId,"并发验收").revision()).isEqualTo(1);
+            var enrolled = clock.instant();
+            assertThat(analysisRows.list(tenantId,visit.id()).getFirst().status()).isEqualTo("PROCESSING");
+            transcription.get(420,java.util.concurrent.TimeUnit.SECONDS);
+            var result = analysisRows.list(tenantId,visit.id()).getFirst();
+            assertThat(result.status()).isEqualTo("SUCCEEDED");
+            assertThat(result.transcript()).isNotBlank();
+            assertThat(result.segments()).isNotEmpty();
+            System.out.printf("Real speech acceptance: start=%s enrollmentSaved=%s transcriptSaved=%s segments=%d%n",
+                    started,enrolled,result.updatedAt(),result.segments().size());
+        }
     }
 
     @Test
@@ -300,9 +372,13 @@ class SalesWorkVisitIntegrationTests {
         assertThat(firstJob.speakers()).isEmpty();
         assertThat(analysisRows.claim(now.plusSeconds(2),UUID.randomUUID(),now.plusSeconds(180))).isEmpty();
         var vector=java.util.stream.IntStream.range(0,192).mapToObj(i->i==0?1.0:0.0).toList();
-        var profiles=List.of(new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(0,vector));
+        var firstTurn=voiceVector(.92,Math.sqrt(1-.92*.92));
+        var secondTurn=voiceVector(.92,-Math.sqrt(1-.92*.92));
+        var profiles=List.of(new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(0,vector,List.of(firstTurn,secondTurn)),
+                new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(1,voiceVector(0,1)),
+                new com.rigour.sales.application.port.out.SalesSpeechTranscriber.SpeakerProfile(2,voiceVector(0,0,1)));
         var lines=List.of(new com.rigour.sales.application.port.out.SalesAudioAiClient.TranscriptSegment(100,1400,"A的原文",0));
-        var result=new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("A的原文",lines,"paraformer-int8","request","speaker-test",profiles);
+        var result=new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("A的原文",lines,"paraformer-int8","request","pyannote3-campplus-zh-v1",profiles);
         var tx=new org.springframework.transaction.support.TransactionTemplate(transactionManager);
         assertThatThrownBy(()->tx.execute(status->{analysisRows.transcribed(firstJob,result,now.plusSeconds(3));throw new IllegalStateException("rollback");}))
                 .isInstanceOf(IllegalStateException.class);
@@ -323,13 +399,13 @@ class SalesWorkVisitIntegrationTests {
         var enrollment=new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment("pyannote3-campplus-zh-v1",vector,12000);
         var registered=voices.save(tenantId,profileId,"陈小明",0,enrollment,now);
         assertThat(registered.registered()).isTrue();
-        voices.identifyVisits();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("陈小明");
+        assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s -> s.name())
+                .containsExactly("陈小明","客1","客2");
         assertThat(analysisRows.speakers(UUID.randomUUID(),visit.id())).isEmpty();
         assertThatThrownBy(()->voices.save(tenantId,profileId,"不应覆盖",0,enrollment,now)).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
-        voices.delete(tenantId,profileId,"陈小明",registered.revision(),now.plusSeconds(8));voices.identifyVisits();
+        voices.delete(tenantId,profileId,"陈小明",registered.revision(),now.plusSeconds(8));
         assertThat(voices.read(tenantId,profileId,"陈小明").registered()).isFalse();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("A");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
         // A visiting colleague is identified from the same tenant's registry, not the recording owner's profile.
         var colleague=UUID.randomUUID();
         jdbc.update("""
@@ -342,8 +418,26 @@ class SalesWorkVisitIntegrationTests {
         voices.delete(tenantId,colleague,"同行销售",1,now.plusSeconds(9));
         voices.save(UUID.randomUUID(),colleague,"其他公司",0,enrollment,now);
         voices.identifyVisits();
-        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("A");
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).isEqualTo("客1");
         assertThat(analysisService.read(visit.id(),false)).isEqualTo(analysisService.read(visit.id(),true));
+        voices.save(tenantId,profileId,"陈小明",2,enrollment,now);
+        voices.save(tenantId,colleague,"同行销售",2,enrollment,now);
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("ambiguous employee match").isEqualTo("客1");
+        voices.delete(tenantId,colleague,"同行销售",3,now);
+        var differentMic=new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment(
+                enrollment.model(),voiceVector(.51,0,0,Math.sqrt(1-.51*.51)),12000);
+        voices.save(tenantId,profileId,"陈小明",3,differentMic,now);
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("one borderline reference").isEqualTo("客1");
+        voices.save(tenantId,colleague,"同行销售",4,new com.rigour.sales.application.port.out.SalesVoiceEnrollmentClient.Enrollment(
+                enrollment.model(),voiceVector(0,0,0,0,1),12000),now);
+        assertThat(analysisRows.speakers(tenantId,visit.id())).extracting(s->s.name()).containsExactly("陈小明","客1","客2");
+        assertThat(analysisService.read(visit.id(),false)).isEqualTo(analysisService.read(visit.id(),true));
+        jdbc.update("UPDATE sales_visit_speaker_context SET model='different',voice_registry_version=NULL WHERE tenant_id=? AND visit_id=?",bin(tenantId),bin(visit.id()));
+        assertThat(analysisRows.speakers(tenantId,visit.id()).getFirst().name()).as("different embedding model").isEqualTo("客1");
+    }
+
+    private static List<Double> voiceVector(double... values) {
+        return java.util.stream.IntStream.range(0,192).mapToObj(i->i<values.length?values[i]:0.0).toList();
     }
 
     @Test
@@ -420,6 +514,38 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void storeArrivalChecksAccuracyAndDistanceIndependently() {
+        jdbc.update("""
+                UPDATE sales_visit_policy_version
+                   SET check_in_radius_meters=100, capture_rules_json=?
+                 WHERE tenant_id=? AND id=?
+                """, """
+                {"maximumLocationAccuracyMeters":200, "requireLocationOnOpen":false, "automaticRecording":false,
+                 "automaticCheckout":false, "allowPhotoImport":false, "allowRecordingImport":false}
+                """, bin(tenantId), bin(visitPolicyVersionId));
+        var now = Instant.now();
+        var day = attendanceService.checkIn(new CheckInCommand("arrival-day", "client", now,
+                location("120.1", "30.2"), null, "ONLINE"));
+        var near = new BigDecimal("30.200720");
+        var longitude = new BigDecimal("120.1");
+        var coarse = new LocationEvidence(longitude, near, new BigDecimal("201"), "APP_NATIVE");
+        assertThatThrownBy(() -> visitService.createVisit(new CreateVisitCommand("coarse", day.id(), null,
+                "MY_STORE", storeId, null, coarse, now, "coarse")))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT));
+
+        var far = new LocationEvidence(longitude, new BigDecimal("30.201350"), BigDecimal.TEN, "APP_NATIVE");
+        assertThatThrownBy(() -> visitService.createVisit(new CreateVisitCommand("far", day.id(), null,
+                "MY_STORE", storeId, null, far, now, "far")))
+                .isInstanceOfSatisfying(BusinessException.class, e ->
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SALES_VISIT_OUTSIDE_RADIUS));
+
+        var atAccuracyLimit = new LocationEvidence(longitude, near, new BigDecimal("200"), "APP_NATIVE");
+        assertThat(visitService.createVisit(new CreateVisitCommand("near", day.id(), null, "MY_STORE",
+                storeId, null, atAccuracyLimit, now, "near")).checkedInAt()).isNotNull();
+    }
+
+    @Test
     void automaticDepartureUsesIndependentRadiusWhileArrivalStillUsesItsOwnRule(){
         jdbc.update("UPDATE sales_visit_policy_version SET capture_rules_json=? WHERE id=?", "{\"automaticCheckout\":true,\"automaticCheckoutRadiusMeters\":800,\"maximumLocationAccuracyMeters\":100,\"requireLocationOnOpen\":false,\"automaticRecording\":false,\"allowPhotoImport\":false,\"allowRecordingImport\":false}",bin(visitPolicyVersionId));
         var day=attendanceService.checkIn(new CheckInCommand("radius-day","client",Instant.now(),location("120.1000000","30.2000000"),null,"ONLINE"));
@@ -459,16 +585,15 @@ class SalesWorkVisitIntegrationTests {
         assertThat(workDay.status()).isEqualTo("ACTIVE");
 
         Instant visitReceivedAt = Instant.now();
-        VisitView myStore = visitService.createVisit(new CreateVisitCommand("visit-create-my-store-1",
+        var startMyStore = new CreateVisitCommand("visit-create-my-store-1",
                 workDay.id(), null, "MY_STORE", storeId, null, location("120.1000000", "30.2000000"),
-                visitReceivedAt, "device-visit-check-in-1"));
+                visitReceivedAt, "device-visit-check-in-1");
+        VisitView myStore = visitService.createVisit(startMyStore);
         assertThat(myStore.status()).isEqualTo("CHECKED_IN");
         assertThat(myStore.targetSnapshot().storeId()).isEqualTo(storeId);
         assertThat(myStore.targetSnapshot().customerName()).isEqualTo("测试客户");
 
-        VisitView replayed = visitService.createVisit(new CreateVisitCommand("visit-create-my-store-1",
-                workDay.id(), null, "MY_STORE", storeId, null, location("120.1000000", "30.2000000"),
-                visitReceivedAt, "device-visit-check-in-1"));
+        VisitView replayed = visitService.createVisit(startMyStore);
         assertThat(replayed.id()).isEqualTo(myStore.id());
 
         VisitView outside = null;
@@ -560,6 +685,14 @@ class SalesWorkVisitIntegrationTests {
         var managementTrack = attendanceService.managementTrack(profileId, workDay.businessDate());
         assertThat(managementTrack.workDayId()).isEqualTo(workDay.id());
         assertThat(managementTrack.segments()).hasSize(2);
+        var stop = managementTrack.visits().stream().filter(item -> item.visitId().equals(poiVisit.id())).findFirst().orElseThrow();
+        assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN","CHECK_OUT");
+        for (var action : stop.actions()) {
+            var persisted = detail.checkpoints().stream().filter(c -> action.type().equals(c.checkpointType())).findFirst().orElseThrow();
+            assertThat(action.longitude()).isEqualByComparingTo(persisted.longitude());
+            assertThat(action.latitude()).isEqualByComparingTo(persisted.latitude());
+            assertThat(action.distanceMeters()).isEqualByComparingTo(persisted.distanceToTargetMeters());
+        }
         var firstSegment = managementTrack.segments().getFirst();
         assertThat(firstSegment.fromVisitId()).isNull();
         assertThat(firstSegment.toVisitId()).isEqualTo(track.visits().getFirst().visitId());
@@ -600,6 +733,9 @@ class SalesWorkVisitIntegrationTests {
         assertThat(count("SELECT COUNT(*) FROM sales_outbox_event WHERE tenant_id=? "
                 + "AND event_type='SalesVisitFinalized'", tenantId)).isEqualTo(1);
 
+        attendanceService.checkOut(workDay.id(), new CheckOutCommand("end-workday", Instant.now(),
+                location("120.1100000", "30.2100000"), null, "ONLINE"));
+        assertThat(visitService.createVisit(startMyStore).id()).isEqualTo(myStore.id());
         // Outbox 回归：拜访创建/签退事件必须成功写入，聚合版本路由到 sales_visit 而不是 sales_work_day。
         assertThat(count("SELECT COUNT(*) FROM sales_outbox_event WHERE tenant_id=? "
                 + "AND aggregate_type='SALES_VISIT' AND event_type='SalesVisitCreated'", tenantId)).isEqualTo(2);
@@ -769,7 +905,7 @@ class SalesWorkVisitIntegrationTests {
         assertThat(session.clipCount()).isEqualTo(2);
         assertThat(session.clips()).hasSize(2);
         assertThat(session.uploadedTotalDurationMs()).isEqualTo(65_000L);
-        assertThat(session.minimumClipSeconds()).isEqualTo(30);
+        assertThat(session.minimumClipSeconds()).isZero();
         assertThat(session.verifiedTotalDurationMs()).isEqualTo(60_000L);
         assertThat(session.evidenceStatus()).isEqualTo("REVIEW_REQUIRED");
         assertThat(count("""
@@ -813,6 +949,42 @@ class SalesWorkVisitIntegrationTests {
                 .status()).isEqualTo("CHECKED_OUT");
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"completed", "cancelled"})
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named = "RIGOUR_QA_DEVICE_CLIPS_DIR", matches = ".+")
+    void originalDeviceRecordingSurvivesVisitEndAndUploadRetry(String outcome) throws Exception {
+        var directory = java.nio.file.Path.of(System.getenv("RIGOUR_QA_DEVICE_CLIPS_DIR"));
+        var path = directory.resolve(outcome + ".aac");
+        var original = java.nio.file.Files.readAllBytes(path);
+        long duration = Long.parseLong(java.nio.file.Files.readString(directory.resolve(outcome + ".ms")).trim());
+        var capture = createLifecycleCapture("device-day");
+        org.mockito.Mockito.when(crmVisit.evidenceAccess("100", "200")).thenReturn(capture.toString());
+        var end = Instant.now();
+        var start = end.minusMillis(duration);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?", timestamp(start), bin(capture));
+        boolean cancelled = outcome.equals("cancelled");
+        if (cancelled) {
+            assertThat(visitService.cancelVisit(capture, new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand(
+                    "误选门店")).status()).isEqualTo("CANCELLED");
+        } else {
+            var finish = new CompleteVisitCommand(preparedFieldwork(capture, "100", "200", null),
+                    new CheckOutVisitCommand("device-visit-end", end, location("120.1", "30.2"), "android"));
+            assertThat(visitService.completeVisit(capture, finish).status()).isEqualTo("CHECKED_OUT");
+        }
+        var file = new MockMultipartFile("file", path.getFileName().toString(), "audio/aac", original);
+        var clip = recordingService.uploadClip(capture, file, "device-clip", duration, start, end, "APP_RECORDER");
+        var replay = recordingService.uploadClip(capture, file, "device-clip", duration, start, end, "APP_RECORDER");
+        assertThat(replay.clipId()).isEqualTo(clip.clipId());
+        var session = recordingService.recordings(capture);
+        assertThat(session.clipCount()).isOne();
+        assertThat(session.verifiedTotalDurationMs()).isPositive();
+        assertThat(managementService.reviewRecordingClip(capture, clip.clipId()).bytes()).isEqualTo(original);
+        assertThat(analysisRows.list(tenantId, capture)).extracting(row -> row.status())
+                .containsExactly(cancelled ? "CANCELLED" : "PENDING");
+        System.out.printf("Device recording accepted: outcome=%s reportedMs=%d verifiedMs=%d bytes=%d%n",
+                outcome, duration, session.verifiedTotalDurationMs(), original.length);
+    }
+
     @Test
     void acceptsOriginalMobileM4aAfterCheckoutAndDoesNotCountTailPaddingOrRetryTwice() {
         var position = location("120.1000000", "30.2000000");
@@ -848,7 +1020,7 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
-    void storefrontPhotoRequiresCameraValidImageGeofenceAndIsIdempotent() {
+    void storefrontPhotoChecksCameraImageTimeAndIdempotencyWithoutASecondGeofence() throws Exception {
         WorkDayView workDay = attendanceService.checkIn(new CheckInCommand("photo-check-in-day-1",
                 "client-photo-1", Instant.now(), location("120.1000000", "30.2000000"), null, "ONLINE"));
         VisitView visit = visitService.createVisit(new CreateVisitCommand("photo-visit-create-1",
@@ -858,12 +1030,21 @@ class SalesWorkVisitIntegrationTests {
         byte[] jpeg = jpegBytes(new Color(42, 103, 180));
         var file = new MockMultipartFile("file", "storefront.jpg", "image/jpeg", jpeg);
         Instant capturedAt = Instant.now();
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new com.rigour.sales.api.SalesWorkEvidenceController(evidenceService)).build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .multipart(com.rigour.sales.api.v1.SalesWorkApi.VISIT_EVIDENCE_PATH + "/photos", visit.id())
+                        .file(file).param("clientEvidenceId", "client-photo-evidence-1")
+                        .param("captureSource", "FEISHU_CAMERA").param("capturedAt", capturedAt.toString()))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
         var uploaded = evidenceService.uploadStorefrontPhoto(visit.id(), file, "client-photo-evidence-1",
-                "FEISHU_CAMERA", capturedAt, new BigDecimal("120.1000000"),
-                new BigDecimal("30.2000000"), new BigDecimal("12.00"));
+                "FEISHU_CAMERA", capturedAt, null, null, null);
         assertThat(uploaded.evidenceRole()).isEqualTo("STOREFRONT");
         assertThat(uploaded.captureSource()).isEqualTo("FEISHU_CAMERA");
         assertThat(uploaded.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+
+        assertThat(uploaded.longitude()).isNull();
+        assertThat(uploaded.distanceToTargetMeters()).isNull();
 
         var summary = evidenceService.evidence(visit.id());
         assertThat(summary.requiredStorefrontPhotoCount()).isEqualTo(1);
@@ -871,8 +1052,7 @@ class SalesWorkVisitIntegrationTests {
         assertThat(summary.storefrontPhotoSatisfied()).isTrue();
 
         var replayed = evidenceService.uploadStorefrontPhoto(visit.id(), file, "client-photo-evidence-1",
-                "FEISHU_CAMERA", capturedAt, new BigDecimal("120.1000000"),
-                new BigDecimal("30.2000000"), new BigDecimal("12.00"));
+                "FEISHU_CAMERA", capturedAt, null, null, null);
         assertThat(replayed.evidenceId()).isEqualTo(uploaded.evidenceId());
         assertThat(count("SELECT COUNT(*) FROM sales_visit_evidence WHERE tenant_id=?", tenantId))
                 .isEqualTo(1);
@@ -889,11 +1069,20 @@ class SalesWorkVisitIntegrationTests {
                 new BigDecimal("120.1000000"), new BigDecimal("30.2000000"), new BigDecimal("12.00")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_EVIDENCE_INVALID));
+        var drift = evidenceService.uploadStorefrontPhoto(visit.id(), file, "client-photo-drift",
+                "APP_CAMERA", capturedAt, new BigDecimal("120.1000000"), new BigDecimal("30.2010250"),
+                new BigDecimal("300"));
+        assertThat(drift.distanceToTargetMeters()).isBetween(new BigDecimal("113"), new BigDecimal("115"));
+        assertThat(drift.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+        var partial = evidenceService.uploadStorefrontPhoto(visit.id(), file, "client-photo-partial",
+                "APP_CAMERA", capturedAt, new BigDecimal("120.1"), null, BigDecimal.TEN);
+        assertThat(partial.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+        assertThat(partial.longitude()).isNull();
+        assertThat(partial.distanceToTargetMeters()).isNull();
         assertThatThrownBy(() -> evidenceService.uploadStorefrontPhoto(visit.id(), file,
-                "client-photo-offsite", "FEISHU_CAMERA", capturedAt,
-                new BigDecimal("121.5000000"), new BigDecimal("31.5000000"), new BigDecimal("12.00")))
+                "client-photo-stale", "APP_CAMERA", capturedAt.minusSeconds(600), null, null, null))
                 .isInstanceOfSatisfying(BusinessException.class,
-                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_VISIT_OUTSIDE_RADIUS));
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_EVIDENCE_INVALID));
     }
 
     @Test
@@ -974,6 +1163,105 @@ class SalesWorkVisitIntegrationTests {
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void endingWorkAndStartingAVisitCannotBothCommit(boolean visitFirst) throws Exception {
+        var now = Instant.now();
+        var point = location("120.1", "30.2");
+        var day = attendanceService.checkIn(new CheckInCommand("race-day", "app", now, point, null, "ONLINE"));
+        Runnable startVisit = () -> visitService.createVisit(new CreateVisitCommand("race-visit", day.id(), null,
+                "MY_STORE", storeId, null, point, now, "race-device"));
+        Runnable endDay = () -> attendanceService.checkOut(day.id(), new CheckOutCommand("race-end", now, point, null, "ONLINE"));
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        try (var worker = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            var loser = transaction.execute(status -> {
+                (visitFirst ? startVisit : endDay).run();
+                var ready = new java.util.concurrent.CountDownLatch(1);
+                var competing = worker.submit(() -> {
+                    setCaller();
+                    ready.countDown();
+                    try {
+                        (visitFirst ? endDay : startVisit).run();
+                        return (ErrorCode) null;
+                    } catch (BusinessException rejected) {
+                        return rejected.getErrorCode();
+                    }
+                });
+                // Give the other connection a chance to read while the first action is still uncommitted.
+                try {
+                    assertThat(ready.await(5, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                    competing.get(1, java.util.concurrent.TimeUnit.SECONDS);
+                }
+                catch (java.util.concurrent.TimeoutException expected) { /* waiting on the first action's row lock */ }
+                catch (Exception error) { throw new IllegalStateException(error); }
+                return competing;
+            });
+            assertThat(loser.get(10, java.util.concurrent.TimeUnit.SECONDS)).isEqualTo(
+                    visitFirst ? ErrorCode.SALES_WORK_DAY_INVALID_STATE : ErrorCode.SALES_VISIT_REQUIRES_ACTIVE_WORK_DAY);
+        }
+        assertThat(jdbc.queryForObject("SELECT status FROM sales_work_day WHERE id=?", String.class, bin(day.id())))
+                .isEqualTo(visitFirst ? "ACTIVE" : "FINISHED");
+        assertThat(count("SELECT COUNT(*) FROM sales_visit WHERE tenant_id=? AND status='CHECKED_IN'", tenantId))
+                .isEqualTo(visitFirst ? 1 : 0);
+    }
+
+    @Test
+    void punchPhotosFollowEachReceiptAndLiveRule(
+            @Autowired com.rigour.sales.application.service.SalesWorkAdminService policies,
+            @Autowired com.rigour.sales.api.SalesWorkAttendanceController controller,
+            @Autowired tools.jackson.databind.ObjectMapper json) throws Exception {
+        var location = location("120.1000000", "30.2000000");
+        var captureTime = Instant.now().minusSeconds(12).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        var in = new CheckInCommand("photo-in", "camera-client", captureTime, location, null, "ONLINE");
+        var rule = new com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule(true, true, 0L);
+        var saved = policies.updatePunchPhotoRule("FIELD-VISIT-TEST", rule);
+        assertThat(saved.revision()).isEqualTo(1L);
+        assertThatThrownBy(() -> policies.updatePunchPhotoRule("FIELD-VISIT-TEST", rule)).hasMessageContaining("刷新");
+        assertThat(attendanceService.attendanceContext().checkInPhotoRequired()).isTrue();
+        assertThatThrownBy(() -> attendanceService.checkIn(in)).hasMessageContaining("现场拍照");
+        var wrong = new MockMultipartFile("file", "broken.jpg", "image/jpeg", new byte[]{0, 1});
+        assertThatThrownBy(() -> attendanceService.checkIn(in, wrong)).isInstanceOf(BusinessException.class);
+        assertThat(count("SELECT COUNT(*) FROM sales_punch_event WHERE tenant_id=?",tenantId)).isZero();
+
+        var jpeg = jpegBytes(Color.BLUE);
+        var blue = new MockMultipartFile("file", "first.jpg", "image/jpeg", jpeg);
+        var red = new MockMultipartFile("file", "second.jpg", "image/jpeg", jpegBytes(Color.RED));
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var receipt = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .multipart(com.rigour.sales.api.v1.SalesWorkApi.CHECK_IN_PATH)
+                        .file(blue).param("command", json.writeValueAsString(in)))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                .andReturn().getResponse();
+        var day = attendanceService.checkIn(in, blue);
+        assertThat(json.readTree(receipt.getContentAsByteArray()).path("data").path("id").asText())
+                .isEqualTo(day.id().toString());
+        assertThatThrownBy(() -> attendanceService.checkIn(in, red)).isInstanceOf(BusinessException.class);
+        var out = new CheckOutCommand("photo-out", Instant.now(), location, null, "ONLINE");
+        assertThatThrownBy(() -> attendanceService.checkOut(day.id(), out)).hasMessageContaining("现场拍照");
+        attendanceService.checkOut(day.id(), out, red);
+        var resume = new com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand(
+                "photo-resume", "camera-client", Instant.now(), location, null, "ONLINE", "继续外勤");
+        assertThatThrownBy(() -> attendanceService.resumeWork(day.id(), resume)).hasMessageContaining("现场拍照");
+        attendanceService.resumeWork(day.id(), resume, blue);
+        attendanceService.checkOut(day.id(), new CheckOutCommand("second-out", Instant.now(), location, null, null), red);
+        var punches = attendanceService.managementTrack(profileId, day.businessDate()).punches();
+        assertThat(punches).hasSize(4).allMatch(p -> p.hasPhoto() && Boolean.TRUE.equals(p.photoRequired()));
+        assertThat(punches.stream().map(p -> p.punchId()).distinct().count()).isEqualTo(4);
+        assertThat(punches.getFirst().clientOccurredAt()).isEqualTo(captureTime);
+        assertThat(punches.getFirst().serverReceivedAt()).isAfter(captureTime);
+        assertThat(attendanceService.punchPhoto(profileId, punches.getFirst().punchId()).bytes()).isEqualTo(jpeg);
+        assertThat(attendanceService.punchPhoto(profileId, punches.get(1).punchId()).bytes()).isEqualTo(red.getBytes());
+        assertThatThrownBy(() -> attendanceService.punchPhoto(UUID.randomUUID(), punches.getFirst().punchId()))
+                .isInstanceOf(RuntimeException.class);
+        policies.updatePunchPhotoRule("FIELD-VISIT-TEST",
+                new com.rigour.sales.api.v1.model.SalesWorkAdminApiModels.PunchPhotoRule(false, true, 1L));
+        assertThat(attendanceService.attendanceContext().checkInPhotoRequired()).isFalse();
+        assertThat(attendanceService.attendanceContext().checkOutPhotoRequired()).isTrue();
+        attendanceService.resumeWork(day.id(), new com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand(
+                "without-photo", "camera-client", Instant.now(), location, null, null, "规则即时生效"));
+        assertThat(attendanceService.track(day.businessDate()).punches().getLast().photoRequired()).isFalse();
+    }
+
     private void seedFieldPolicy(Instant now) {
         jdbc.update("""
                 INSERT INTO sales_field_policy
@@ -1003,7 +1291,9 @@ class SalesWorkVisitIntegrationTests {
         var day=attendanceService.checkIn(new CheckInCommand("structured-day","client",now,location("120.1","30.2"),null,"ONLINE"));
         captureStore.create(tenantId,profileId,day.id(),capture,new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context("200","100","300","TEST1",capture.toString(),policy.toString(),now,"测试店","地址",new BigDecimal("120.1"),new BigDecimal("30.2"),"GCJ02",BigDecimal.ZERO,1,"IN_PROGRESS",new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy(policy.toString(),500)),location("120.1","30.2"),null);
         var draft=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft(7,"OPEN",null,"TYPE","CONTACTED",List.of("4"),false,List.of(new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Progress("LINE",null,"COOPERATED")),null,null,null,null);
-        var command=new VisitResultCommand("CONTACTED",null,null,null,null,draft);
+        var command=new VisitResultCommand("CONTACTED",null,null,null,"店长希望周五看报价",draft);
+        assertThatThrownBy(()->visitService.submitVisitResult(capture,new VisitResultCommand("CONTACTED",null,null,null,"  ",draft))).hasMessageContaining("沟通要点");
+        assertThat(captureStore.fieldwork(tenantId,capture,false)).isNull();
         assertThatThrownBy(()->visitService.submitVisitResult(capture,new VisitResultCommand("CONTACTED",null,null,"NONE","旧客户端"))).hasMessageContaining("完整拜访信息");
         assertThatThrownBy(()->visitService.submitVisitResult(capture,command)).hasMessageContaining("门头照");
         evidenceService.uploadStorefrontPhoto(capture,new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.GREEN)),"structured-photo","APP_CAMERA",now,new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
@@ -1013,6 +1303,7 @@ class SalesWorkVisitIntegrationTests {
         var accepted=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted(draft,userId.toString(),"employee",Map.of("VISIT_CONTACT_OUTCOME:CONTACTED","已沟通","CRM_STORE_BUSINESS_STATUS:OPEN","营业中","STORE_BUSINESS_TYPE:TYPE","商业娱乐","BUSINESS_LINE:LINE","高德业务","CUSTOMER_COOP_STATUS:COOPERATED","已合作"),List.of());
         org.mockito.Mockito.doReturn(accepted).when(crmVisit).validateFieldwork("100","200",draft);
         var first=visitService.submitVisitResult(capture,command);var retry=visitService.submitVisitResult(capture,command);
+        assertThat(visitService.visit(capture).resultNote()).isEqualTo("店长希望周五看报价");
         assertThat(retry.resultSubmittedAt()).isEqualTo(first.resultSubmittedAt());assertThat(captureStore.fieldwork(tenantId,capture,false)).isEqualTo(accepted);
         assertThat(latestCrmEvidence(capture).fieldwork()).isEqualTo(accepted);
         assertThat(latestCrmEvidence(capture).resultSummary()).contains("已沟通","营业中","高德业务：已合作").doesNotContain("负责人");
@@ -1136,8 +1427,12 @@ class SalesWorkVisitIntegrationTests {
         try {
             var keys=new com.rigour.shared.context.ContextTrustProperties();keys.setKeysBase64(java.util.Map.of("v1",java.util.Base64.getEncoder().encodeToString(new byte[32])));
             var worker=new com.rigour.sales.infrastructure.integration.CrmVisitDeliveryScheduler(jdbc,transactionManager,crmEvidenceOutbox,org.springframework.web.client.RestClient.builder(),new com.rigour.shared.context.TrustedContextSigner(keys),java.time.Clock.systemUTC(),"http://127.0.0.1:"+server.getAddress().getPort());
-            worker.tick();
-            assertThat(jdbc.queryForObject("SELECT retry_count FROM sales_outbox_event WHERE tenant_id=? AND event_type='CrmVisitEvidenceChanged'",Integer.class,bin(tenantId))).isEqualTo(1);
+            // A tick handles at most twenty messages across all tenants in this test database.
+            org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(15)).untilAsserted(() -> {
+                worker.tick();
+                assertThat(jdbc.queryForObject("SELECT retry_count FROM sales_outbox_event WHERE tenant_id=? AND event_type='CrmVisitEvidenceChanged'",
+                        Integer.class, bin(tenantId))).isEqualTo(1);
+            });
             status.set(200);jdbc.update("UPDATE sales_outbox_event SET next_retry_at=NULL WHERE tenant_id=?",bin(tenantId));worker.tick();
             assertThat(jdbc.queryForObject("SELECT publish_status FROM sales_outbox_event WHERE tenant_id=? AND event_type='CrmVisitEvidenceChanged'",String.class,bin(tenantId))).isEqualTo("PUBLISHED");
             jdbc.update("UPDATE sales_visit SET crm_last_enqueued_at=? WHERE tenant_id=? AND id=?",timestamp(Instant.now().minusSeconds(60)),bin(tenantId),bin(capture));
@@ -1171,11 +1466,26 @@ class SalesWorkVisitIntegrationTests {
 
     @Test void cancelWithoutFormIsIdempotentAndReleasesTheActiveVisit() {
         var capture=createLifecycleCapture("cancel-day");
-        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("误入门店");
+        var audioEnd = Instant.now();
+        recordingService.uploadClip(capture, new MockMultipartFile("file", "visit.m4a", "audio/mp4",
+                RecordingMediaSamples.repeatM4a(323)), "before-cancel", 30000L,
+                audioEnd.minusSeconds(30), audioEnd, "APP_RECORDER");
+        assertThat(analysisRows.list(tenantId, capture)).extracting(row -> row.status()).containsExactly("PENDING");
+        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("误入门店",
+                new LocationEvidence(new BigDecimal("120.1"),new BigDecimal("30.2100"),BigDecimal.TEN,"APP_NATIVE"),Instant.now());
         var cancelled=visitService.cancelVisit(capture,command);
         assertThat(cancelled.status()).isEqualTo("CANCELLED");assertThat(cancelled.resultSubmittedAt()).isNull();
+        assertThat(analysisRows.list(tenantId, capture)).extracting(row -> row.status()).containsExactly("CANCELLED");
+        assertThat(recordingService.recordings(capture).clipCount()).isOne();
         var summary=visitService.activitySummary(java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1));
         assertThat(summary.totalVisitCount()).isZero();assertThat(summary.completedVisitCount()).isZero();
+        var cancelledActions=attendanceService.track(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))).cancelledVisits();
+        assertThat(cancelledActions).singleElement().satisfies(stop -> {
+            assertThat(stop.visitId()).isEqualTo(capture);
+            assertThat(stop.actions()).extracting(a->a.type()).containsExactlyInAnyOrder("CHECK_IN","CANCEL");
+            var point=stop.actions().stream().filter(a->"CANCEL".equals(a.type())).findFirst().orElseThrow();
+            assertThat(point.distanceMeters().doubleValue()).isBetween(1100.0,1120.0);
+        });
         var event=latestCrmEvidence(capture);assertThat(event.cancelledAt()).isNotNull();assertThat(event.cancellationReason()).isEqualTo("误入门店");
         visitService.cancelVisit(capture,command);
         assertThat(latestCrmEvidence(capture).revision()).isEqualTo(event.revision());
@@ -1189,15 +1499,25 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test void completeRollsBackOnInvalidLocationAndCreatesOneExecutableFollowupOnRetry() {
+        jdbc.update("UPDATE sales_visit_policy_version SET check_in_radius_meters=100 WHERE tenant_id=? AND id=?",
+                bin(tenantId), bin(visitPolicyVersionId));
         var capture=createLifecycleCapture("complete-day");var command=preparedFieldwork(capture,"100","200","PROPOSAL");
-        var invalid=new CheckOutVisitCommand("complete-far",Instant.now(),location("121.1","31.2"),"far-event");
-        assertThatThrownBy(()->visitService.completeVisit(capture,new com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand(command,invalid))).isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);
+        var invalid = new CheckOutVisitCommand("missing-fix", Instant.now(), null, "missing-fix-event");
+        assertThatThrownBy(() -> visitService.completeVisit(capture, new CompleteVisitCommand(command, invalid)))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SALES_LOCATION_INVALID));
         assertThat(captureStore.fieldwork(tenantId,capture,false)).isNull();
         assertThat(count("SELECT COUNT(*) FROM sales_visit_plan WHERE tenant_id=?",tenantId)).isZero();
-        var checkout=new CheckOutVisitCommand("complete-near",Instant.now(),location("120.1","30.2"),"near-event");
+        var checkout = new CheckOutVisitCommand("complete-outside", Instant.now(),
+                location("120.1", "30.201025"), "outside-event");
         var complete=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand(command,checkout);
         var first=visitService.completeVisit(capture,complete);var retry=visitService.completeVisit(capture,complete);
         assertThat(first.status()).isEqualTo("CHECKED_OUT");assertThat(retry.checkedOutAt()).isEqualTo(first.checkedOutAt());
+        assertThat(retry.checkpoints()).filteredOn(point -> "CHECK_OUT".equals(point.checkpointType()))
+                .singleElement().satisfies(point -> {
+                    assertThat(point.latitude()).isEqualByComparingTo(checkout.location().latitude());
+                    assertThat(point.distanceToTargetMeters()).isBetween(new BigDecimal("113"), new BigDecimal("115"));
+                });
         var plans=visitPlanService.ownPlans(command.fieldwork().nextContactDate()).items();assertThat(plans).hasSize(1);
         var plan=plans.getFirst();assertThat(plan.crmStoreId()).isEqualTo("100");assertThat(plan.actionCode()).isEqualTo("PROPOSAL");assertThat(plan.storeName()).isEqualTo("跟进测试店");
         assertThat(visitPlanService.completeOwnAction(plan.planId()).status()).isEqualTo("COMPLETED");
@@ -1246,6 +1566,162 @@ class SalesWorkVisitIntegrationTests {
         assertThat(visitPlanService.ownPlans(plan.plannedDate()).items().getFirst().status()).isEqualTo("COMPLETED");
     }
 
+    @Test void uploadedNativeLocationsCloseTheVisitWithoutItsPageAndReplayDoesNotDuplicateCheckout() {
+        var capture=createLifecycleCapture("automatic-location-day");
+        var day=attendanceService.workDay(java.time.LocalDate.now());
+        Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(capture));
+        jdbc.update("UPDATE sales_location_session SET started_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(day.locationSessionId()));
+        jdbc.update("UPDATE sales_visit_policy_version SET capture_rules_json=? WHERE id=?", "{\"automaticCheckout\":true,\"automaticCheckoutRadiusMeters\":500,\"maximumLocationAccuracyMeters\":100,\"requireLocationOnOpen\":false,\"automaticRecording\":false,\"allowPhotoImport\":false,\"allowRecordingImport\":false}",bin(visitPolicyVersionId));
+        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationBatchCommand("automatic-offline-points",List.of(
+                new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand("away-1",new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,now.minusSeconds(40),"APP_IOS_LOCATION"),
+                new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand("away-2",new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,now.minusSeconds(20),"APP_IOS_LOCATION")),day.locationSessionId());
+        attendanceService.uploadLocationPoints(day.id(),command);
+        var ended=visitService.visit(capture);
+        assertThat(ended.status()).isEqualTo("CHECKED_OUT");
+        assertThat(ended.checkedOutAt()).isEqualTo(now.minusSeconds(20));
+        assertThat(ended.resultSubmittedAt()).isNull();
+        assertThat(latestCrmEvidence(capture).checkedOutAt()).isEqualTo(ended.checkedOutAt());
+        attendanceService.uploadLocationPoints(day.id(),command);
+        assertThat(count("SELECT COUNT(*) FROM sales_visit_checkpoint WHERE tenant_id=? AND visit_id=? AND checkpoint_type='CHECK_OUT'",tenantId,capture)).isEqualTo(1);
+        assertThat(visitService.createVisit(new CreateVisitCommand("automatic-next-visit",day.id(),null,
+                "MY_STORE",storeId,null,location("120.1","30.2"),Instant.now(),"automatic-next-device")).id()).isNotNull();
+    }
+
+    @Autowired private com.rigour.sales.application.service.SalesWorkDayExpiryWorker expiry;
+    @Test void expiredVisitWithoutCheckoutIsNotReturnedAsStillInProgress() {
+        var capture=createLifecycleCapture("expired-track-day");
+        var day=attendanceService.workDay(java.time.LocalDate.now());
+        var previous=day.businessDate().minusDays(2);
+        jdbc.update("UPDATE sales_work_day SET business_date=?,checked_in_at=DATE_SUB(checked_in_at,INTERVAL 2 DAY) WHERE id=?",previous,bin(day.id()));
+        jdbc.update("UPDATE sales_location_session SET started_at=DATE_SUB(started_at,INTERVAL 2 DAY) WHERE id=?",bin(day.locationSessionId()));
+        jdbc.update("UPDATE sales_visit SET checked_in_at=DATE_SUB(checked_in_at,INTERVAL 2 DAY) WHERE id=?",bin(capture));
+        expiry.expireOwn(tenantId,profileId);
+        var visit=attendanceService.track(previous).visits().stream().filter(v->v.visitId().equals(capture)).findFirst().orElseThrow();
+        assertThat(visit.checkedOutAt()).isNull();
+        assertThat(visit.reviewStatus()).isEqualTo("PENDING_REVIEW");
+        assertThat(latestCrmEvidence(capture).interruptionReason()).isEqualTo("WORK_DAY_CUTOFF");
+    }
+
+    @Test void completeRecordingPersistsOneFileAndLateUploadRebuildsInRecordingOrder() {
+        var capture=createLifecycleCapture("whole-audio-day");
+        Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(now.minusSeconds(180)),bin(capture));
+        jdbc.update("UPDATE sales_visit_policy_version SET recording_enabled=1 WHERE id=?",bin(visitPolicyVersionId));
+        var later=recordingService.uploadClip(capture,new MockMultipartFile("file","later.m4a","audio/mp4",com.rigour.sales.testing.RecordingMediaSamples.repeatAlternateM4a(350)),"later",32508L,now.minusSeconds(40),now.minusSeconds(7));
+        var firstVersion=recordingService.prepareOwnPlayback(capture);
+        var before=recordingService.playOwnRecording(capture,firstVersion.version());
+        var earlier=recordingService.uploadClip(capture,new MockMultipartFile("file","earlier.m4a","audio/mp4",com.rigour.sales.testing.RecordingMediaSamples.repeatM4a(330)),"earlier",30650L,now.minusSeconds(80),now.minusSeconds(49));
+        var complete=recordingService.prepareOwnPlayback(capture);
+        assertThat(complete.version()).isNotEqualTo(firstVersion.version());
+        assertThat(complete.parts()).extracting(p->p.clipId()).containsExactly(earlier.clipId(),later.clipId());
+        assertThat(recordingService.prepareOwnPlayback(capture)).isEqualTo(complete);
+        assertThat(recordingService.playOwnRecording(capture,firstVersion.version()).bytes()).isEqualTo(before.bytes());
+        assertThat(recordingService.playOwnRecording(capture,complete.version()).bytes().length).isGreaterThan(before.bytes().length);
+        assertThat(recordingService.recordings(capture).recordingDurationMs()).isEqualTo(complete.durationMs());
+        jdbc.update("UPDATE sales_visit_policy_version SET capture_rules_json=? WHERE id=?", "{\"automaticCheckout\":true,\"automaticCheckoutRadiusMeters\":500,\"maximumLocationAccuracyMeters\":100,\"requireLocationOnOpen\":false,\"automaticRecording\":false,\"allowPhotoImport\":false,\"allowRecordingImport\":false}",bin(visitPolicyVersionId));
+        visitService.autoCheckOutVisit(capture,new CheckOutVisitCommand("whole-audio-out",Instant.now(),new LocationEvidence(new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,"APP_NATIVE"),"whole-audio-out"));
+        org.mockito.Mockito.when(crmVisit.evidenceAccess("100","200")).thenReturn(capture.toString());
+        assertThat(managementService.preparePlayback(capture)).isEqualTo(complete);
+        assertThat(managementService.reviewRecordings(capture).recordingDurationMs()).isEqualTo(complete.durationMs());
+        assertThatThrownBy(()->recordingService.playOwnRecording(UUID.randomUUID(),complete.version())).isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void independentSilentRecordingsCountOnceAndExposeTheirMeasuredRisk() {
+        UUID capture = createLifecycleCapture("onsite-silent-day");
+        Instant start = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).minusSeconds(720);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE tenant_id=? AND id=?",
+                timestamp(start), bin(tenantId), bin(capture));
+        jdbc.update("UPDATE sales_visit_policy_version SET recording_enabled=1, minimum_recording_seconds=600, maximum_clip_gap_seconds=0 WHERE id=?",
+                bin(visitPolicyVersionId));
+        var full = new MockMultipartFile("file", "onsite.aac", "audio/aac", RecordingMediaSamples.silentAdts(4685));
+        var tail = new MockMultipartFile("file", "tail.aac", "audio/aac", RecordingMediaSamples.silentAdts(1494));
+        var second = recordingService.uploadClip(capture, full, "second", null, start.plusSeconds(300), start.plusSeconds(600), "APP_RECORDER");
+        var first = recordingService.uploadClip(capture, full, "first", null, start, start.plusSeconds(300), "APP_RECORDER");
+        assertThat(second.clipId()).isNotEqualTo(first.clipId());
+        assertThat(first.silentDurationMs()).isEqualTo(299840L);
+        assertThat(recordingService.recordings(capture).verifiedTotalDurationMs()).isEqualTo(599680L);
+        recordingService.uploadClip(capture, tail, "tail", null, start.plusSeconds(601), start.plusSeconds(697), "APP_RECORDER");
+        var retry = recordingService.uploadClip(capture, full, "second", null, start.plusSeconds(300), start.plusSeconds(600), "APP_RECORDER");
+        assertThat(retry.clipId()).isEqualTo(second.clipId());
+        assertThat(retry.silentDurationMs()).isEqualTo(second.silentDurationMs());
+        var duplicate = recordingService.uploadClip(capture, full, "same-interval-new-id", null, start.plusSeconds(300), start.plusSeconds(600), "APP_RECORDER");
+        assertThat(duplicate.uploadStatus()).isEqualTo("DUPLICATE_NOT_COUNTED");
+        assertThat(duplicate.verifiedDurationMs()).isZero();
+        var session = recordingService.recordings(capture);
+        assertThat(session.clipCount()).isEqualTo(3);
+        assertThat(session.verifiedTotalDurationMs()).isEqualTo(695296L);
+        assertThat(session.evidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+        assertThat(session.duplicateAudioDetected()).isFalse();
+        assertThat(session.silence().complete()).isTrue();
+        assertThat(session.silence().durationMs()).isEqualTo(695296L);
+        assertThat(session.silence().periods()).hasSize(3);
+        assertThat(session.silence().periods().getLast().to()).isEqualTo(start.plusMillis(696616));
+        assertThat(caseRows.byVisit(tenantId, capture)).isEmpty();
+        visitService.completeVisit(capture, new CompleteVisitCommand(preparedFieldwork(capture, "100", "200", null),
+                new CheckOutVisitCommand("silent-out", Instant.now(), location("120.1", "30.2"), "silent-out")));
+        assertThat(latestCrmEvidence(capture).verifiedRecordingDurationMs()).isEqualTo(695296L);
+        assertThat(latestCrmEvidence(capture).silentDurationMs()).isEqualTo(695296L);
+        var facts=new com.rigour.sales.infrastructure.persistence.JdbcFieldworkFacts(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbc));
+        var day=jdbc.queryForObject("SELECT d.business_date FROM sales_work_day d JOIN sales_visit v ON v.work_day_id=d.id WHERE v.tenant_id=? AND v.id=?",LocalDate.class,bin(tenantId),bin(capture));
+        var access=new com.rigour.sales.application.port.out.SalesManagementDirectory.Access(true, Set.of());
+        assertThat(facts.visits(tenantId,day,day,access,profileId)).singleElement().satisfies(row -> {
+            assertThat(row.visit().verifiedMillis()).isEqualTo(695296L);
+            assertThat(row.visit().silentDurationMs()).isEqualTo(695296L);
+        });
+        assertThat(latestCrmEvidence(capture).recordingEvidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+        org.mockito.Mockito.when(crmVisit.evidenceAccess("100", "200")).thenReturn(capture.toString());
+        assertThat(managementService.reviewRecordings(capture).silence()).isEqualTo(session.silence());
+        var version=managementService.preparePlayback(capture).version();
+        assertThat(managementService.playedForReview(capture,version,start)).isFalse();
+        managementService.reviewRecording(capture,version);
+        assertThat(managementService.playedForReview(capture,version,start)).isTrue();
+        assertThat(recordingRows.hasReviewPlayback(tenantId,UUID.randomUUID(),capture,version,start)).isFalse();
+        assertThat(recordingRows.hasReviewPlayback(tenantId,userId,capture,version,Instant.now().plusSeconds(60))).isFalse();
+    }
+
+    @Test
+    void unlimitedRecordingGapExcludesSilenceAndCountsLateUploadExactlyOnce() {
+        var capture = createLifecycleCapture("unlimited-recording-day");
+        Instant firstFrom = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).minusSeconds(1_400);
+        Instant secondFrom = firstFrom.plusSeconds(240 + 720);
+        Instant tailFrom = secondFrom.plusSeconds(359);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE tenant_id=? AND id=?",
+                timestamp(firstFrom.minusSeconds(1)), bin(tenantId), bin(capture));
+        jdbc.update("""
+                UPDATE sales_visit_policy_version
+                   SET recording_enabled=1, minimum_recording_seconds=600, maximum_clip_gap_seconds=0
+                 WHERE tenant_id=? AND id=?
+                """, bin(tenantId), bin(visitPolicyVersionId));
+
+        var first = new MockMultipartFile("file", "first.m4a", "audio/mp4", RecordingMediaSamples.repeatM4a(2584));
+        var second = new MockMultipartFile("file", "second.m4a", "audio/mp4", RecordingMediaSamples.repeatAlternateM4a(3866));
+        recordingService.uploadClip(capture, second, "second", null, secondFrom, tailFrom, "APP_RECORDER");
+        recordingService.uploadClip(capture, first, "first", null, firstFrom, firstFrom.plusSeconds(240), "APP_RECORDER");
+        var checkout = new CheckOutVisitCommand("unlimited-out", Instant.now(), location("120.1", "30.2"), "unlimited-out");
+        visitService.completeVisit(capture, new CompleteVisitCommand(preparedFieldwork(capture, "100", "200", null), checkout));
+        var before = latestCrmEvidence(capture);
+        assertThat(before.checkedOutAt()).isNotNull();
+        assertThat(before.verifiedRecordingDurationMs()).isEqualTo(599_000L);
+        assertThat(before.recordingEvidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+
+        var tail = new MockMultipartFile("file", "tail.m4a", "audio/mp4", RecordingMediaSamples.repeatM4a(11));
+        var accepted = recordingService.uploadClip(capture, tail, "tail", null, tailFrom, tailFrom.plusSeconds(1), "APP_RECORDER");
+        var replay = recordingService.uploadClip(capture, tail, "tail", null, tailFrom, tailFrom.plusSeconds(1), "APP_RECORDER");
+        assertThat(replay.clipId()).isEqualTo(accepted.clipId());
+        var session = recordingService.recordings(capture);
+        assertThat(session.clipCount()).isEqualTo(3);
+        assertThat(session.minimumRecordingSeconds()).isEqualTo(600);
+        assertThat(session.verifiedTotalDurationMs()).isEqualTo(600_000L);
+        assertThat(session.recordingDurationMs() / 1_000).isEqualTo(600L);
+        var after = latestCrmEvidence(capture);
+        assertThat(after.verifiedRecordingDurationMs()).isEqualTo(600_000L);
+        assertThat(after.recordingEvidenceStatus()).isEqualTo("TECHNICALLY_VERIFIED");
+        assertThat(jdbc.queryForObject("SELECT maximum_observed_gap_ms FROM sales_recording_session WHERE tenant_id=? AND visit_id=?",
+                Long.class, bin(tenantId), bin(capture))).isEqualTo(720_000L);
+    }
+
     private com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence latestCrmEvidence(UUID capture) {
         String payload=jdbc.queryForObject("SELECT payload_json FROM sales_outbox_event WHERE tenant_id=? AND aggregate_id=? AND event_type='CrmVisitEvidenceChanged' ORDER BY aggregate_version DESC LIMIT 1",String.class,bin(tenantId),bin(capture));
         return new tools.jackson.databind.ObjectMapper().readValue(payload,com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence.class);
@@ -1287,7 +1763,7 @@ class SalesWorkVisitIntegrationTests {
         try {
             CallerIdentity caller = new CallerIdentity("TENANT", userId, tenantId, userId, null,
                     UUID.randomUUID(), 1, 1, 1, Set.of("SALES"), Set.of(
-                    "sales:context:read", "sales:visit-target:read", "sales:work-day:write",
+                    "sales:policy:write", "sales:policy:publish", "sales:context:read", "sales:visit-target:read", "sales:work-day:write",
                     "sales:location:write", "sales:visit:own:read", "sales:visit:own:write", "sales:poi:read",
                     "sales:recording:own:read", "sales:recording:own:write", "sales:track:own:read",
                     "sales:evidence:own:read", "sales:evidence:own:write", "sales:evidence:sensitive:read",

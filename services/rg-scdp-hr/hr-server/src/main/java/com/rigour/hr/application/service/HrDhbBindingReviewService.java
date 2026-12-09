@@ -8,6 +8,20 @@ import java.util.List;
 public final class HrDhbBindingReviewService {
     private final HrDhbBindingReviewStore store;
     public HrDhbBindingReviewService(HrDhbBindingReviewStore store) { this.store=store; }
+    public List<DhbEmployeeBindingBatch.Outcome> reconcile(DhbEmployeeBindingBatch batch) {
+        var caller = caller("integration:dhb:write");
+        if (!"SERVICE".equals(caller.principalScope()) || !caller.roles().contains("DHB_SYNC_ORCHESTRATOR"))
+            throw new AuthorizationDeniedException("dhb-binding-orchestrator");
+        if (batch == null || batch.connectorId() == null || batch.staff() == null || batch.staff().size() > 5000
+                || batch.staff().stream().anyMatch(s -> s == null || s.sourceId() == null
+                        || !s.sourceId().matches("[1-9][0-9]{0,19}") || s.name() == null || s.name().length() > 128
+                        || s.accountName() == null || s.accountName().length() > 128 || s.mobile() == null
+                        || s.mobile().length() > 32 || s.department() == null || s.department().length() > 128
+                        || s.payloadJson() == null || s.payloadJson().length() > 20000)
+                || batch.staff().stream().map(DhbEmployeeBindingBatch.Identity::sourceId).distinct().count() != batch.staff().size())
+            throw new IllegalArgumentException("订货宝完整员工目录无效");
+        return store.reconcile(caller.tenantId().toString(), batch, caller.principalId().toString());
+    }
     public List<DhbBindingReviewView> pending() {
         var caller=caller("hr:employee:read");
         return store.pending(caller.tenantId().toString());

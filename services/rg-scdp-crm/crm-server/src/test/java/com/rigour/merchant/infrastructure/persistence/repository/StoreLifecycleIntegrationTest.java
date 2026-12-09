@@ -1,6 +1,16 @@
 package com.rigour.merchant.infrastructure.persistence.repository;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import org.slf4j.LoggerFactory;
+import com.rigour.merchant.api.v1.model.NearbyModels;
+import com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy;
+import com.rigour.merchant.application.port.out.*;
+import com.rigour.merchant.application.service.StorePoolService;
+import com.rigour.merchant.application.service.StoreWorkService;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.*;
 import com.rigour.merchant.application.service.StoreScope;
@@ -29,7 +39,8 @@ class StoreLifecycleIntegrationTest {
     String tenant,store,ownership;Instant t;
     @BeforeAll static void database(){var ds=new DriverManagerDataSource(mysql.getJdbcUrl()+"?connectionTimeZone=UTC",mysql.getUsername(),mysql.getPassword());Flyway.configure().dataSource(ds).locations("classpath:db/migration","classpath:db/bootstrap").load().migrate();db=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));}
     <T>T transaction(Supplier<T> work){return tx.execute(s->work.get());}
-    StoreScope scope(String action,String employee){return new StoreScope(new StoreAccessView(tenant,"actor-"+employee,action,1,employee,"E"+employee,"员工"+employee,"10",Set.of(action),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),new AdminDivisionCatalog("TEST","fixture","fixture",List.of(new AdminDivisionCatalog.Node("330000","浙江","PROVINCE",null,"EAST"),new AdminDivisionCatalog.Node("330100","杭州","PREFECTURE","330000",null),new AdminDivisionCatalog.Node("330102","上城","COUNTY","330100",null))),Map.of());}
+    StoreScope scope(String action,String employee){return scope(tenant,action,employee);}
+    StoreScope scope(String tenantId,String action,String employee){return new StoreScope(new StoreAccessView(tenantId,"actor-"+employee,action,1,employee,"E"+employee,"员工"+employee,"10",Set.of(action),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),new AdminDivisionCatalog("TEST","fixture","fixture",List.of(new AdminDivisionCatalog.Node("330000","浙江","PROVINCE",null,"EAST"),new AdminDivisionCatalog.Node("330100","杭州","PREFECTURE","330000",null),new AdminDivisionCatalog.Node("330102","上城","COUNTY","330100",null))),Map.of());}
     @BeforeEach void fixture(){
         pool=new JdbcStorePoolStore(db);lifecycle=new JdbcStoreLifecycleStore(db,pool);visits=new JdbcStoreVisitStore(db,pool,lifecycle);tenant=UUID.randomUUID().toString();var s=scope("crm:store:manage","1");
         transaction(()->{pool.publishPolicy(s,new com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish(0,UUID.randomUUID().toString(),24,7,60,48,60,24,"测试初始规则"));return null;});
@@ -40,6 +51,59 @@ class StoreLifecycleIntegrationTest {
         db.update("UPDATE crm_store_summary SET deadline_at=? WHERE tenant_id=? AND store_id=?",Timestamp.from(t.plusSeconds(86400)),tenant,store);
     }
     StoreOrderFacts facts(Instant now,boolean pending,StoreOrderFacts.Fact... orders){return new StoreOrderFacts(tenant,store,ownership,now,"STORE_ORDER_V1",List.of(orders),pending,orders.length==0?null:orders[0].effectiveAt(),orders.length==0?null:orders[0].effectiveAt());}
+    @Test void privateListReadReconcilesOnlyTheCurrentOwnersDueStoresAndRespectsHolds() {
+        var now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var refs=org.mockito.Mockito.mock(com.rigour.merchant.application.port.out.StoreReferenceClient.class);
+        var own=scope("crm:pool:private-read","1");
+        org.mockito.Mockito.when(refs.access("crm:pool:private-read")).thenReturn(own.access());
+        org.mockito.Mockito.when(refs.divisions()).thenReturn(own.catalog());
+        var facts=new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle);
+        var cycles=new StoreLifecycleService(lifecycle,facts,Clock.fixed(now,ZoneOffset.UTC));
+        var service=new com.rigour.merchant.application.service.StorePoolService(refs,null,pool,null,cycles);
+        var query=new Query("MINE",null,null,null,null,null,null,null,null,null,null,20);
+        assertThat(lifecycle.dueForOwner(tenant,"2",now)).isEmpty();
+        assertThat(lifecycle.dueForOwner(UUID.randomUUID().toString(),"1",now)).isEmpty();
+        db.update("UPDATE crm_store_ownership SET hold_reason='PENDING_REVIEW',hold_until=? WHERE tenant_id=? AND id=?",Timestamp.from(now.plusSeconds(30)),tenant,ownership);
+        assertThat(transaction(()->service.list(query)).items()).extracting(Row::id).containsExactly(store);
+        db.update("UPDATE crm_store_ownership SET hold_until=? WHERE tenant_id=? AND id=?",Timestamp.from(now.minusSeconds(1)),tenant,ownership);
+        var list=transaction(()->service.list(query));
+        assertThat(list.total()).isZero();
+        assertThat(list.items()).isEmpty();
+        var publicRow=pool.detail(scope("crm:pool:public-read","1"),store);
+        assertThat(publicRow.cooldownUntil()).isEqualTo(now.plus(Duration.ofHours(48)));
+        assertThat(publicRow.claimBlockedReason()).isEqualTo("本人冷却中");
+    }
+    @Test void directPrivateDetailRechecksExpiryBeforeItCanOfferVisit() {
+        var now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var refs=org.mockito.Mockito.mock(com.rigour.merchant.application.port.out.StoreReferenceClient.class);
+        var own=scope("crm:pool:private-read","1");
+        org.mockito.Mockito.when(refs.access("crm:pool:private-read")).thenReturn(own.access());
+        org.mockito.Mockito.when(refs.access("crm:pool:public-read")).thenReturn(scope("crm:pool:public-read","1").access());
+        org.mockito.Mockito.when(refs.divisions()).thenReturn(own.catalog());
+        var service=new com.rigour.merchant.application.service.StorePoolService(refs,null,pool,null,
+                new StoreLifecycleService(lifecycle,new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle),Clock.fixed(now,ZoneOffset.UTC)));
+        transaction(()->{
+            assertThatThrownBy(()->service.detail(store,"MINE")).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+            return null;
+        });
+        var result=service.detail(store,"PUBLIC");
+        assertThat(result.poolType()).isEqualTo("PUBLIC");
+        assertThat(result.cooldownUntil()).isEqualTo(now.plus(Duration.ofHours(48)));
+    }
+    @Test void scheduledCheckReturnsAnOverdueStoreToPublicWithoutAVisitAndCoolsOnlyItsFormerOwner(){
+        var now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        db.update("UPDATE crm_store_ownership SET next_check_at=? WHERE tenant_id=? AND id=?",Timestamp.from(Instant.parse("2000-01-01T00:00:00Z")),tenant,ownership);
+        var facts=new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle);
+        var service=new StoreLifecycleService(lifecycle,facts,Clock.fixed(now,ZoneOffset.UTC));
+        assertThat(transaction(service::tick)).isPositive();
+        assertThat(lifecycle.current(tenant,store)).isNull();
+        assertThatThrownBy(()->pool.detail(scope("crm:pool:private-read","1"),store)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        var formerOwner=pool.detail(scope("crm:pool:public-read","1"),store);
+        assertThat(formerOwner.poolType()).isEqualTo("PUBLIC");
+        assertThat(formerOwner.claimBlockedReason()).isEqualTo("本人冷却中");
+        assertThat(formerOwner.cooldownUntil()).isEqualTo(now.plus(Duration.ofHours(48)));
+        assertThat(pool.detail(scope("crm:pool:public-read","2"),store).claimBlockedReason()).isNull();
+    }
     RefreshResult refresh(Instant now,StoreOrderFacts facts){var c=lifecycle.current(tenant,store);return transaction(()->lifecycle.reconcile(c,facts,now));}
     Visit visitAt(Instant time){var s=scope("crm:store:visit-write","1");var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),time));v=submit(v,time.plusSeconds(600));var value=appeal(v,time.plusSeconds(610));return transaction(()->visits.review(scope("crm:store:visit-review","2"),store,value.id(),new ReviewVisit(value.revision(),"EFFECTIVE","主管核验证据通过"),time.plusSeconds(650)));}
     Visit appeal(Visit visit,Instant now){
@@ -76,7 +140,21 @@ class StoreLifecycleIntegrationTest {
     }
     @Test void firstAndRepeatVisitExtendSevenDaysAndHaveCompanySequence(){var first=visitAt(t.plusSeconds(3600));var second=visitAt(t.plusSeconds(2*86400));assertThat(first.visitType()).isEqualTo("INITIAL");assertThat(second.visitType()).isEqualTo("REVISIT");assertThat(second.storeVisitNo()).isEqualTo(2);assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(9*86400));assertThat(refresh(t.plusSeconds(9*86400),facts(t,false)).outcome()).isEqualTo("RELEASED");}
     @Test void currentOrderEnablesSixtyDaysAndVisitExtendsWithoutChangingOrderTime(){var order=new StoreOrderFacts.Fact("123",ownership,"1",t.plusSeconds(3600),1);assertThat(refresh(t.plusSeconds(7200),facts(t,false,order)).phase()).isEqualTo("COOPERATING");visitAt(t.plusSeconds(50*86400));assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(110*86400));assertThat(db.queryForObject("SELECT last_order_at FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Timestamp.class,tenant,store).toInstant()).isEqualTo(order.effectiveAt());assertThat(refresh(t.plusSeconds(110*86400),facts(t,false,order)).outcome()).isEqualTo("RELEASED");assertThat(pool.detail(scope("crm:store:manage","2"),store).cooperationStatus()).isEqualTo("COOPERATED");}
-    @Test void pendingReviewAndOrderPreventRecoveryButDraftDoesNot(){var s=scope("crm:store:visit-write","1");var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",null),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));submit(v,t.plusSeconds(7200));assertThat(refresh(t.plusSeconds(86400),facts(t,false)).holdReason()).isEqualTo("PENDING_REVIEW");}
+    @Test void submittedVisitProtectsWithoutWaitingForEffectiveReview(){var s=scope("crm:store:visit-write","1");var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",null),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));submit(v,t.plusSeconds(7200));assertThat(refresh(t.plusSeconds(86400),facts(t,false)).outcome()).isEqualTo("PROTECTED");}
+    @Test void shortCompletedVisitProtectsSevenDaysWithoutInflatingEffectiveMetrics(){
+        var s=scope("crm:store:visit-write","1");
+        var first=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));
+        submit(first,t.plusSeconds(3658));
+        db.update("UPDATE crm_visit SET status_code='INVALID',verification_state='FAILED',review_source='AUTOMATIC',review_reason='RECORDING_TOO_SHORT' WHERE tenant_id=? AND id=?",tenant,first.id());
+        assertThat(refresh(t.plusSeconds(86400),facts(t,false)).outcome()).isEqualTo("PROTECTED");
+        assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(first.visitedAt().plusSeconds(7*86400));
+        assertThat(db.queryForObject("SELECT last_valid_visit_at FROM crm_store_ownership WHERE tenant_id=? AND id=?",Timestamp.class,tenant,ownership)).isNull();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND status_code='EFFECTIVE'",Long.class,tenant,store)).isZero();
+        var next=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(2*86400)));
+        submit(next,t.plusSeconds(2*86400+58));
+        assertThat(refresh(t.plusSeconds(3*86400),facts(t,false)).deadline()).isEqualTo(t.plusSeconds(9*86400));
+        assertThat(refresh(t.plusSeconds(9*86400),facts(t,false)).outcome()).isEqualTo("RELEASED");
+    }
     @Test void sourceFailureHoldsAndRecoveryResumesAfterAuthorityReturns(){var c=lifecycle.current(tenant,store);assertThat(transaction(()->lifecycle.hold(c,t.plusSeconds(86400))).holdReason()).isEqualTo("SOURCE_UNAVAILABLE");assertThat(lifecycle.current(tenant,store)).isNotNull();assertThat(refresh(t.plusSeconds(86460),facts(t,false)).outcome()).isEqualTo("RELEASED");}
     @Test void authorizationRevisionInvalidatesPreviouslyReadRecoveryCandidate(){var before=lifecycle.current(tenant,store);var s=scope("crm:store:order-write","1");var c=new OrderAuthorization("55",ownership,UUID.randomUUID().toString());var permit=transaction(()->visits.authorize(s,store,c,t.plusSeconds(60)));assertThat(transaction(()->visits.authorize(s,store,c,t.plusSeconds(120)))).isEqualTo(permit);assertThat(transaction(()->lifecycle.reconcile(before,facts(t,false),t.plusSeconds(86400))).outcome()).isEqualTo("RETRY");}
     @Test void oldCycleOrderCannotProtectThisOwner(){var order=new StoreOrderFacts.Fact("123","999","2",t.plusSeconds(60),1);assertThat(refresh(t.plusSeconds(86400),facts(t,false,order)).outcome()).isEqualTo("RELEASED");assertThat(pool.detail(scope("crm:store:manage","2"),store).cooperationStatus()).isEqualTo("COOPERATED");}
@@ -96,7 +174,7 @@ class StoreLifecycleIntegrationTest {
         var current=lifecycle.current(tenant,store);
         transaction(()->{source.acceptEvidence(evidence,t.plusSeconds(86600));return null;});
         refresh(t.plusSeconds(86600),facts(t,false));
-        assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("INVALID");assertThat(lifecycle.current(tenant,store)).isNull();
+        assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("INVALID");assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(v.visitedAt().plusSeconds(7*86400));
     }
     @Test void objectivePassRiskInvalidationRetryAndAppealShareOneResult(){
         String capture=UUID.randomUUID().toString();var owner=scope("crm:store:visit-write","1");var reviewer=scope("crm:store:visit-review","2");
@@ -114,7 +192,7 @@ class StoreLifecycleIntegrationTest {
         assertThat(invalid.status()).isEqualTo("INVALID");assertThat(invalid.reviewSource()).isEqualTo("RISK");
         assertThat(transaction(()->visits.invalidate(reviewer,store,v.id(),command,t.plusSeconds(1401))).revision()).isEqualTo(invalid.revision());
         assertThat(db.queryForObject("SELECT phase FROM crm_store_summary WHERE tenant_id=? AND store_id=?",String.class,tenant,store)).isEqualTo("FIRST_VISIT");
-        assertThat(db.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Long.class,tenant,store)).isZero();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND status_code='EFFECTIVE'",Long.class,tenant,store)).isZero();
         var event=db.queryForMap("SELECT actor_user_id,reason,before_data,after_data FROM crm_store_event WHERE tenant_id=? AND object_id=? AND event_type='VISIT_INVALIDATED'",tenant,v.id());
         assertThat(event.get("actor_user_id")).isEqualTo("actor-2");assertThat(event.get("reason")).isEqualTo(command.reason());
         assertThat(event.get("before_data").toString()).contains("EFFECTIVE");assertThat(event.get("after_data").toString()).contains("RISK","INVALID");
@@ -184,6 +262,20 @@ class StoreLifecycleIntegrationTest {
         assertThatThrownBy(()->transaction(()->{source().acceptEvidence(wrong,t.plusSeconds(1800));return null;})).hasMessageContaining("身份不一致");
         assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("IN_PROGRESS");
     }
+    @Test void permissionEndReleasesActiveVisitAndDoesNotManufactureCompletedProtection() {
+        String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
+        var deadline=lifecycle.current(tenant,store).deadline();
+        var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,
+            new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),
+            new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,
+            "E1","fixture",1,t.plusSeconds(1800),v.visitedAt(),t.plusSeconds(1200),null,null,null,0,null,null,null,null,false,
+            null,null,null,null,"PERMISSION_LOST");
+        transaction(()->{source().acceptEvidence(evidence,t.plusSeconds(1800));return null;});
+        assertThat(visits.visits(s,store).getFirst().status()).isNotEqualTo("IN_PROGRESS");
+        assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(deadline);
+    }
+
     @Test void submittedResultWithoutCheckoutStillHoldsRecoveryUntilEvidenceArrives(){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
         var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
@@ -198,6 +290,148 @@ class StoreLifecycleIntegrationTest {
         assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(v.visitedAt().plusSeconds(7*86400));
     }
 
+    private StoreWorkService visitService(StorePoiClient poi) {
+        var actor=scope("crm:store:visit-write","1");
+        var refs=mock(StoreReferenceClient.class);
+        when(refs.access(actor.access().action())).thenReturn(actor.access());
+        when(refs.divisions()).thenReturn(actor.catalog());
+        var pools=new StorePoolService(refs,null,pool,poi,null);
+        var policy=mock(StoreVisitPolicyStore.class);
+        when(policy.active(any(),eq(store),any())).thenReturn(new Policy("fixture",100));
+        // Use the same transactional repository boundary as the production Spring bean.
+        var proxy=new org.springframework.aop.framework.ProxyFactory(visits);
+        proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
+                tx.getTransactionManager(),new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
+        return new StoreWorkService(pools,(StoreVisitStore)proxy.getProxy(),lifecycle,null,Clock.fixed(t.plusSeconds(600),ZoneOffset.UTC),policy,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
+    }
+    private StorePoiClient conversionFixture(){
+        var poi=mock(StorePoiClient.class);
+        when(poi.convertGps(tenant,120.1,30.1)).thenAnswer(call->{
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return new NearbyModels.Coordinates(120.1048,30.098,"GCJ02");
+        });
+        return poi;
+    }
+    @Test void wgsStoreUsesOneGcjTargetAcrossArrivalCaptureAndReplay(){
+        db.update("UPDATE crm_store_master SET coordinate_system='WGS84' WHERE tenant_id=? AND id=?",tenant,store);
+        var poi=conversionFixture();
+        var service=visitService(poi);
+        var wrong=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE);
+        assertThatThrownBy(()->service.checkIn(store,wrong)).isInstanceOfSatisfying(com.rigour.shared.core.exception.BusinessException.class,
+                e->assertThat(e.getErrorCode()).isEqualTo(com.rigour.shared.core.api.ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=?",Long.class,tenant)).isZero();
+
+        var arrival=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1048"),new BigDecimal("30.0985"),"GCJ02",BigDecimal.ONE);
+        var visit=service.checkIn(store,arrival);
+        var master=pool.detail(scope("crm:store:visit-write","1"),store);
+        assertThat(master.coordinateSystem()).isEqualTo("WGS84");
+        assertThat(master.longitude()).isEqualByComparingTo("120.1");
+        db.update("UPDATE crm_store_master SET longitude=119 WHERE tenant_id=? AND id=?",tenant,store);
+        clearInvocations(poi);
+        assertThat(service.checkIn(store,arrival).id()).isEqualTo(visit.id());
+        var capture=service.capture(store,visit.id());
+        assertThat(capture.coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(capture.longitude()).isEqualByComparingTo(arrival.longitude());
+        assertThat(capture.latitude()).isEqualByComparingTo("30.098");
+        assertThat(capture.distanceMeters()).isBetween(new BigDecimal("55"),new BigDecimal("56"));
+        verifyNoInteractions(poi);
+
+        // Simulate a pre-upgrade snapshot that only stored the original store point.
+        db.update("UPDATE crm_visit SET store_snapshot=JSON_REMOVE(store_snapshot,'$.gcjLongitude','$.gcjLatitude') WHERE tenant_id=? AND id=?",tenant,visit.id());
+        assertThat(service.capture(store,visit.id())).isEqualTo(capture);
+        verify(poi).convertGps(tenant,120.1,30.1);
+    }
+    @Test void sameWgsHandsetAndStoreAreConvertedOnceForCapture(){
+        db.update("UPDATE crm_store_master SET coordinate_system='WGS84' WHERE tenant_id=? AND id=?",tenant,store);
+        var poi=conversionFixture();
+        var service=visitService(poi);
+        var arrival=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"WGS84",BigDecimal.ONE);
+        var visit=service.checkIn(store,arrival);
+        var capture=service.capture(store,visit.id());
+        assertThat(capture.longitude()).isEqualByComparingTo("120.1048");
+        assertThat(capture.latitude()).isEqualByComparingTo("30.098");
+        assertThat(capture.coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(capture.distanceMeters()).isEqualByComparingTo("0");
+        verify(poi,times(1)).convertGps(tenant,120.1,30.1);
+    }
+    @Test void changingAWgsStoreDuringConversionCannotUseTheOldTarget(){
+        db.update("UPDATE crm_store_master SET coordinate_system='WGS84' WHERE tenant_id=? AND id=?",tenant,store);
+        var poi=mock(StorePoiClient.class);
+        when(poi.convertGps(tenant,120.1,30.1)).thenAnswer(call->{
+            db.update("UPDATE crm_store_master SET longitude=119 WHERE tenant_id=? AND id=?",tenant,store);
+            return new NearbyModels.Coordinates(120.1048,30.098,"GCJ02");
+        });
+        var service=visitService(poi);
+        var arrival=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1048"),new BigDecimal("30.098"),"GCJ02",BigDecimal.ONE);
+        assertThatThrownBy(()->service.checkIn(store,arrival)).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class)
+                .hasMessageContaining("门店定位已变更");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=?",Long.class,tenant)).isZero();
+        // Correction or a failed conversion must not fall back to comparing raw GPS with GCJ.
+        assertThatThrownBy(()->service.checkIn(store,arrival)).isInstanceOf(com.rigour.shared.core.exception.RequestValidationException.class)
+                .hasMessageContaining("坐标转换未完成");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=?",Long.class,tenant)).isZero();
+    }
+    @Test void incompleteHistoricalCoordinateDoesNotBecomeZeroOrTodaysStoreLocation(){
+        var service=visitService(mock(StorePoiClient.class));
+        var arrival=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE);
+        var visit=service.checkIn(store,arrival);
+        db.update("UPDATE crm_visit SET store_snapshot=JSON_OBJECT('name','早期快照','coordinateSystem','WGS84','latitude',30.1) WHERE tenant_id=? AND id=?",tenant,visit.id());
+        assertThatThrownBy(()->service.capture(store,visit.id())).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class)
+                .hasMessageContaining("门店定位快照");
+    }
+    @Test void legacyWgsHandsetKeepsItsRawEvidenceAgainstAGcjStore(){
+        db.update("UPDATE crm_store_master SET longitude=120.1048,latitude=30.098 WHERE tenant_id=? AND id=?",tenant,store);
+        var arrival=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"WGS84",BigDecimal.ONE);
+        var service=visitService(conversionFixture());
+        var visit=service.checkIn(store,arrival);
+        var raw=db.queryForMap("SELECT checkin_longitude,checkin_latitude,checkin_coordinate_system,distance_meters FROM crm_visit WHERE tenant_id=? AND id=?",tenant,visit.id());
+        assertThat(raw.get("checkin_coordinate_system")).isEqualTo("WGS84");
+        assertThat((BigDecimal)raw.get("checkin_longitude")).isEqualByComparingTo(arrival.longitude());
+        assertThat((BigDecimal)raw.get("checkin_latitude")).isEqualByComparingTo(arrival.latitude());
+        assertThat((BigDecimal)raw.get("distance_meters")).isEqualByComparingTo("0");
+        assertThat(service.capture(store,visit.id()).coordinateSystem()).isEqualTo("GCJ02");
+    }
+    @Test void outsideRadiusDiagnosticsCorrelateTheMobileAttemptAndUseOnlyAuthorizedDecisionFields() {
+        var actor = scope("crm:store:visit-write", "1");
+        var policy = new Policy("fixture", 100);
+        var arrival = new BigDecimal("30.1015");
+        String request = "crm-m1b2c3d4-1234abc";
+        var logger = (Logger) LoggerFactory.getLogger(JdbcStoreVisitStore.class);
+        var captured = new ListAppender<ILoggingEvent>();
+        captured.start();
+        logger.addAppender(captured);
+        try {
+            for (String operation : List.of(request, "legacy_unrestricted_text")) {
+                var checkIn = new CheckIn(operation, ownership, new BigDecimal("120.1"), arrival, "GCJ02", BigDecimal.ONE);
+                assertThatThrownBy(() -> transaction(() -> visits.checkIn(actor, store, checkIn, policy, t.plusSeconds(600))))
+                        .isInstanceOfSatisfying(com.rigour.shared.core.exception.BusinessException.class,
+                                e -> assertThat(e.getErrorCode()).isEqualTo(com.rigour.shared.core.api.ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS));
+            }
+            var wrongOwner = scope("crm:store:visit-write", "2");
+            var otherTenant = scope(UUID.randomUUID().toString(), "crm:store:visit-write", "1");
+            var unauthorized = new CheckIn(request, ownership, new BigDecimal("120.1"), arrival, "GCJ02", BigDecimal.ONE);
+            for (var unavailable : List.of(wrongOwner, otherTenant)) {
+                assertThatThrownBy(() -> transaction(() -> visits.checkIn(unavailable, store, unauthorized, policy, t.plusSeconds(600))))
+                        .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+            }
+            assertThat(captured.list).hasSize(2);
+            for (int i = 0; i < 2; i++) {
+                var event = captured.list.get(i);
+                assertThat(event.getMessage()).isEqualTo("CRM_STORE_VISIT_OUTSIDE_RADIUS tenantId={} storeId={} operationId={} distanceMeters={} allowedRadiusMeters={}");
+                var args = event.getArgumentArray();
+                assertThat(args).hasSize(5);
+                assertThat(args[0]).isEqualTo(tenant);
+                assertThat(args[1]).isEqualTo(store);
+                assertThat(args[2]).isEqualTo(i == 0 ? request : null);
+                assertThat((double) args[3]).isCloseTo(166.79, within(0.01));
+                assertThat(args[4]).isEqualTo(100);
+            }
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=?", Long.class, tenant)).isZero();
+        } finally {
+            logger.detachAppender(captured);
+            captured.stop();
+        }
+    }
     @Test void outsideRadiusRejectsWithoutCreatingVisitAndAllowsFreshLocationRetry(){
         var actor=scope("crm:store:visit-write","1");
         var policy=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500);

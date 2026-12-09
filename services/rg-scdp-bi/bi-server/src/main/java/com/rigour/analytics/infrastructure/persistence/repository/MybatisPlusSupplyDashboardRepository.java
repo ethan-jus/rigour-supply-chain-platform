@@ -159,8 +159,9 @@ public class MybatisPlusSupplyDashboardRepository
                 ? List.<com.rigour.hr.api.v1.model.TargetSettingsModels.Target>of()
                 : targets.values(tenantId, YearMonth.of(firstMonth.getYear(), 1).toString(),
                         YearMonth.of(lastMonth.getYear(), 12).toString());
-        var brandGoals = goalValues.stream()
-                .filter(goal -> "CITY".equals(goal.dimensionType()) && "YANGZHANGGUI_SALES_AMOUNT".equals(goal.metric()))
+        var departmentGoals = goalValues.stream()
+                .filter(goal -> "CITY".equals(goal.dimensionType()))
+                .filter(goal -> "RECEIPT_AMOUNT".equals(goal.metric()) || "YANGZHANGGUI_SALES_AMOUNT".equals(goal.metric()))
                 .filter(goal -> {
                     var month = YearMonth.parse(goal.month());
                     return !month.isBefore(firstMonth) && !month.isAfter(lastMonth);
@@ -172,18 +173,22 @@ public class MybatisPlusSupplyDashboardRepository
                         .map(MybatisPlusSupplyDashboardRepository::trend).toList(),
                 mapper.citySalesRanking(tenantId, from, to, region, owner, customer, source).stream()
                         .map(MybatisPlusSupplyDashboardRepository::ranking).toList(),
-                includeReceipts
-                        ? mapper.operatingReceiptDays(tenantId, from, to, region, owner, customer, source).stream()
-                                .map(row -> new CityReceiptDay(text(row, "receiptDay"), text(row, "regionCode"),
-                                        text(row, "regionName"), decimal(row, "receiptAmount"))).toList()
-                        : List.of(),
+                includeReceipts ? operatingReceiptDays(tenantId, filter) : List.of(),
                 comparison || category != null ? null
                         : retention(mapper.customerRetention(tenantId, from, to, region, owner, customer, source)),
                 goalValues.isEmpty() ? List.of() : targets.cityGoals(tenantId, goalValues, region),
-                owner == null && customer == null && source == null && !brandGoals.isEmpty()
-                        ? targets.completions(tenantId, filter, "CITY", brandGoals) : List.of(),
+                owner == null && customer == null && source == null && !departmentGoals.isEmpty()
+                        ? targets.completions(tenantId, filter, "CITY", departmentGoals) : List.of(),
                 mapper.operatingOverviewFreshness(tenantId).stream()
                         .map(MybatisPlusSupplyDashboardRepository::freshness).toList());
+    }
+
+    @Override
+    public List<CityReceiptDay> operatingReceiptDays(String tenantId, SupplyDashboardFilter filter) {
+        return getBaseMapper().operatingReceiptDays(tenantId, local(filter.from()), local(filter.to()),
+                        filter.regionCode(), filter.ownerStaffCode(), filter.customerTypeCode(), filter.sourceSystemCode())
+                .stream().map(row -> new CityReceiptDay(text(row, "receiptDay"), text(row, "regionCode"),
+                        text(row, "regionName"), decimal(row, "receiptAmount"))).toList();
     }
 
     @Override

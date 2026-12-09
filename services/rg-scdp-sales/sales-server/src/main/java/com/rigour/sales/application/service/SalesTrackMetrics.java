@@ -3,6 +3,7 @@ package com.rigour.sales.application.service;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPointView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackLegView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackGapView;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackReferenceView;
 import com.rigour.sales.application.port.out.SalesWorkAttendanceRepository.LocationPointRow;
 import java.time.Duration;
 import java.time.Instant;
@@ -47,6 +48,39 @@ final class SalesTrackMetrics {
         legs.sort(Comparator.comparing(leg -> leg.points().getFirst().clientOccurredAt()));
         gaps.sort(Comparator.comparing(TrackGapView::from));
         return new Result(distance, minutes, available, rejected, List.copyOf(legs), List.copyOf(gaps), List.copyOf(edges));
+    }
+
+    static List<TrackReferenceView> references(List<LocationPointRow> input, Result metrics) {
+        var rows = input.stream().filter(row -> valid(row) && row.accuracyMeters().doubleValue() <= 25)
+                .sorted(Comparator.comparing(LocationPointRow::clientOccurredAt)).toList();
+        var result = new ArrayList<TrackReferenceView>();
+        var path = new ArrayList<TrackPointView>();
+        int legIndex = 0;
+        for (int i = 1; i < rows.size(); i++) {
+            var a = rows.get(i - 1);
+            var b = rows.get(i);
+            var from = a.clientOccurredAt();
+            var to = b.clientOccurredAt();
+            while (legIndex < metrics.legs().size() && metrics.legs().get(legIndex).points().getLast().clientOccurredAt().isBefore(from)) legIndex++;
+            var leg = legIndex < metrics.legs().size() ? metrics.legs().get(legIndex) : null;
+            boolean measured = leg != null && !from.isBefore(leg.points().getFirst().clientOccurredAt())
+                    && !to.isAfter(leg.points().getLast().clientOccurredAt());
+            boolean unsafe = metrics.gaps().stream().anyMatch(g ->
+                    ("IMPLAUSIBLE_SPEED".equals(g.reason()) || "SESSION_BOUNDARY".equals(g.reason()))
+                    && from.isBefore(g.to()) && to.isAfter(g.from()));
+            double elapsed = Duration.between(from, to).toMillis() / 1000.0;
+            double meters = distance(a, b);
+            if (measured || unsafe || resting(a) || resting(b) || a.sessionId() == null || !a.sessionId().equals(b.sessionId())
+                    || elapsed <= 0 || meters / elapsed > 55 || meters < Math.max(10, Math.max(a.accuracyMeters().doubleValue(), b.accuracyMeters().doubleValue()))) {
+                if (path.size() > 1) result.add(new TrackReferenceView(path));
+                path.clear();
+                continue;
+            }
+            if (path.isEmpty()) path.add(view(a));
+            path.add(view(b));
+        }
+        if (path.size() > 1) result.add(new TrackReferenceView(path));
+        return List.copyOf(result);
     }
 
     private static Result legacy(List<LocationPointRow> input, int sampleIntervalSeconds) {
@@ -122,8 +156,9 @@ final class SalesTrackMetrics {
         double total = 0, legDistance = 0;
         LocationPointRow previous = null, vertex = null;
         for (var witness : rows) {
+            if ("APP_NETWORK".equals(witness.source())) continue;
             if (!valid(witness) || witness.accuracyMeters().doubleValue() > 25) {
-                if (!"APP_NETWORK".equals(witness.source())) rejected++;
+                rejected++;
                 boolean coarseVertex = isRouteSource(witness.source())
                         && witness.accuracyMeters() != null && (valid(witness) && witness.accuracyMeters().doubleValue() > 25
                         || "LOW_ACCURACY".equals(witness.qualityStatus()));
@@ -195,7 +230,7 @@ final class SalesTrackMetrics {
     }
 
     private static boolean isRouteSource(String source) {
-        return "APP_GPS".equals(source) || "APP_IOS_LOCATION".equals(source) || "APP_HARMONY_LOCATION".equals(source);
+        return "APP_GPS".equals(source) || "APP_ANDROID_FUSED".equals(source) || "APP_IOS_LOCATION".equals(source) || "APP_HARMONY_LOCATION".equals(source);
     }
 
     private static boolean resting(LocationPointRow point) { return "APP_GPS_STILL".equals(point.source()); }
@@ -243,6 +278,13 @@ final class SalesTrackMetrics {
             return distance(a, b);
         return distance(a.rawLatitude().doubleValue(), a.rawLongitude().doubleValue(),
                 b.rawLatitude().doubleValue(), b.rawLongitude().doubleValue());
+    }
+    static Integer storeDistance(java.math.BigDecimal lngA, java.math.BigDecimal latA,
+                                 java.math.BigDecimal lngB, java.math.BigDecimal latB) {
+        if (lngA == null || latA == null || lngB == null || latB == null
+                || lngA.abs().doubleValue() > 180 || lngB.abs().doubleValue() > 180
+                || latA.abs().doubleValue() > 90 || latB.abs().doubleValue() > 90) return null;
+        return (int)Math.round(distance(latA.doubleValue(), lngA.doubleValue(), latB.doubleValue(), lngB.doubleValue()));
     }
     private static double distance(double latA, double lngA, double latB, double lngB) {
         double dy = Math.toRadians(latB - latA);

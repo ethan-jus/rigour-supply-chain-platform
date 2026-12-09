@@ -99,6 +99,10 @@ class EnvironmentConfigurationTest {
             assertFalse(text.contains("192.168.12.7"));
             assertFalse(text.contains("82.157.4.176"));
             var env = load(resource, "prod");
+            if (resource.toString().contains("rg-scdp-crm")) {
+                assertEquals("true", env.getProperty("rigour.crm.store-lifecycle.enabled"),
+                        "生产门店保护期到期后须由现有任务主动核验归属");
+            }
             assertEquals("nacos:8848", env.getProperty("spring.cloud.nacos.server-addr"));
             assertThrows(IllegalArgumentException.class, () -> env.getProperty("spring.cloud.nacos.password"));
             if (!resource.toString().contains("gateway-server")) {

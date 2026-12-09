@@ -55,6 +55,8 @@ public interface SalesWorkVisitRepository {
                           BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters,
                           BigDecimal distanceToTargetMeters, String evidenceStatus);
 
+    int interruptVisit(UUID tenant, UUID profile, UUID visit, Instant at);
+
     int checkOutVisit(UUID tenantId, UUID salesProfileId, UUID visitId, Instant checkedOutAt);
 
     /** 拜访结果采集（接触结果/KP/电话/意向/备注）；只允许本人更新自己的拜访。 */
@@ -64,6 +66,9 @@ public interface SalesWorkVisitRepository {
     Optional<VisitTargetSnapshot> findTargetSnapshot(UUID tenantId, UUID visitId);
 
     List<VisitTargetSnapshot> findTargetSnapshots(UUID tenantId, List<UUID> visitIds);
+
+    record RecordedAction(UUID visitId, com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackVisitAction action) {}
+    List<RecordedAction> findWorkDayActions(UUID tenantId, UUID salesProfileId, UUID workDayId);
 
     List<VisitCheckpointSnapshot> findCheckpoints(UUID tenantId, UUID visitId);
 

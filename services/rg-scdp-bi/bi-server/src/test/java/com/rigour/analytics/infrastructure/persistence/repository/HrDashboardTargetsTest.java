@@ -79,6 +79,7 @@ class HrDashboardTargetsTest {
         assertThat(goals).hasSize(2);
         assertThat(goals.getFirst().salesTarget()).isZero();
         assertThat(goals.getLast().salesTarget()).isEqualByComparingTo("321.25");
+        when(mapper.salesSettlementReady("T")).thenReturn(true);
         when(mapper.targetCityAmounts(any(), any(), any(), any())).thenReturn(List.of(
                 Map.of("dimensionCode", "BJ", "metricCode", "SALES_AMOUNT", "actualValue", new BigDecimal("160.625")),
                 Map.of("dimensionCode", "BJ", "metricCode", "RECEIPT_AMOUNT", "actualValue", new BigDecimal("50"))));
@@ -97,6 +98,8 @@ class HrDashboardTargetsTest {
                         null);
         var actual = targets.completions("T", filter, "CITY", values);
         assertThat(actual).hasSize(5);
+        assertThat(actual).filteredOn(t -> t.metricCode().equals("RECEIPT_AMOUNT")).singleElement()
+                .satisfies(t -> assertThat(t.actualValue()).isEqualByComparingTo("50"));
         assertThat(actual)
                 .filteredOn(t -> t.metricCode().equals("SALES_AMOUNT"))
                 .singleElement()

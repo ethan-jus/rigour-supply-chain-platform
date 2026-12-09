@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.rigour.analytics.BiApplication;
 import com.rigour.analytics.api.v1.model.SupplyDashboardDataTrustView;
 import com.rigour.analytics.api.v1.model.SupplyDashboardFilterOptionsView;
+import com.rigour.analytics.api.v1.AnalyticsSupplyDashboardApi.OverviewProjection;
 import com.rigour.analytics.api.v1.model.SupplyDashboardOverviewView;
 import com.rigour.analytics.api.v1.model.SupplyDashboardReconciliationView;
 import com.rigour.analytics.api.v1.model.SupplyDashboardRefreshCommand;
@@ -224,6 +225,20 @@ class SupplyDashboardQueryServiceTest {
                 .contains("snapshot.attribution_state='FROZEN'")
                 .contains("snapshot.employee_code")
                 .doesNotContain("bi_customer_dim");
+    }
+
+    @Test
+    void cityCashCardAndTrendIncludePendingReceiptsInBothPeriods() {
+        var store = new FakeStore();
+        var service = new SupplyDashboardQueryService(store, Clock.fixed(NOW, ZoneOffset.UTC), scopes());
+        com.rigour.analytics.TestRoleScope.set(caller("analytics:dashboard:read"));
+        for (var projection : List.of(OverviewProjection.CITY, OverviewProjection.CITY_COMPARISON)) {
+            var view = service.overview(NOW.minusSeconds(86400), NOW, "CQ", null, null, null, null, projection);
+            assertThat(view.metrics()).filteredOn(card -> card.metricCode().equals("receipt_amount"))
+                    .singleElement().satisfies(card -> assertThat(card.value()).isEqualByComparingTo("22794.74"));
+            assertThat(view.collectionTrend()).singleElement().satisfies(day ->
+                    assertThat(day.value()).isEqualByComparingTo("22794.74"));
+        }
     }
 
     @Test
@@ -723,6 +738,18 @@ class SupplyDashboardQueryServiceTest {
     }
 
     private static final class FakeStore implements SupplyDashboardStore {
+        @Override
+        public BoardOverviewData boardOverview(String tenantId, SupplyDashboardFilter filter, boolean city, boolean comparison) {
+            return new BoardOverviewData(overview(tenantId, filter).sales(), List.of(), List.of(), List.of(),
+                    List.of(), List.of(), null, List.of());
+        }
+
+        @Override
+        public List<CityReceiptDay> operatingReceiptDays(String tenantId, SupplyDashboardFilter filter) {
+            return List.of(new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("22572.44")),
+                    new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("222.30")));
+        }
+
         int peopleSnapshotCalls;
         @Override
         public OperatingAnalysisData operatingAnalysis(

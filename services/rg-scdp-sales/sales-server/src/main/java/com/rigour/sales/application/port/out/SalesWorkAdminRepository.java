@@ -13,6 +13,8 @@ import java.util.UUID;
  */
 public interface SalesWorkAdminRepository {
 
+    boolean updatePunchPhotoRule(UUID tenantId, String policyCode, boolean checkIn, boolean checkOut, long revision);
+
     java.util.List<FieldPolicyVersionView> fieldPolicies(UUID tenantId);
 
     IdentityBindingRow upsertIdentityBinding(UUID tenantId, UUID platformUserId, UUID employeeId,
