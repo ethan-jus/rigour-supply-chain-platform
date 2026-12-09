@@ -7,11 +7,11 @@ import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 
 public record StorefrontPhoto(String mediaType, byte[] bytes) {
-    public static final int MAX_BYTES = 8 * 1024 * 1024;
+    public static final int MAX_BYTES = 16 * 1024 * 1024 - 1;
 
     public static StorefrontPhoto fromUpload(byte[] bytes) {
         if (bytes.length == 0 || bytes.length > MAX_BYTES)
-            throw new RequestValidationException("门头照片不能为空且不能超过 8 MB");
+            throw new RequestValidationException("请选择非空且小于 16 MB 的门头照片");
         try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) throw new RequestValidationException("请选择 JPEG 或 PNG 门头照片");

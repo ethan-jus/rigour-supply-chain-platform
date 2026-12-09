@@ -1,9 +1,10 @@
 import sys
 import unittest
 from pathlib import Path
+from importlib.util import find_spec
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "main/resources/ocr"))
-from storefront import decide
+from storefront import Word, decide, matches_layout, read_emblem
 
 
 class StorefrontNameTest(unittest.TestCase):
@@ -32,3 +33,55 @@ class StorefrontNameTest(unittest.TestCase):
         for name in ("张三台球俱乐部（万达店）（万达店）", "张三台球俱乐部）（万达店"):
             self.assertEqual(decide(name, sign)[0], "INVALID_NAME")
         self.assertNotEqual(decide("张三台球俱乐部（李四台球馆）", sign)[0], "MATCH")
+
+    def test_stylized_brand_requires_every_visible_glyph_and_independent_confirmation(self):
+        words = [Word("星河", .99, 10, 30, 109, 86), Word("7", .99, 112, 44, 145, 73),
+                 Word("站", .74, 149, 30, 201, 86), Word("棋牌", .99, 208, 33, 241, 55),
+                 Word("台球", .99, 208, 58, 241, 80)]
+        paper = lambda x, y: (222, 225, 233)
+        for name in ("星河7站", "星河7站棋牌台球", "星河7站台球"):
+            self.assertTrue(matches_layout(name, words, paper, lambda w: w == words[2]), name)
+        self.assertFalse(matches_layout("星河7站", words, paper, lambda w: False))
+        for name in ("星河9站", "星河站", "星河7", "7站", "星河7站便利店"):
+            self.assertFalse(matches_layout(name, words, paper, lambda w: True), name)
+        self.assertFalse(matches_layout("星河7站", words[:1]+words[2:], paper, lambda w: True))
+
+    def test_aligned_letters_on_different_shops_do_not_form_a_name(self):
+        words = [Word("春江", .99, 10, 20, 110, 70), Word("楼", .99, 135, 20, 188, 70)]
+        plain = lambda x, y: (222, 222, 222)
+        def two_fascias(x, y):
+            if x > 123 and 20 <= y <= 70:
+                return (52, 52, 52)
+            return plain(x, y)
+        self.assertTrue(matches_layout("春江楼", words, plain, lambda w: False))
+        self.assertFalse(matches_layout("春江楼", words, two_fascias, lambda w: True))
+        self.assertTrue(matches_layout("春江楼", [w.transposed() for w in words], plain, lambda w: False))
+
+    def test_reread_cannot_override_generic_names_or_conflicting_branches(self):
+        self.assertEqual(decide("棋牌", [("棋牌", .99, 80)], lambda _: True)[0], "INVALID_NAME")
+        sign = [("星河7站", .99, 80), ("育才店", .99, 44)]
+        self.assertEqual(decide("星河7站（万达店）", sign, lambda _: True)[0], "MISMATCH")
+        self.assertEqual(decide("星河站", [("星河站", .99, 80)], lambda _: False)[0], "UNREADABLE")
+
+    @unittest.skipUnless(find_spec("cv2") and find_spec("PIL"), "requires the storefront OCR environment")
+    def test_number_in_round_logo_needs_two_matching_reads(self):
+        from PIL import Image, ImageDraw
+        from types import SimpleNamespace
+        band = Image.new("RGB", (500, 160), "white")
+        ImageDraw.Draw(band).ellipse((205, 34, 295, 124), fill="black")
+        def read_logo(answers):
+            reads = iter(answers)
+            def engine(_image, *, use_det, use_cls):
+                if use_det:
+                    return SimpleNamespace(txts=())
+                text, score = next(reads)
+                return SimpleNamespace(txts=(text,), scores=(score,))
+            return read_emblem(band, engine, 100, 40)
+        verified = read_logo([("7", .999), ("7", .999)])
+        self.assertEqual([w.text for w in verified], ["7"])
+        self.assertLess(verified[0].left, 350)
+        self.assertGreater(verified[0].right, 350)
+        self.assertFalse(read_logo([("7", .999), ("1", .999)]))
+        self.assertFalse(read_logo([("7", .85)]))
+        ImageDraw.Draw(band).ellipse((80, 34, 170, 124), fill="black")
+        self.assertFalse(read_logo([]))

@@ -71,6 +71,7 @@ public final class StoreModels {
     public record BusinessStatusChange(String requestId,long revision,String status,String reason,boolean management) {}
     public record BusinessStatusUpdate(String status,String reason) {}
     public record Resubmit(long revision, LeadCommand proposal) {}
+    public record StorefrontReviewRequest(String requestId, long revision) {}
     public record Location(String areaCode, BigDecimal longitude, BigDecimal latitude, String coordinateSystem) {}
     public record Poi(String id, String name, String address, String publicPhone, String typeCode,
             String areaCode, BigDecimal longitude, BigDecimal latitude) {}
@@ -90,6 +91,12 @@ public final class StoreModels {
     public record Lead(String id, String name, String address, String areaCode,
             BigDecimal longitude, BigDecimal latitude, String status, Instant submittedAt,
             Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto) {
+        public static final String SIGN_CHECKER = "STORE_SIGN_CHECK";
+
+        public boolean isStorefrontReviewAvailable() {
+            return hasStorefrontPhoto && "REJECTED".equals(status) && SIGN_CHECKER.equals(reviewerUserId);
+        }
+
         public Lead withReviewReason(String reason) {
             return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reason,resultStoreId,
                     revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto);

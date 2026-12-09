@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.application.port.out.StoreReferenceClient;
 import com.rigour.merchant.application.service.StorePoolService;
 import com.rigour.merchant.api.StoreLeadPhotoController;
+import com.rigour.merchant.api.StorePoolController;
+import com.rigour.merchant.infrastructure.integration.LocalStorefrontRecognition;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import tools.jackson.databind.ObjectMapper;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -15,6 +19,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.application.service.StoreScope;
@@ -38,7 +43,7 @@ import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.*;
 
 class JdbcStorePoolStoreTest {
-    static final MySQLContainer<?> MYSQL=new MySQLContainer<>("mysql:8.4");
+    static final MySQLContainer<?> MYSQL=new MySQLContainer<>("mysql:8.4").withCommand("--max-allowed-packet=64M");
     static JdbcTemplate jdbc;
     static JdbcStorePoolStore store;
     static TransactionTemplate tx;
@@ -473,13 +478,13 @@ class JdbcStorePoolStoreTest {
         assertThatThrownBy(()->inTx(()->submitRecognized(scope,new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),"456",c.storeTypeCode(),c.coordinateSystem()))))
                 .isInstanceOf(StateConflictException.class);
     }
-    @Test void failedPhotoGateDoesNotPersistEvenALeadAndSuccessfulRetryIsIdempotent() {
+    @Test void invalidSubmissionStaysEditableAndSuccessfulRetryIsIdempotent() {
         var scope=national("crm:lead:create","2");
         var command=new LeadCommand(UUID.randomUUID().toString(),"张三台球俱乐部（万达店）","万达广场三层302号","330105",new BigDecimal("120.2"),new BigDecimal("30.2"),null,"POI_080113","GCJ02");
         var photo=new StorefrontPhoto("image/png",new byte[]{1,2,3});
         assertThatThrownBy(()->inTx(()->store.submit(scope,command,photo,null))).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->inTx(()->store.submit(scope,command,null,MATCHED))).isInstanceOf(RequestValidationException.class);
-        for (Decision decision : List.of(Decision.MISMATCH,Decision.UNREADABLE,Decision.INVALID_NAME,Decision.UNAVAILABLE)) {
+        for (Decision decision : List.of(Decision.INVALID_NAME,Decision.UNAVAILABLE)) {
             assertThatThrownBy(()->inTx(()->store.submit(scope,command,photo,new Result(decision,"请核对门头"))))
                     .isInstanceOf(RequestValidationException.class);
         }
@@ -497,6 +502,9 @@ class JdbcStorePoolStoreTest {
         var rejected=inTx(()->store.submit(publicReader,duplicate,photo,match));
         assertThat(rejected.status()).isEqualTo("REJECTED");
         assertThat(rejected.reviewReason()).contains("已经存在","公海");
+        assertThat(rejected.isStorefrontReviewAvailable()).isFalse();
+        assertThatThrownBy(() -> inTx(() -> store.requestStorefrontReview(publicReader, rejected.id(),
+                new StorefrontReviewRequest(UUID.randomUUID().toString(), rejected.revision())))).isInstanceOf(StateConflictException.class);
         assertThat(rejected.resultStoreId()).isNull();
         claim(approved.resultStoreId(),hangzhou("crm:pool:claim","3"));
         var again=new LeadCommand(UUID.randomUUID().toString(),command.name(),command.address(),command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
@@ -511,6 +519,81 @@ class JdbcStorePoolStoreTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isOne();
         var neighbour=new LeadCommand(UUID.randomUUID().toString(),"李四台球俱乐部","万达广场三层301号",command.areaCode(),command.longitude(),command.latitude(),null,command.storeTypeCode(),command.coordinateSystem());
         assertThat(inTx(()->store.submit(scope,neighbour,photo,match)).status()).isEqualTo("APPROVED");
+    }
+
+    @Test void onlySubmitterCanSendAFailedSignToReviewWithItsOriginalEvidence() {
+        var creator = hangzhou("crm:lead:create","2");
+        var reviewer = national("crm:lead:review","1");
+        var photo = new StorefrontPhoto("image/png", new byte[]{1,2,3});
+        var c = new LeadCommand(UUID.randomUUID().toString(),"光年8号","登云路19号","330105",
+                BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var rejected = inTx(() -> store.submit(creator,c,photo,new Result(Decision.UNREADABLE,"招牌文字未能完整核对")));
+        assertThat(rejected.isStorefrontReviewAvailable()).isTrue();
+        assertThat(new ObjectMapper().valueToTree(rejected).get("storefrontReviewAvailable").asBoolean()).isTrue();
+        assertThat(inTx(() -> store.submit(creator,c,photo,MATCHED))).isEqualTo(rejected);
+        assertThat(store.leads(reviewer,true,1,20,null,null).items()).isEmpty();
+        var id = rejected.id();
+        var request = new StorefrontReviewRequest(UUID.randomUUID().toString(),rejected.revision());
+        assertThatThrownBy(() -> inTx(() -> store.requestStorefrontReview(hangzhou("crm:lead:create","3"),id,request)))
+                .isInstanceOf(AuthorizationDeniedException.class);
+        assertThatThrownBy(() -> inTx(() -> store.requestStorefrontReview(creator,id,
+                new StorefrontReviewRequest(UUID.randomUUID().toString(),1)))).isInstanceOf(StateConflictException.class);
+        var pending = inTx(() -> store.requestStorefrontReview(creator,id,request));
+        assertThat(pending.isStorefrontReviewAvailable()).isFalse();
+        assertThat(pending.reviewReason()).contains("申请门头人工审核","招牌文字未能完整核对");
+        assertThat(store.leads(reviewer,true,1,20,null,null).items()).containsExactly(pending);
+        assertThat(store.storefrontPhoto(reviewer,id).bytes()).containsExactly(photo.bytes());
+        assertThat(inTx(() -> store.requestStorefrontReview(creator,id,request))).isEqualTo(pending);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND event_type='SIGN_REVIEW_REQUESTED'",Integer.class,tenant)).isOne();
+        var returned = inTx(() -> store.review(reviewer,id,new Review(UUID.randomUUID().toString(),pending.revision(),false,"请补拍")));
+        assertThat(returned.isStorefrontReviewAvailable()).isFalse();
+        var change = new Resubmit(returned.revision(),new LeadCommand(UUID.randomUUID().toString(),c.name(),c.address(),
+                c.areaCode(),c.longitude(),c.latitude(),null,c.storeTypeCode(),"GCJ02"));
+        var failedAgain = inTx(() -> store.resubmit(creator,id,change,null,false,new Result(Decision.MISMATCH,"所填店名与照片不一致")));
+        var second = inTx(() -> store.requestStorefrontReview(creator,id,
+                new StorefrontReviewRequest(UUID.randomUUID().toString(),failedAgain.revision())));
+        assertThat(second.reviewReason()).contains("所填店名与照片不一致");
+        var approved = inTx(() -> store.review(reviewer,id,new Review(UUID.randomUUID().toString(),second.revision(),true,"已核对原图和门牌")));
+        assertThat(approved.resultStoreId()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isOne();
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="CRM_STOREFRONT_SAMPLE_PHOTO",matches=".+")
+    void suppliedPhotoRunsThroughRealOcrAdmissionAndManualReviewHttpEndpoints() throws Exception {
+        byte[] bytes = Files.readAllBytes(Path.of(System.getenv("CRM_STOREFRONT_SAMPLE_PHOTO")));
+        String name = Objects.requireNonNull(System.getenv("CRM_STOREFRONT_SAMPLE_NAME"));
+        var creator = hangzhou("crm:lead:create","2");
+        var reviewer = national("crm:lead:review","1");
+        var refs = mock(StoreReferenceClient.class);
+        when(refs.access("crm:lead:create")).thenReturn(creator.access());
+        when(refs.access("crm:lead:review")).thenReturn(reviewer.access());
+        when(refs.divisions()).thenReturn(CATALOG);
+        when(refs.storeTypeCodes(tenant)).thenReturn(Set.of("POI_080113"));
+        var mapper = new ObjectMapper();
+        var ocr = new LocalStorefrontRecognition(mapper,System.getenv().getOrDefault("RIGOUR_STOREFRONT_OCR_PYTHON","python3"));
+        var service = new StorePoolService(refs,null,store,null,null,ocr);
+        var mvc = MockMvcBuilders.standaloneSetup(new StoreLeadPhotoController(service,mapper),new StorePoolController(service)).build();
+        var file = new MockMultipartFile("file","sign","application/octet-stream",bytes);
+        String base = "/api/v1/crm/stores/leads";
+        var c = new LeadCommand(UUID.randomUUID().toString(),name,"登云路19号","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var confirmed = mapper.readTree(mvc.perform(multipart(base+"/with-photo").file(file).param("command",mapper.writeValueAsString(c)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
+        assertThat(confirmed.get("status").asString()).isEqualTo("APPROVED");
+        assertThat(store.storefrontPhoto(creator,confirmed.get("id").asString()).bytes()).isEqualTo(bytes);
+        var different = new LeadCommand(UUID.randomUUID().toString(),"别家快递站","登云路29号",c.areaCode(),c.longitude(),c.latitude(),null,c.storeTypeCode(),c.coordinateSystem());
+        var rejected = mapper.readTree(mvc.perform(multipart(base+"/with-photo").file(file).param("command",mapper.writeValueAsString(different)))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
+        assertThat(rejected.get("storefrontReviewAvailable").asBoolean()).isTrue();
+        String id = rejected.get("id").asString();
+        var appeal = new StorefrontReviewRequest(UUID.randomUUID().toString(),rejected.get("revision").asLong());
+        var pending = mapper.readTree(mvc.perform(post(base+"/"+id+"/storefront-review").contentType("application/json")
+                .content(mapper.writeValueAsBytes(appeal))).andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
+        assertThat(pending.get("status").asString()).isEqualTo("PENDING_REVIEW");
+        assertThat(store.leads(reviewer,true,1,20,null,null).items()).extracting(Lead::id).containsExactly(id);
+        assertThat(store.storefrontPhoto(reviewer,id).bytes()).isEqualTo(bytes);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isOne();
     }
 
     @Test void storefrontPhotoTravelsWithProposalAndOnlyVisibleReviewersCanReadIt() throws Exception {
