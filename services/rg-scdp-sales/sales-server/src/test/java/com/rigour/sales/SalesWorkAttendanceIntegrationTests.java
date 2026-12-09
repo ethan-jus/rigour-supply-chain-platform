@@ -177,6 +177,88 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
         clear.invoke(null);
     }
 
+    @Autowired private com.rigour.sales.infrastructure.persistence.JdbcPunchDeviceReview deviceReview;
+    @Autowired private com.rigour.sales.application.port.out.SalesWorkAttendanceRepository punchStore;
+    @Autowired private com.rigour.sales.application.service.SalesFieldworkReviewService reviews;
+    @Autowired private com.rigour.sales.application.port.out.SalesFieldworkEvidenceRepository deviceEvidence;
+
+    private UUID observe(UUID employee, UUID profile, String instance, Instant at) {
+        UUID day=UUID.randomUUID(), punch=UUID.randomUUID();
+        var date=at.atZone(java.time.ZoneId.of("Asia/Shanghai")).minusHours(4).toLocalDate();
+        punchStore.insertWorkDay(day,tenantId,employee,profile,date,"Asia/Shanghai",policyVersionId,at);
+        punchStore.insertPunchEvent(punch,tenantId,day,"CHECK_IN",punch.toString(),at,at,null,null,null,
+                com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.punchHash(instance,null),"ONLINE",policyVersionId,false,null);
+        return punch;
+    }
+
+    private void evaluateDevices() { while(deviceReview.next()) { /* drain committed punches */ } }
+
+    @Test void crossedDeviceCreatesPrivateEvidenceWhileBothPunchesSucceedAndReplayOnce() {
+        String phoneOne="app-crm-testphone-001",phoneTwo="app-crm-testphone-002",replacement="app-crm-testphone-003";
+        UUID otherProfile=UUID.randomUUID(),otherEmployee=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO sales_profile(id,tenant_id,employee_id,sales_no,status,effective_from,created_at,updated_at)
+                VALUES (?,?,?,'S-TEST-002','ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP(),UTC_TIMESTAMP())
+                """,bin(otherProfile),bin(tenantId),bin(otherEmployee));
+        Instant now=Instant.now();
+        observe(employeeId,profileId,phoneOne,now.minusSeconds(259200));
+        observe(otherEmployee,otherProfile,phoneTwo,now.minusSeconds(259140));
+        evaluateDevices();
+        assertThat(deviceEvidence.currentUsual(tenantId,profileId)).isEmpty();
+        observe(employeeId,profileId,phoneOne,now.minusSeconds(172800));
+        UUID otherAnchor=observe(otherEmployee,otherProfile,phoneTwo,now.minusSeconds(172740));
+        evaluateDevices();
+        String expected=deviceEvidence.currentUsual(tenantId,profileId).orElseThrow();
+        String other=deviceEvidence.currentUsual(tenantId,otherProfile).orElseThrow();
+        assertThat(expected).isNotEqualTo(other);
+        var fix=new LocationEvidence(BigDecimal.valueOf(116.3),BigDecimal.valueOf(39.9),BigDecimal.TEN,"APP_NATIVE");
+        var in=new CheckInCommand("crossed",phoneTwo,now,fix,null,"ONLINE");
+        var day=attendanceService.checkIn(in);
+        assertThat(day.status()).isEqualTo("ACTIVE");
+        assertThat(attendanceService.checkIn(in).id()).isEqualTo(day.id());
+        var out=new CheckOutCommand("new-device",now,fix,null,"ONLINE",replacement);
+        assertThat(attendanceService.checkOut(day.id(),out).status()).isEqualTo("FINISHED");
+        assertThat(attendanceService.checkOut(day.id(),out).id()).isEqualTo(day.id());
+        evaluateDevices();
+        var events=deviceEvidence.devices(tenantId,profileId,day.id());
+        assertThat(events).extracting(e->e.reviewState()).containsExactly("DEVICE_OTHER_OWNER","DEVICE_UNUSUAL");
+        assertThat(events.getFirst().expectedNumber()).isEqualTo(expected);
+        assertThat(events.getFirst().installationReference()).isEqualTo(other);
+        assertThat(deviceEvidence.punch(tenantId,events.getFirst().eventId()).orElseThrow().related()).isEqualTo(otherAnchor);
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE tenant_id=? AND kind LIKE 'DEVICE_%'",tenantId)).isEqualTo(2);
+        assertThat(reviews.own(day.businessDate())).isEmpty();
+        var id=UUID.fromString(jdbc.queryForObject("SELECT BIN_TO_UUID(id) FROM sales_fieldwork_case WHERE tenant_id=? AND kind='DEVICE_OTHER_OWNER'",String.class,bin(tenantId)));
+        assertThatThrownBy(()->reviews.statement(id,new com.rigour.sales.api.v1.model.SalesFieldworkReviewModels.Statement("hidden","说明")))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThatThrownBy(()->deviceReview.confirm(tenantId,profileId,events.getFirst().eventId(),userId,"换机核实",expected))
+                .hasMessageContaining("其他常用人");
+        deviceReview.confirm(tenantId,profileId,events.get(1).eventId(),userId,"已核实新机",expected);
+        deviceReview.confirm(tenantId,profileId,events.get(1).eventId(),userId,"已核实新机",expected);
+        assertThat(deviceEvidence.currentUsual(tenantId,profileId)).contains(events.get(1).installationReference());
+        assertThat(deviceEvidence.devices(tenantId,profileId,day.id()).get(1).expectedNumber()).isEqualTo(expected);
+        assertThat(deviceEvidence.punch(UUID.randomUUID(),events.getFirst().eventId())).isEmpty();
+    }
+
+    @Test void unboundAccountsSharingAnInstallationOnTheSameDayAreFlagged() {
+        UUID otherProfile=UUID.randomUUID(),otherEmployee=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO sales_profile(id,tenant_id,employee_id,sales_no,status,effective_from,created_at,updated_at)
+                VALUES (?,?,?,'S-SHARED','ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP(),UTC_TIMESTAMP())
+                """,bin(otherProfile),bin(tenantId),bin(otherEmployee));
+        Instant at=Instant.parse("2026-11-30T05:00:00Z");
+        String shared="app-crm-testphone-shared";
+        UUID first=observe(otherEmployee,otherProfile,shared,at);
+        UUID second=observe(employeeId,profileId,shared,at.plusSeconds(10));
+        evaluateDevices();
+        var row=deviceEvidence.punch(tenantId,second).orElseThrow();
+        assertThat(row.related()).isEqualTo(first);
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE tenant_id=? AND kind='DEVICE_SHARED'",tenantId)).isOne();
+        observe(employeeId,profileId,shared,at.plusSeconds(86400));
+        evaluateDevices();
+        assertThat(deviceEvidence.currentUsual(tenantId,profileId)).isEmpty();
+        assertThat(deviceEvidence.currentUsual(tenantId,otherProfile)).isEmpty();
+    }
+
     @Test
     void confirmedRevocationBlocksCheckoutUntilRecoveryAndLateReplayKeepsOriginalTimes() {
         var at = Instant.now();

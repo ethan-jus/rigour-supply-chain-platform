@@ -106,7 +106,10 @@ public final class SalesWorkApiModels {
 
     public record CheckOutCommand(
             String idempotencyKey, Instant clientOccurredAt, LocationEvidence location,
-            String deviceIdHash, String networkType) {
+            String deviceIdHash, String networkType, @JsonInclude(JsonInclude.Include.NON_NULL) String clientInstanceId) {
+        public CheckOutCommand(String key, Instant at, LocationEvidence location, String device, String network) {
+            this(key, at, location, device, network, null);
+        }
     }
 
     public record InterruptionCommand(

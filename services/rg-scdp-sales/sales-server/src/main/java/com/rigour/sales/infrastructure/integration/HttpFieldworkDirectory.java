@@ -21,7 +21,7 @@ import java.util.*;
 public class HttpFieldworkDirectory implements FieldworkDirectory {
     private final RestClient client;
     private final TrustedContextSigner signer;
-    private final URI org, crm;
+    private final URI org, crm, deviceLogins;
 
     public HttpFieldworkDirectory(
             TrustedContextSigner signer,
@@ -29,6 +29,7 @@ public class HttpFieldworkDirectory implements FieldworkDirectory {
             @Value(
                             "${rigour.sales.identity.hr-base-url:${HR_PAYROLL_BASE_URL:http://rigour-hr-payroll-service}}")
                     String hr,
+            @Value("${rigour.sales.identity.iam-base-url:${IAM_BASE_URL:http://rigour-tenant-iam-service}}") String iam,
             @Value("${rigour.crm.base-url:http://rigour-merchant-crm-service}") String crm) {
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(2));
@@ -36,6 +37,7 @@ public class HttpFieldworkDirectory implements FieldworkDirectory {
         this.client = builder.requestFactory(factory).build();
         this.signer = signer;
         this.org = URI.create(hr.replaceAll("/+$", "") + "/internal/v1/hr/fieldwork/organization");
+        this.deviceLogins = URI.create(iam.replaceAll("/+$", "") + "/internal/v1/iam/workbench-device-logins");
         this.crm = URI.create(crm.replaceAll("/+$", "") + "/internal/v1/crm/fieldwork/sources");
     }
 
@@ -52,6 +54,12 @@ public class HttpFieldworkDirectory implements FieldworkDirectory {
                 "hr:employee:identity-read",
                 codes,
                 new ParameterizedTypeReference<>() {});
+    }
+
+    @Override
+    public List<com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginEvent> deviceLogins(UUID tenant,
+            com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery query) {
+        return post(tenant,deviceLogins,"iam:workbench:device-history",query,new ParameterizedTypeReference<>() {});
     }
 
     public Map<String, String> salesDepartments(UUID tenant) {

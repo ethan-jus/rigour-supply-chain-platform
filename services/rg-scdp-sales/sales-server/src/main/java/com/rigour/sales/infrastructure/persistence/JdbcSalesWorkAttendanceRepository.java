@@ -164,8 +164,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
                 INSERT INTO sales_punch_event
                     (id, tenant_id, work_day_id, event_type, device_event_id, client_occurred_at,
                      server_received_at, longitude, latitude, accuracy_meters, device_id_hash,
-                     network_type, evidence_status, policy_version_id, photo_required, photo_object_key, photo_media_type, photo_sha256, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
+                     network_type, evidence_status, policy_version_id, photo_required, photo_object_key, photo_media_type, photo_sha256, device_review_state, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(6))
                 """,
                 bin(id),
                 bin(tenantId),
@@ -180,7 +180,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
                 deviceIdHash,
                 networkType,
                 bin(policyVersionId), photoRequired, photo == null ? null : photo.objectKey(),
-                photo == null ? null : photo.mediaType(), photo == null ? null : photo.sha256());
+                photo == null ? null : photo.mediaType(), photo == null ? null : photo.sha256(),
+                com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.collected(deviceIdHash) ? "PENDING" : null);
     }
 
     @Override

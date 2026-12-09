@@ -10,7 +10,11 @@ public interface NativeAppAuthentication {
 
     record LoginCommand(String clientId, String redirectUri, String codeChallenge,
             String codeChallengeMethod, String state, String username, char[] password,
-            String tenantCode, String deviceName, byte[] userAgentHash, byte[] ipAddress) {
+            String tenantCode, String deviceName, String clientInstanceId, byte[] userAgentHash, byte[] ipAddress) {
+        public LoginCommand(String clientId, String redirectUri, String codeChallenge, String codeChallengeMethod,
+                String state, String username, char[] password, String tenantCode, String deviceName, byte[] agent, byte[] ip) {
+            this(clientId, redirectUri, codeChallenge, codeChallengeMethod, state, username, password, tenantCode, deviceName, null, agent, ip);
+        }
         @Override
         public String toString() { return "NativeAppLoginCommand[redacted]"; }
     }

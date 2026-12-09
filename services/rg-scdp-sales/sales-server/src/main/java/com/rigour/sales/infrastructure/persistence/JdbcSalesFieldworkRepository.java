@@ -46,14 +46,27 @@ public class JdbcSalesFieldworkRepository implements SalesFieldworkRepository {
             SELECT c.tenant_id,c.work_day_id,COUNT(*) pending_count FROM sales_fieldwork_case c
             JOIN sales_work_day reviewed_day ON reviewed_day.tenant_id=c.tenant_id AND reviewed_day.id=c.work_day_id
             WHERE c.tenant_id=? AND reviewed_day.business_date=? AND c.status IN ('OPEN','AWAITING_STATEMENT','EXPLAINED')
+            %s
             GROUP BY c.tenant_id,c.work_day_id
         ) review ON review.tenant_id=d.tenant_id AND review.work_day_id=d.id
         WHERE p.tenant_id=? AND p.status='ACTIVE' 
         """;
     record Filter(String sql,List<Object> args) {}
+    private static final String AUTOMATIC_DEVICE_KINDS = "('DEVICE_OTHER_OWNER','DEVICE_SHARED','DEVICE_UNUSUAL')";
+    private static String deviceVisibility(Access access,String alias,List<Object> args) {
+        if(access.all()) return "1=1";
+        if(access.employeeCodes().isEmpty()) return "1=0";
+        String codes=String.join(",",Collections.nCopies(access.employeeCodes().size(),"?"));
+        args.addAll(access.employeeCodes());
+        return "EXISTS (SELECT 1 FROM sales_profile rp WHERE rp.tenant_id="+alias+".tenant_id AND rp.id="+alias
+                +".sales_profile_id AND rp.hr_employee_code IN ("+codes+"))";
+    }
     private Filter filter(UUID tenant,LocalDate date,Access scope,Search search) {
-        var args=new ArrayList<Object>(List.of(date,bin(tenant),date,bin(tenant),date,bin(tenant)));
-        var sql=new StringBuilder(FROM);
+        var args=new ArrayList<Object>(List.of(date,bin(tenant),date,bin(tenant),date));
+        String visibility=deviceVisibility(search.deviceScope(),"c",args);
+        String condition="AND (c.kind NOT IN "+AUTOMATIC_DEVICE_KINDS+" OR "+visibility+")";
+        args.add(bin(tenant));
+        var sql=new StringBuilder(FROM.formatted(condition));
         if(!scope.all()) {
             if(scope.employeeCodes().isEmpty()) sql.append(" AND 1=0");
             else {sql.append(" AND p.hr_employee_code IN (").append(String.join(",",Collections.nCopies(scope.employeeCodes().size(),"?"))).append(")");args.addAll(scope.employeeCodes());}
@@ -66,7 +79,11 @@ public class JdbcSalesFieldworkRepository implements SalesFieldworkRepository {
         }
         if(search.pendingOnly()) sql.append(" AND COALESCE(review.pending_count,0)>0");
         if(search.riskKind()!=null&&!search.riskKind().isBlank()) {
-            sql.append(" AND EXISTS (SELECT 1 FROM sales_fieldwork_case risk WHERE risk.tenant_id=d.tenant_id AND risk.work_day_id=d.id AND risk.kind=? AND risk.status IN ('OPEN','AWAITING_STATEMENT','EXPLAINED'))");args.add(search.riskKind());
+            sql.append(" AND EXISTS (SELECT 1 FROM sales_fieldwork_case risk WHERE risk.tenant_id=d.tenant_id AND risk.work_day_id=d.id AND ");
+            if ("DEVICE".equals(search.riskKind())) sql.append("(risk.kind='DEVICE' OR (risk.kind IN ")
+                    .append(AUTOMATIC_DEVICE_KINDS).append(" AND ").append(deviceVisibility(search.deviceScope(),"risk",args)).append("))");
+            else { sql.append("risk.kind=?"); args.add(search.riskKind()); }
+            sql.append(" AND risk.status IN ('OPEN','AWAITING_STATEMENT','EXPLAINED'))");
         }
         return new Filter(sql.toString(),args);
     }

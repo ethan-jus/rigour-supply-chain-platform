@@ -8,9 +8,16 @@ import java.util.UUID;
 public final class SalesFieldworkEvidenceModels {
     private SalesFieldworkEvidenceModels() {}
     public record DeviceEvent(UUID eventId, String eventType, Instant occurredAt, Instant receivedAt,
-            String installationReference, Instant firstSeenAt, String evidenceStatus) {}
+            String installationReference, Instant firstSeenAt, String evidenceStatus, String reviewState,
+            String expectedNumber, boolean sharedToday) {}
+    public record DeviceLogin(Instant occurredAt, String deviceNumber) {}
+    public record ConfirmDevice(String reason, String previousNumber) {}
+    public record RelatedPunch(UUID profileId, UUID punchId, String employeeName, String deviceNumber, String action,
+            Instant occurredAt, Instant receivedAt, boolean photoAvailable, java.math.BigDecimal longitude, java.math.BigDecimal latitude) {}
+    public record DeviceComparison(RelatedPunch subject, RelatedPunch related, boolean relatedRestricted) {}
     public record DeviceEvidence(UUID workDayId, String proofStatus, String registrationStatus,
-            String installationComparison, List<DeviceEvent> events) {}
+            String installationComparison, List<DeviceEvent> events, String usualNumber,
+            List<DeviceLogin> logins, boolean loginHistoryAvailable) {}
     public record Capture(UUID visitId, UUID salesProfileId, UUID workDayId, LocalDate businessDate,
             Long crmStoreId, Long crmVisitId, String storeName, Instant checkedInAt, Instant checkedOutAt,
             String captureStatus, String resultNote, String contactOutcome, String intentionLevel) {}

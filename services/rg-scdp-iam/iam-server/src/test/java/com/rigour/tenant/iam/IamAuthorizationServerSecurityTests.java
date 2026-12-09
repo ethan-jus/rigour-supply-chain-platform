@@ -113,6 +113,9 @@ class IamAuthorizationServerSecurityTests {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
+        byte[] trustKey=new byte[32];
+        new java.security.SecureRandom().nextBytes(trustKey);
+        registry.add("rigour.context.trust.keys-base64.v1",()->Base64.getEncoder().encodeToString(trustKey));
         registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
         registry.add("spring.datasource.username", MYSQL::getUsername);
         registry.add("spring.datasource.password", MYSQL::getPassword);
@@ -141,6 +144,7 @@ class IamAuthorizationServerSecurityTests {
     @Autowired private PasswordHasher passwordHasher;
 
     @Autowired private JwtDecoder jwtDecoder;
+    @Autowired private com.rigour.shared.context.TrustedContextSigner contextSigner;
 
     @Autowired private OAuth2AuthorizationService authorizationService;
 
@@ -653,6 +657,55 @@ class IamAuthorizationServerSecurityTests {
     }
 
     @Test
+    void successfulNativeLoginStoresTheSameTenantDeviceNumberUsedByAttendance() throws Exception {
+        String instance = "app-crm-testphone-login1";
+        var request = nativeRequest(PASSWORD);
+        request.put("clientInstanceId",instance);
+        var user = jdbcTemplate.queryForMap("SELECT tenant_id,id FROM iam_user WHERE username=?",USERNAME);
+        var tenant = com.rigour.tenant.iam.infrastructure.persistence.UuidBinaryCodec.decode((byte[])user.get("tenant_id"));
+        var app = jdbcTemplate.queryForObject("SELECT id FROM iam_application WHERE app_code='SUPPLY_CHAIN'",byte[].class);
+        int settingsAdded=jdbcTemplate.update("INSERT IGNORE INTO iam_app_settings(tenant_id,application_id) VALUES (?,?)",uuid(tenant),app);
+        int memberAdded=jdbcTemplate.update("INSERT IGNORE INTO iam_app_member(tenant_id,application_id,user_id,status) VALUES (?,?,?,'ACTIVE')",uuid(tenant),app,user.get("id"));
+        UUID historyId=UUID.randomUUID();
+        try {
+        jdbcTemplate.update("""
+                INSERT INTO iam_app_employee_binding_history(id,tenant_id,application_id,user_id,employee_code,effective_from,reason,actor_id)
+                VALUES(?,?,?,?,'DEVICE-TEST',UTC_TIMESTAMP(6)-INTERVAL 1 SECOND,'fixture',?)
+                """,uuid(historyId),uuid(tenant),app,user.get("id"),user.get("id"));
+        var code=json(nativeLogin(request).andExpect(status().isOk()).andReturn()).get("data").get("authorizationCode").asString();
+        var tokens=json(nativeExchange(code,NATIVE_VERIFIER,NATIVE_CLIENT_ID,NATIVE_REDIRECT).andExpect(status().isOk()).andReturn());
+        UUID session=UUID.fromString(jwtDecoder.decode(tokens.get("access_token").asString()).getClaimAsString("sessionId"));
+        var hash=jdbcTemplate.queryForObject("SELECT client_fingerprint_hash FROM iam_auth_session WHERE id=?",byte[].class,uuid(session));
+        var digest=com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.fingerprint(instance);
+        assertThat(hash).isEqualTo(digest);
+        var day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var history=new com.rigour.tenant.iam.infrastructure.persistence.auth.WorkbenchLoginHistory(jdbcTemplate);
+        var query=new com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery("DEVICE-TEST",day);
+        String number=com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.number(tenant,digest);
+        assertThat(history.read(tenant,query)).extracting(e->e.deviceNumber()).contains(number);
+        String path="/internal/v1/iam/workbench-device-logins";
+        var body=toJson(java.util.Map.of("employeeCode","DEVICE-TEST","date",day.toString()));
+        var signed=post(path).contentType("application/json").content(body);
+        var route=java.net.URI.create("http://iam.test"+path);
+        com.rigour.shared.context.OutboundContextHeaders.service(contextSigner,"POST",route,"rigour-sales-work-service",
+                tenant.toString(),"iam:workbench:device-history").forEach(signed::header);
+        mockMvc.perform(signed).andExpect(status().isOk()).andExpect(jsonPath("$.data[*].deviceNumber").value(org.hamcrest.Matchers.hasItem(number)));
+        var unrelated=post(path).contentType("application/json").content(body);
+        com.rigour.shared.context.OutboundContextHeaders.service(contextSigner,"POST",route,"unrelated-service",
+                tenant.toString(),"iam:workbench:device-history").forEach(unrelated::header);
+        mockMvc.perform(unrelated).andExpect(status().isForbidden());
+        assertThat(history.read(UUID.randomUUID(),query)).isEmpty();
+        assertThat(history.read(tenant,new com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery("UNRELATED",day))).isEmpty();
+        assertThat(com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.number(tenant,
+                com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.punchHash(instance,null))).isEqualTo(number);
+        } finally {
+            jdbcTemplate.update("DELETE FROM iam_app_employee_binding_history WHERE id=?",uuid(historyId));
+            if (memberAdded==1) jdbcTemplate.update("DELETE FROM iam_app_member WHERE tenant_id=? AND application_id=? AND user_id=?",uuid(tenant),app,user.get("id"));
+            if (settingsAdded==1) jdbcTemplate.update("DELETE FROM iam_app_settings WHERE tenant_id=? AND application_id=?",uuid(tenant),app);
+        }
+    }
+
+    @Test
     void nativePasswordLoginUsesIamCodeTokensAndNoBrowserSession() throws Exception {
         var login = nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"))
@@ -782,6 +835,38 @@ class IamAuthorizationServerSecurityTests {
         nativeRefresh(json(rotated).get("refresh_token").asString()).andExpect(status().isBadRequest());
         mockMvc.perform(get("/api/v1/me").secure(true).header("Authorization", "Bearer " + json(rotated).get("access_token").asString()))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void nativePasswordChangeRequiresNewPasswordAndRevokesBothPhones() throws Exception {
+        var first = nativeTokens();
+        var second = nativeTokens();
+        String newPassword = "Fresh!4826";
+        try {
+            mockMvc.perform(post("/api/v1/scdp/password").secure(true)
+                            .header("Authorization", "Bearer " + first.get("access_token").asString())
+                            .contentType("application/json")
+                            .content(toJson(java.util.Map.of("currentPassword", PASSWORD, "newPassword", newPassword))))
+                    .andExpect(status().isNoContent());
+            for (var tokens : List.of(first, second)) {
+                mockMvc.perform(get("/api/v1/me").secure(true)
+                                .header("Authorization", "Bearer " + tokens.get("access_token").asString()))
+                        .andExpect(status().isUnauthorized());
+                nativeRefresh(tokens.get("refresh_token").asString()).andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error").value("invalid_grant"));
+            }
+            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized());
+            var login = nativeLogin(nativeRequest(newPassword)).andExpect(status().isOk()).andReturn();
+            var newTokens = json(nativeExchange(json(login).get("data").get("authorizationCode").asString(),
+                    NATIVE_VERIFIER, NATIVE_CLIENT_ID, NATIVE_REDIRECT).andExpect(status().isOk()).andReturn());
+            mockMvc.perform(get("/api/v1/me").secure(true)
+                            .header("Authorization", "Bearer " + newTokens.get("access_token").asString()))
+                    .andExpect(status().isOk());
+        } finally {
+            jdbcTemplate.update("UPDATE iam_user_credential c JOIN iam_user u ON u.id=c.user_id SET c.password_hash=? WHERE u.username=? AND c.credential_type='PASSWORD'",
+                    passwordHasher.hash(PASSWORD), USERNAME);
+            resetNativeCredential();
+        }
     }
 
     @Test
