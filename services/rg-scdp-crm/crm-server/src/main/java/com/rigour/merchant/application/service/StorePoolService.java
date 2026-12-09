@@ -345,6 +345,12 @@ public class StorePoolService {
         id(id);if(c.revision()<1||c.proposal()==null)throw new RequestValidationException("提报版本无效");
         return validateLead(c.proposal());
     }
+    public Lead requestStorefrontReview(String id, StorefrontReviewRequest command) {
+        id(id);
+        request(command.requestId());
+        if (command.revision() < 1) throw new RequestValidationException("提报版本无效");
+        return store.requestStorefrontReview(scope("crm:lead:create"), id, command);
+    }
     public Lead review(String id,Review c) {
         id(id);request(c.requestId());required(c.reason(),1000,"审核说明");
         if(c.existingStoreId()!=null)id(c.existingStoreId());

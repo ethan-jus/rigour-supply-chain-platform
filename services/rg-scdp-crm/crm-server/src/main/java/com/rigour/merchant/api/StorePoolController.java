@@ -33,6 +33,10 @@ public class StorePoolController {
     public ApiResponse<Admission> admit(@RequestBody AmapAdmission command){return ApiResponse.success(service.admit(command));}
     @PutMapping("/leads/{id}")
     public ApiResponse<Lead> resubmit(@PathVariable String id,@RequestBody Resubmit command){return ApiResponse.success(service.resubmit(id,command));}
+    @PostMapping("/leads/{id}/storefront-review")
+    public ApiResponse<Lead> requestStorefrontReview(@PathVariable String id, @RequestBody StorefrontReviewRequest command) {
+        return ApiResponse.success(service.requestStorefrontReview(id, command));
+    }
     @PutMapping("/{id}/business-status")
     public ApiResponse<Void> businessStatus(@PathVariable String id,@RequestBody BusinessStatusChange command){service.businessStatus(id,command);return ApiResponse.success(null);}
     @GetMapping("/context")
