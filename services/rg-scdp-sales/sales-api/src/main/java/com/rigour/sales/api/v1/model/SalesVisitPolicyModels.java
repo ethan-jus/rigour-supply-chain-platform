@@ -7,14 +7,20 @@ public final class SalesVisitPolicyModels {
     private SalesVisitPolicyModels() {}
     public record CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,
             boolean automaticRecording,boolean allowPhotoImport,boolean allowRecordingImport,
-            Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment) {
+            Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment, Integer maximumNoSpeechPercent) {
+        public CaptureRules(boolean requireLocationOnOpen, Integer maximumLocationAccuracyMeters,
+                boolean automaticRecording, boolean allowPhotoImport, boolean allowRecordingImport,
+                Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment) {
+            this(requireLocationOnOpen, maximumLocationAccuracyMeters, automaticRecording, allowPhotoImport,
+                    allowRecordingImport, automaticCheckout, automaticCheckoutRadiusMeters, requireVoiceEnrollment, null);
+        }
         public CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,
                 boolean automaticRecording,boolean allowPhotoImport,boolean allowRecordingImport,Boolean automaticCheckout,
                 Integer automaticCheckoutRadiusMeters) {
             this(requireLocationOnOpen,maximumLocationAccuracyMeters,automaticRecording,allowPhotoImport,allowRecordingImport,
                     automaticCheckout,automaticCheckoutRadiusMeters,null);
         }
-        public CaptureRules { if (automaticCheckout == null) automaticCheckout = false; }
+        public CaptureRules { if (automaticCheckout == null) automaticCheckout = false; if (maximumNoSpeechPercent == null) maximumNoSpeechPercent = 50; }
         public int checkoutRadius(int arrivalRadius) { return automaticCheckoutRadiusMeters == null ? arrivalRadius : automaticCheckoutRadiusMeters; }
         public CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,
                 boolean automaticRecording,boolean allowPhotoImport,boolean allowRecordingImport,Boolean automaticCheckout) {

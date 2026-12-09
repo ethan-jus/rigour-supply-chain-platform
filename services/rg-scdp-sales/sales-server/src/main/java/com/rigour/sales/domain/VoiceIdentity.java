@@ -46,6 +46,39 @@ public final class VoiceIdentity {
         }
         return confirmed;
     }
+    /** Repeated similar fragments can support a tentative label, never an automatic identity. */
+    public static Map<Integer,Integer> possibleVisitMatches(List<? extends Observation> voices,
+            List<List<Double>> registry, Map<Integer,Integer> confirmed) {
+        var supported = new HashMap<Integer,Integer>();
+        for (var voice : voices) {
+            if (!valid(voice.embedding()) || voice.samples() == null) continue;
+            var group = rank(voice.embedding(), registry);
+            if (group.candidates() < 2 || !group.confident(0.45, 0.12)) continue;
+            if (voice.samples().stream().filter(VoiceIdentity::valid).map(s -> rank(s, registry))
+                    .anyMatch(s -> s.index() == group.index() && s.confident(0.40, 0.08)))
+                supported.put(voice.id(), group.index());
+        }
+        var possible = new HashMap<Integer,Integer>();
+        for (var voice : voices) {
+            Integer person = supported.get(voice.id());
+            if (person == null || confirmed.containsKey(voice.id())) continue;
+            var peers = voices.stream().filter(v -> person.equals(supported.get(v.id()))).toList();
+            // Independent matching groups which disagree acoustically are ambiguous, even for tentative labels.
+            if (peers.size() < 3 || peers.stream().anyMatch(v ->
+                    similarity(voice.embedding(), v.embedding()) < SAME_VISIT_VOICE)) continue;
+            var independent = new java.util.ArrayList<Observation>();
+            for (var peer : peers) {
+                if (independent.stream().noneMatch(other -> similarity(peer.embedding(),other.embedding()) >= 0.995))
+                    independent.add(peer);
+            }
+            if (independent.size() < 3) continue;
+            if (voices.stream().anyMatch(v -> person.equals(confirmed.get(v.id()))
+                    && similarity(voice.embedding(), v.embedding()) < SAME_VISIT_VOICE)) continue;
+            possible.put(voice.id(), person);
+        }
+        return possible;
+    }
+
     public static boolean valid(List<Double> vector) {
         if(vector==null || vector.size()!=192 || vector.stream().anyMatch(v->v==null||!Double.isFinite(v)))return false;
         return Math.abs(vector.stream().mapToDouble(v->v*v).sum()-1)<0.05;

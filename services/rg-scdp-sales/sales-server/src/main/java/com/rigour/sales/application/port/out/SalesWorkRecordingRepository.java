@@ -9,6 +9,8 @@ import com.rigour.sales.application.port.out.RecordingMediaVerifier.SignalMeasur
 /** 拜访录音会话与片段元数据持久化端口；音频字节由 FileStorage 保管，这里只登记事实。 */
 public interface SalesWorkRecordingRepository {
 
+    com.rigour.sales.api.v1.model.RecordingVoiceActivity voiceActivity(UUID tenantId, UUID visitId);
+
     Optional<RecordingSessionRow> findSession(UUID tenantId, UUID visitId);
 
     UUID ensureSession(UUID id, UUID tenantId, UUID visitId, Instant now);

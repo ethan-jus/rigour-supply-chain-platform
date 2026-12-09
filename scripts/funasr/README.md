@@ -9,7 +9,7 @@ Sales 管理拜访录音、声音登记任务和识别结果。FunASR 从私有 
 | 拜访录音转写 | `server:app` | `RIGOUR_SALES_ASR_BASE_URL` | 转写、标点、说话人识别 |
 | 声音登记 | `server:enrollment_app` | `RIGOUR_SALES_VOICE_ENROLLMENT_BASE_URL` | 说话人识别 |
 
-拜访转写由 `RIGOUR_SALES_ASR_ENABLED` 开关控制。声音登记可以用 `RIGOUR_SALES_VOICE_ENROLLMENT_ENABLED` 独立开启或关闭，未设置时继承原转写开关。登记关闭时提交会返回服务不可用，手机保留录音。
+拜访转写由 `RIGOUR_SALES_ASR_ENABLED` 开关控制。单独做人声核验可设置 `RIGOUR_SALES_VOICE_ACTIVITY_ENABLED=true`，复用同一私有识别地址和令牌，只返回声学时间区间。该开关未设置时继承转写开关。声音登记可以用 `RIGOUR_SALES_VOICE_ENROLLMENT_ENABLED` 独立开启或关闭，未设置时继承原转写开关。登记关闭时提交会返回服务不可用，手机保留录音。
 
 每个入口启动一个独立进程，分别分配 CPU、内存和并发名额。两个实例可以只读挂载同一份模型文件，并使用现有私有令牌。使用 systemd 时，对应单元是 `rigour-funasr.service` 和 `rigour-voice-enrollment.service`。使用容器时，为登记增加独立的内网服务，Sales 的两个地址应分别指向对应服务。历史单实例配置见下节。
 

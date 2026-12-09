@@ -69,6 +69,20 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(workbench.list(scope(),from,to,"all","CANCELLED",null,1,20).items().getFirst().status()).isEqualTo("CANCELLED");
         assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).total()).isEqualTo(1);
     }
+    @Test void pendingEvidenceAndOpenAppealsRemainVisibleForContactedVisits() {
+        String store=store();
+        long id=visit(store,"2","SUBMITTED",from.plusSeconds(10),true);
+        fixture.jdbc.update("UPDATE crm_visit SET reported_contact_outcome='CONTACTED',review_source='AUTOMATIC',verification_state='PROCESSING',review_reason='VOICE_ANALYSIS_PENDING' WHERE id=?",id);
+        assertThat(workbench.list(scope(),from,to,"all","PROCESSING",null,1,20).total()).isOne();
+        fixture.jdbc.update("UPDATE crm_visit SET verification_state='FAILED',review_reason='RECORDING_TOO_SHORT' WHERE id=?",id);
+        assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).total()).isOne();
+        fixture.jdbc.update("""
+            INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,original_state,original_reason,status,submitted_at)
+            VALUES(?,?,?,?,'2',?,'申请复核','FAILED','RECORDING_TOO_SHORT','PENDING',UTC_TIMESTAMP(6))
+            """,id,fixture.tenant,store,id,UUID.randomUUID().toString());
+        assertThat(workbench.list(scope(),from,to,"all","APPEALED",null,1,20).total()).isOne();
+        assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).total()).isZero();
+    }
     @Test void completedVisitsDisplayVisitedCommunicatedOrEffectiveWhileCountsStayObjective() {
         String store=store();
         long visited=visit(store,"2","INVALID",from.plusSeconds(10),true);

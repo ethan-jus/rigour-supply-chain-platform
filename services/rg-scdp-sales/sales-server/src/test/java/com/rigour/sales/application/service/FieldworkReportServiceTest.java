@@ -105,7 +105,7 @@ class FieldworkReportServiceTest {
                         null,
                         null,
                         null,
-                        at("10:13"), true, ms, null, null, null),
+                        at("10:13"), true, ms, null, null, null, null),
                 store,
                 null, null);
     }
@@ -184,7 +184,7 @@ class FieldworkReportServiceTest {
         return new VisitFact(new Visit(UUID.randomUUID(), a, day, "A", "销售甲", store, null,
                 ongoing ? "CHECKED_IN" : "CHECKED_OUT", at, ongoing ? null : at.plusSeconds(120),
                 null, null, null, null, minute, ongoing ? "IN_PROGRESS" : "VALID", null, null,
-                10, 1, 0, 0, 0, null, null, null, at, true, 0L, null, null, null), store, null, null,
+                10, 1, 0, 0, 0, null, null, null, at, true, 0L, null, null, null, null), store, null, null,
                 java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
     }
 
@@ -435,7 +435,7 @@ class FieldworkReportServiceTest {
         var raw = old.visit();
         var historical = new Visit(raw.id(), b, oldDay, "B", "B", raw.store(), null, raw.status(),
                 raw.arrived().minus(Duration.ofDays(730)), raw.departed().minus(Duration.ofDays(730)),
-                null, null, null, null, 1, "VALID", null, null, null, 0, 0, 0, 0, null, null, null, null, false, null, null, null, null);
+                null, null, null, null, 1, "VALID", null, null, null, 0, 0, 0, 0, null, null, null, null, false, null, null, null, null, null);
         when(facts.visits(tenant, null, null, access, null)).thenReturn(List.of(
                 new VisitFact(historical, old.storeKey(), null, null), visit(a, "A", 1, "本月门店", null, 0, 0, 0)));
         var http = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(

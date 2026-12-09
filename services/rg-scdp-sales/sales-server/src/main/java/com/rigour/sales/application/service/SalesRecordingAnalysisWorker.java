@@ -26,7 +26,7 @@ public class SalesRecordingAnalysisWorker {
     public void process() {
         var now=clock.instant();
         var candidate=jobs.claim(now,UUID.randomUUID(),now.plus(Duration.ofMinutes(8)));
-        if(candidate.isEmpty())return;
+        if (candidate.isEmpty()) return;
         var job=candidate.get();
         try {
             var result=speech.transcribe(job.tenantId(),job.objectKey(),job.speakers());

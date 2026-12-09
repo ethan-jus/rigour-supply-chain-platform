@@ -12,10 +12,19 @@ public final class VisitEvidenceAssessment {
     private VisitEvidenceAssessment() {}
     public static String state(List<String> reasons) {
         if(reasons.isEmpty())return "PASSED";
-        if(reasons.stream().anyMatch(r->Set.of("VISIT_TIME_INVALID","CONTACT_NOT_CONFIRMED","DWELL_TOO_SHORT","RECORDING_TOO_SHORT","SUBMISSION_AFTER_DEADLINE").contains(r)))return "FAILED";
-        if(reasons.contains("RECORDING_PENDING")||reasons.contains("STOREFRONT_PHOTO_MISSING")||reasons.contains("RESULT_MISSING"))return "PROCESSING";
+        if(reasons.stream().anyMatch(r->Set.of("VISIT_TIME_INVALID","CONTACT_NOT_CONFIRMED","DWELL_TOO_SHORT","RECORDING_TOO_SHORT","NO_SPEECH_LIMIT_EXCEEDED","SUBMISSION_AFTER_DEADLINE").contains(r)))return "FAILED";
+        if(reasons.contains("VOICE_ANALYSIS_PENDING")||reasons.contains("RECORDING_PENDING")||reasons.contains("STOREFRONT_PHOTO_MISSING")||reasons.contains("RESULT_MISSING"))return "PROCESSING";
         return "INSUFFICIENT";
     }
+    public static boolean exceedsVoiceLimit(Policy policy, Evidence facts) {
+        Integer limit = policy.captureRules().maximumNoSpeechPercent();
+        return policy.recordingEnabled() && limit != null && facts.checkedOutAt() != null
+                && "TECHNICALLY_VERIFIED".equals(facts.recordingEvidenceStatus())
+                && facts.verifiedRecordingDurationMs() != null && facts.verifiedRecordingDurationMs() >= policy.minimumRecordingSeconds()*1000L
+                && facts.voiceMeasuredMs() != null && facts.voiceMeasuredMs() > 0 && facts.noSpeechMs() != null
+                && facts.noSpeechMs()*100L > facts.voiceMeasuredMs()*limit;
+    }
+
     public static List<String> anomalies(Policy policy,Evidence facts) {
         List<String> reasons=new ArrayList<>();
         if(facts.checkedInAt()==null || facts.checkedOutAt()==null || facts.checkedOutAt().isBefore(facts.checkedInAt()))
@@ -31,6 +40,12 @@ public final class VisitEvidenceAssessment {
                 reasons.add("REVIEW_REQUIRED".equals(facts.recordingEvidenceStatus())?"RECORDING_UNVERIFIED":"RECORDING_PENDING");
             else if(facts.verifiedRecordingDurationMs()<policy.minimumRecordingSeconds()*1000L)
                 reasons.add("RECORDING_TOO_SHORT");
+            else if (policy.captureRules().maximumNoSpeechPercent() != null && policy.captureRules().maximumNoSpeechPercent() < 100) {
+                if (facts.voiceMeasuredMs() == null || facts.noSpeechMs() == null || facts.voiceMeasuredMs() <= 0)
+                    reasons.add("VOICE_ANALYSIS_PENDING");
+                else if (exceedsVoiceLimit(policy, facts))
+                    reasons.add("NO_SPEECH_LIMIT_EXCEEDED");
+            }
         }
         return List.copyOf(reasons);
     }

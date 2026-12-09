@@ -84,6 +84,60 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
         return claimed==1?Optional.of(job):Optional.empty();
     }
 
+    @Override
+    @Transactional
+    public Optional<Job> claimHistoricalActivity(Instant now, UUID leaseId, Instant leaseUntil) {
+        var candidate = activityCandidate(now, leaseId, true).or(() -> activityCandidate(now, leaseId, false));
+        if (candidate.isEmpty()) return Optional.empty();
+        var job = candidate.get();
+        jdbc.update("UPDATE sales_recording_clip SET voice_scan_lease=?,voice_scan_after=? WHERE tenant_id=? AND id=?",
+                bin(leaseId),ts(leaseUntil),bin(job.tenantId()),bin(job.clipId()));
+        return Optional.of(job);
+    }
+
+    private Optional<Job> activityCandidate(Instant now, UUID leaseId, boolean awaitingVerification) {
+        // Prioritize visits that need VAD now. Each scan can use the clip creation index without sorting the archive.
+        String policyFilter = awaitingVerification ? """
+                AND v.recording_no_speech_limit<100 AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
+                AND s.verified_total_duration_ms>=p.minimum_recording_seconds*1000
+                ORDER BY c.created_at,c.id
+                """ : """
+                AND (a.status IS NULL OR a.status IN ('SUCCEEDED','FAILED'))
+                ORDER BY c.created_at DESC,c.id DESC
+                """;
+        return jdbc.query("""
+                SELECT c.tenant_id,s.visit_id,c.id,c.object_key,c.voice_scan_attempts
+                FROM sales_recording_clip c JOIN sales_recording_session s
+                  ON s.tenant_id=c.tenant_id AND s.id=c.recording_session_id
+                JOIN sales_visit v ON v.tenant_id=s.tenant_id AND v.id=s.visit_id AND v.status='CHECKED_OUT'
+                JOIN sales_visit_policy_version p ON p.tenant_id=v.tenant_id AND p.id=v.visit_policy_version_id
+                LEFT JOIN sales_recording_analysis a ON a.tenant_id=c.tenant_id AND a.clip_id=c.id
+                WHERE c.upload_status='RECEIVED' AND c.no_speech_ms IS NULL
+                  AND (c.voice_scan_after IS NULL OR c.voice_scan_after<=?)
+                """ + policyFilter + " LIMIT 1 FOR UPDATE OF c SKIP LOCKED",
+                (r,n) -> new Job(uuid(r.getBytes(1)),uuid(r.getBytes(2)),uuid(r.getBytes(3)),
+                        leaseId,r.getString(4),r.getInt(5),0,List.of()),ts(now)).stream().findFirst();
+    }
+
+    @Override
+    @Transactional
+    public void saveHistoricalActivity(Job job, SalesSpeechTranscriber.Activity result, Instant now) {
+        long noSpeechMs = result.noSpeechRanges().stream().mapToLong(r -> r.endMs()-r.startMs()).sum();
+        int saved = jdbc.update("""
+                UPDATE sales_recording_clip SET voice_measured_ms=?,no_speech_ms=?,no_speech_ranges=?,
+                    voice_scan_attempts=0,voice_scan_lease=NULL,voice_scan_after=NULL
+                WHERE tenant_id=? AND id=? AND voice_scan_lease=? AND no_speech_ms IS NULL
+                """, result.durationMs(),noSpeechMs,json.writeValueAsString(result.noSpeechRanges()),
+                bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
+        if (saved == 1) evidence.enqueue(job.tenantId(),job.visitId());
+    }
+
+    @Override
+    public void deferHistoricalActivity(Job job, Instant now) {
+        jdbc.update("UPDATE sales_recording_clip SET voice_scan_lease=NULL,voice_scan_attempts=LEAST(voice_scan_attempts+1,8),voice_scan_after=? WHERE tenant_id=? AND id=? AND voice_scan_lease=?",
+                ts(now.plusSeconds(300L << job.attempts())),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
+    }
+
     private static final String OWN_LEASE = " WHERE tenant_id=? AND clip_id=? AND lease_id=?";
 
     @Override
@@ -96,11 +150,19 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                     ts(now),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
             return;
         }
+        var ranges = result.noSpeechRanges();
+        Long noSpeechMs = ranges == null ? null : ranges.stream().mapToLong(r -> r.endMs() - r.startMs()).sum();
         int saved=jdbc.update("""
                 UPDATE sales_recording_analysis SET status='SUCCEEDED',transcript=?,segments_json=?,provider_request_id=?,
                 asr_model=?,summary_status='NOT_REQUESTED',attempts=0,error_code=NULL,lease_id=NULL,lease_until=NULL,updated_at=?
                 """+OWN_LEASE,result.transcript(),json.writeValueAsString(result.segments()),result.requestId(),result.model(),ts(now),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
         if(saved==1) {
+            if (ranges != null) {
+                jdbc.update("""
+                        UPDATE sales_recording_clip SET voice_measured_ms=?,no_speech_ms=?,no_speech_ranges=?,
+                          voice_scan_lease=NULL,voice_scan_after=NULL,voice_scan_attempts=0 WHERE tenant_id=? AND id=?
+                        """,result.durationMs(),noSpeechMs,json.writeValueAsString(ranges),bin(job.tenantId()),bin(job.clipId()));
+            }
             jdbc.update("UPDATE sales_visit_speaker_context SET voice_registry_version=NULL,version=version+1,profiles_json=?,model=?,updated_at=? WHERE tenant_id=? AND visit_id=?",
                     json.writeValueAsString(result.speakerProfiles()),result.speakerModel(),ts(now),bin(job.tenantId()),bin(job.visitId()));
             evidence.enqueue(job.tenantId(),job.visitId());
@@ -152,11 +214,13 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
         var row=rows.getFirst();int count=((Number)row.get("total")).intValue();
         var names=row.get("speaker_names_json")==null?json.createObjectNode():json.readTree(row.get("speaker_names_json").toString());
         var result=new java.util.ArrayList<com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker>();
-        int guest = 0;
+
         for(int id=0;id<count;id++) {
             var name=names.get(Integer.toString(id));boolean matched=name!=null&&!name.isNull();
+            var possible=names.get("possible:"+id);
             result.add(new com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker(id,
-                    matched?name.asText():"客" + (++guest),matched?"SALESPERSON":"UNKNOWN"));
+                    matched ? name.asText() : possible != null ? "疑似" + possible.asText() : "说话人" + (id+1),
+                    matched ? "SALESPERSON" : possible != null ? "POSSIBLE_SALESPERSON" : "UNKNOWN"));
         }
         return List.copyOf(result);
     }

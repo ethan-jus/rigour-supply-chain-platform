@@ -37,6 +37,32 @@ class SalesRecordingAnalysisWorkerTest {
         var job=next();when(speech.transcribe(any(),any(),any())).thenThrow(new IllegalStateException("secret response"));
         worker.process();verify(repository).deferred(job,"ASR_TEMPORARILY_UNAVAILABLE",false,now);
     }
+    @Test void activityOnlyConfigurationStartsWithoutEnablingTranscription() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("test",
+                    Map.of("rigour.sales.fieldwork.asr-enabled",false,"rigour.sales.fieldwork.voice-activity-enabled",true)));
+            context.registerBean(SalesRecordingAnalysisRepository.class, () -> repository);
+            context.registerBean(SalesSpeechTranscriber.class, () -> speech);
+            context.registerBean(Clock.class, Clock::systemUTC);
+            context.register(SalesRecordingActivityWorker.class, SalesRecordingAnalysisWorker.class,
+                    com.rigour.sales.infrastructure.config.SalesRecordingAnalysisConfiguration.class);
+            context.refresh();
+            org.assertj.core.api.Assertions.assertThat(context.getBeansOfType(SalesRecordingActivityWorker.class)).hasSize(1);
+            org.assertj.core.api.Assertions.assertThat(context.getBeansOfType(SalesRecordingAnalysisWorker.class)).isEmpty();
+            org.assertj.core.api.Assertions.assertThat(context.containsBean("salesRecordingAnalysisScheduler")).isTrue();
+        }
+    }
+    @Test void acousticMeasurementDoesNotWaitForTranscriptQueueToDrain() {
+        var transcript = next();
+        var scan = new Job(transcript.tenantId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "private/scan", 0, 0, List.of());
+        when(repository.claimHistoricalActivity(any(),any(),any())).thenReturn(Optional.of(scan));
+        var activity = new SalesSpeechTranscriber.Activity(300000,List.of());
+        when(speech.measureActivity(scan.tenantId(),scan.objectKey())).thenReturn(activity);
+        new SalesRecordingActivityWorker(repository,speech,Clock.fixed(now,ZoneOffset.UTC)).process();
+        verify(repository).saveHistoricalActivity(scan,activity,now);
+        verify(repository,never()).claim(any(),any(),any());
+        verify(speech,never()).transcribe(any(),any(),any());
+    }
     @Test void idleWorkerDoesNotContactProvider(){
         when(repository.claim(any(),any(),any())).thenReturn(Optional.empty());
         worker.process();verifyNoInteractions(speech);

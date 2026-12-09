@@ -44,7 +44,7 @@ class StoreLifecycleIntegrationTest {
     @BeforeEach void fixture(){
         pool=new JdbcStorePoolStore(db);lifecycle=new JdbcStoreLifecycleStore(db,pool);visits=new JdbcStoreVisitStore(db,pool,lifecycle);tenant=UUID.randomUUID().toString();var s=scope("crm:store:manage","1");
         transaction(()->{pool.publishPolicy(s,new com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish(0,UUID.randomUUID().toString(),24,7,60,48,60,24,"测试初始规则"));return null;});
-        var lead=transaction(()->pool.submit(s,new LeadCommand(UUID.randomUUID().toString(),"测试门店","测试地址","330102",new BigDecimal("120.1"),new BigDecimal("30.1"),null)));
+        var lead=transaction(()->pool.submit(s,new LeadCommand(UUID.randomUUID().toString(),"测试门店","测试地址","330102",new BigDecimal("120.1"),new BigDecimal("30.1"),null),JdbcStorePoolStoreTest.SIGN_PHOTO,JdbcStorePoolStoreTest.MATCHED));
         store=transaction(()->pool.review(s,lead.id(),new Review(UUID.randomUUID().toString(),1,true,"测试核实"))).resultStoreId();
         transaction(()->{pool.claim(s,store,new Claim(UUID.randomUUID().toString(),1));return null;});ownership=lifecycle.current(tenant,store).id();t=Instant.now().minusSeconds(100*86400L).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         db.update("UPDATE crm_store_ownership SET started_at=?,deadline_at=? WHERE tenant_id=? AND id=?",Timestamp.from(t),Timestamp.from(t.plusSeconds(86400)),tenant,ownership);
@@ -59,7 +59,7 @@ class StoreLifecycleIntegrationTest {
         org.mockito.Mockito.when(refs.divisions()).thenReturn(own.catalog());
         var facts=new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle);
         var cycles=new StoreLifecycleService(lifecycle,facts,Clock.fixed(now,ZoneOffset.UTC));
-        var service=new com.rigour.merchant.application.service.StorePoolService(refs,null,pool,null,cycles);
+        var service=new com.rigour.merchant.application.service.StorePoolService(refs,null,pool,null,cycles,null);
         var query=new Query("MINE",null,null,null,null,null,null,null,null,null,null,20);
         assertThat(lifecycle.dueForOwner(tenant,"2",now)).isEmpty();
         assertThat(lifecycle.dueForOwner(UUID.randomUUID().toString(),"1",now)).isEmpty();
@@ -81,7 +81,7 @@ class StoreLifecycleIntegrationTest {
         org.mockito.Mockito.when(refs.access("crm:pool:public-read")).thenReturn(scope("crm:pool:public-read","1").access());
         org.mockito.Mockito.when(refs.divisions()).thenReturn(own.catalog());
         var service=new com.rigour.merchant.application.service.StorePoolService(refs,null,pool,null,
-                new StoreLifecycleService(lifecycle,new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle),Clock.fixed(now,ZoneOffset.UTC)));
+                new StoreLifecycleService(lifecycle,new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle),Clock.fixed(now,ZoneOffset.UTC)),null);
         transaction(()->{
             assertThatThrownBy(()->service.detail(store,"MINE")).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
             return null;
@@ -160,6 +160,21 @@ class StoreLifecycleIntegrationTest {
     @Test void oldCycleOrderCannotProtectThisOwner(){var order=new StoreOrderFacts.Fact("123","999","2",t.plusSeconds(60),1);assertThat(refresh(t.plusSeconds(86400),facts(t,false,order)).outcome()).isEqualTo("RELEASED");assertThat(pool.detail(scope("crm:store:manage","2"),store).cooperationStatus()).isEqualTo("COOPERATED");}
     @Test void cancelledOrderKeepsOriginalVisitTimeAndReviewWithoutAppealCannotRevokeIt(){var v=visitAt(t.plusSeconds(3600));var order=new StoreOrderFacts.Fact("123",ownership,"1",t.plusSeconds(7200),1);refresh(t.plusSeconds(8000),facts(t,false,order));assertThat(refresh(t.plusSeconds(9000),facts(t,false)).deadline()).isEqualTo(t.plusSeconds(3600+7*86400));assertThatThrownBy(()->transaction(()->visits.review(scope("crm:store:visit-review","2"),store,v.id(),new ReviewVisit(v.revision(),"VOID","重复或错误证据撤销"),t.plusSeconds(10000)))).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(3600+7*86400));}
     @Test void checkinRetryIsIdempotentAndLateNewWorkIsRejected(){var s=scope("crm:store:visit-write","1");var c=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",null);var first=transaction(()->visits.checkIn(s,store,c,new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(3600)));assertThat(transaction(()->visits.checkIn(s,store,c,new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",300),t.plusSeconds(7200))).visitedAt()).isEqualTo(first.visitedAt());assertThatThrownBy(()->submit(first,t.plusSeconds(86400))).hasMessageContaining("到期");assertThat(refresh(t.plusSeconds(86400),facts(t,false)).outcome()).isEqualTo("RELEASED");}
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"CONTACTED,COMMUNICATED","OTHER_NO_CONTACT,VISITED"})
+    void shortRecordingKeepsTheReportedVisitAndOnlyExcludesItFromEffectiveCount(String outcome,String expected) {
+        var s=scope("crm:store:visit-write","1");
+        String capture=UUID.randomUUID().toString();
+        var policy=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500,0,1,true,600,30,false,false,false,null);
+        var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),policy,t.plusSeconds(600)));
+        var end=v.visitedAt().plusSeconds(900);
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",1,end,v.visitedAt(),end,end,outcome,"实际作业",1,599999L,"TECHNICALLY_VERIFIED",null,null,false);
+        transaction(()->{source().acceptEvidence(evidence,end);return null;});
+        assertThat(visits.visits(s,store).getFirst().status()).isEqualTo(expected);
+        assertThat(db.queryForObject("SELECT status_code FROM crm_visit WHERE tenant_id=? AND id=?",String.class,tenant,v.id())).isEqualTo("SUBMITTED");
+        assertThat(db.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Integer.class,tenant,store)).isZero();
+    }
+
     @Test void automaticEvidenceUsesOriginalVisitTimeAndDoesNotOverrideManualRejection(){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
         var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
@@ -295,7 +310,7 @@ class StoreLifecycleIntegrationTest {
         var refs=mock(StoreReferenceClient.class);
         when(refs.access(actor.access().action())).thenReturn(actor.access());
         when(refs.divisions()).thenReturn(actor.catalog());
-        var pools=new StorePoolService(refs,null,pool,poi,null);
+        var pools=new StorePoolService(refs,null,pool,poi,null, null);
         var policy=mock(StoreVisitPolicyStore.class);
         when(policy.active(any(),eq(store),any())).thenReturn(new Policy("fixture",100));
         // Use the same transactional repository boundary as the production Spring bean.

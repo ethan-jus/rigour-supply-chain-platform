@@ -124,11 +124,25 @@ def phrase_speaker(waveform, start, end, spans, profiles):
     return context if identity is None or context == identity else None
 
 
+def no_speech_ranges(spans, duration_ms):
+    # Raw diarization turns are disjoint and include anonymous and overlapping voices.
+    no_speech = []
+    cursor = 0
+    for start, end, _ in spans:
+        if cursor < start:
+            no_speech.append({"startMs": cursor, "endMs": start})
+        cursor = end
+    if cursor < duration_ms:
+        no_speech.append({"startMs": cursor, "endMs": duration_ms})
+    return no_speech
+
+
 def transcribe_bytes(payload: bytes, profiles):
     started = time.perf_counter()
     waveform = decode_audio(payload)
     duration_ms = round(len(waveform) / 16)
     spans, updated_profiles = app.state.speakers.segments(waveform, profiles)
+    no_speech = no_speech_ranges(spans, duration_ms)
     words = []
     for begin, finish, left, right in speech_windows(spans, duration_ms):
         chunk = waveform[left*16:right*16]
@@ -156,14 +170,14 @@ def transcribe_bytes(payload: bytes, profiles):
                 segments.append({"startMs": start, "endMs": end, "text": text, "speakerId": speaker})
     return {"requestId": str(uuid.uuid4()), "model": MODEL_NAME,
             "transcript": "\n".join(item["text"] for item in segments),
-            "segments": segments, "durationMs": duration_ms,
+            "segments": segments, "durationMs": duration_ms, "noSpeechRanges": no_speech,
             "speakerModel": SPEAKER_MODEL, "speakerProfiles": updated_profiles,
             "processingMs": round((time.perf_counter() - started) * 1000),
             "peakRssMb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)}
 
 
 @app.post("/v1/transcriptions")
-def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...)):
+def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), activity_only: bool = Form(False)):
     try:
         if len(speaker_context) > MAX_SPEAKER_CONTEXT:
             raise ValueError("SPEAKER_CONTEXT_INVALID")
@@ -176,6 +190,11 @@ def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...)):
         payload = file.file.read(MAX_BYTES + 1)
         if not payload or len(payload) > MAX_BYTES:
             raise HTTPException(413, "AUDIO_SIZE_LIMIT")
+        if activity_only is True:
+            waveform = decode_audio(payload)
+            duration_ms = round(len(waveform) / 16)
+            spans = app.state.speakers.speech_turns(waveform)
+            return {"durationMs": duration_ms, "noSpeechRanges": no_speech_ranges(spans, duration_ms)}
         return transcribe_bytes(payload, profiles)
     finally:
         file.file.close()

@@ -16,7 +16,7 @@ class StoreIntakeServiceTest {
     final StoreReferenceClient references=mock(StoreReferenceClient.class);
     final StorePoolStore store=mock(StorePoolStore.class);
     final StorePoiClient pois=mock(StorePoiClient.class);
-    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class));
+    final StorePoolService service=new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class), null);
     final Poi poi=new Poi("B001","核实球馆","湖墅南路1号",null,"080113","330105",new BigDecimal("120.15"),new BigDecimal("30.28"));
     final AdminDivisionCatalog catalog=new AdminDivisionCatalog("V","test","test",List.of(
             new AdminDivisionCatalog.Node("330000","浙江省","PROVINCE",null,"EAST"),
@@ -43,7 +43,7 @@ class StoreIntakeServiceTest {
     @Test void adminWithoutEmployeeCanCreateButCannotClaim() {
         var c=manual("330105","POI_080113","WGS84");
         service.submit(c);
-        verify(store).submit(any(),eq(c));
+        verify(store).submit(any(),eq(c),isNull(),eq(StorefrontRecognition.Result.missingPhoto()));
         when(references.access("crm:pool:claim")).thenReturn(access("crm:pool:claim",null));
         assertThatThrownBy(()->service.claim("123",new Claim(UUID.randomUUID().toString(),1))).isInstanceOf(RequestValidationException.class).hasMessageContaining("员工");
         verify(store,never()).claim(any(),any(),any());
@@ -56,7 +56,7 @@ class StoreIntakeServiceTest {
         assertThat(service.admit(c)).isEqualTo(new Admission("123",poi.name()));
         verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"));
         verify(store,never()).claim(any(),any(),any());
-        verify(store,never()).submit(any(),any());
+        verify(store,never()).submit(any(),any(),any(),any());
     }
     @Test void providerFailureOrMissingFieldsCannotBeAdmitted() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),"B001");

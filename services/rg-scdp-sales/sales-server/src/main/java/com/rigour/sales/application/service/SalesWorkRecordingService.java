@@ -350,11 +350,11 @@ public class SalesWorkRecordingService {
                         0,
                         clips.stream().map(SalesWorkRecordingService::clipView).toList(),
                         "REVIEW_REQUIRED".equals(session.evidenceStatus()) && recordingRepository.hasDuplicateAudioAudit(caller.tenantId(), visitId),
-                        recordingSilence(clips));
+                        recordingSilence(clips), recordingRepository.voiceActivity(caller.tenantId(), visitId));
                 })
                 .orElseGet(() -> new RecordingSessionView(null, visitId, "NOT_STARTED", "PENDING", 0,
                         0L, 0L, policy.recordingEnabled(), policy.minimumRecordingSeconds(),
-                        0, List.of(), false, null));
+                        0, List.of(), false, null, null));
     }
 
     /**

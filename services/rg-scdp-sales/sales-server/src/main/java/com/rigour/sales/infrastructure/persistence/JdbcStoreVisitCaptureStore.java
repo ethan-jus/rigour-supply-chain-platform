@@ -61,7 +61,7 @@ public class JdbcStoreVisitCaptureStore implements StoreVisitCaptureStore {
         }
         ensurePolicySnapshot(tenant,c);
         visits.insertVisit(capture,tenant,day,visitPlanId,profile,"CRM_STORE",null,null,UUID.fromString(c.policyId()),c.checkedInAt());
-        jdbc.update("UPDATE sales_visit SET crm_store_id=?,crm_visit_id=?,crm_ownership_id=?,crm_employee_code=? WHERE tenant_id=? AND id=?",c.storeId(),c.visitId(),c.ownershipId(),c.employeeCode(),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
+        jdbc.update("UPDATE sales_visit SET crm_store_id=?,crm_visit_id=?,crm_ownership_id=?,crm_employee_code=?,recording_no_speech_limit=? WHERE tenant_id=? AND id=?",c.storeId(),c.visitId(),c.ownershipId(),c.employeeCode(),c.policy().captureRules().maximumNoSpeechPercent(),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         visits.insertTargetSnapshot(UUID.randomUUID(),tenant,capture,"CRM_STORE",null,null,null,c.storeName(),c.address(),c.longitude(),c.latitude(),profile,c.checkedInAt());
         visits.insertCheckpoint(UUID.randomUUID(),tenant,capture,"CHECK_IN","crm:"+c.visitId(),c.checkedInAt(),c.checkedInAt(),location.longitude(),location.latitude(),location.accuracyMeters(),c.distanceMeters(),"RECEIVED");
     }

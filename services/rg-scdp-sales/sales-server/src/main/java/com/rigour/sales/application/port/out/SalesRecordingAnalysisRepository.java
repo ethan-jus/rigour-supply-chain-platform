@@ -10,6 +10,9 @@ import java.util.UUID;
 public interface SalesRecordingAnalysisRepository {
     void enqueue(UUID tenantId, UUID visitId, UUID clipId, Instant now);
     Optional<Job> claim(Instant now, UUID leaseId, Instant leaseUntil);
+    Optional<Job> claimHistoricalActivity(Instant now, UUID leaseId, Instant leaseUntil);
+    void saveHistoricalActivity(Job job, SalesSpeechTranscriber.Activity result, Instant now);
+    void deferHistoricalActivity(Job job, Instant now);
     void transcribed(Job job, SalesSpeechTranscriber.Result result, Instant now);
     void deferred(Job job, String errorCode, boolean terminal, Instant now);
     List<com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker> speakers(UUID tenantId,UUID visitId);

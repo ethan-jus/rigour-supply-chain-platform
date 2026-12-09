@@ -11,6 +11,27 @@ class VoiceIdentityTest {
         var result=new ArrayList<Double>(java.util.Collections.nCopies(192,0.0));
         result.set(0,x);result.set(1,y);return result;
     }
+    @Test void severalConsistentFragmentsSuggestANameWithoutConfirmingIt() {
+        var registry=List.of(vector(1,0),vector(-1,0));
+        var voices=new ArrayList<Voice>();
+        for (int i=0;i<3;i++) {
+            double x=.49+i*.015;
+            double radius=Math.sqrt(1-x*x);
+            var embedding=vector(x,radius*Math.cos(i*.25));
+            embedding.set(2,radius*Math.sin(i*.25));
+            voices.add(new Voice(i,embedding,List.of(embedding)));
+        }
+        var confirmed=VoiceIdentity.matchVisit(voices,registry);
+        assertThat(confirmed).isEmpty();
+        assertThat(VoiceIdentity.possibleVisitMatches(voices,registry,confirmed)).hasSize(3).containsEntry(0,0);
+        assertThat(VoiceIdentity.possibleVisitMatches(voices.subList(0,2),registry,confirmed)).isEmpty();
+        var duplicate=voices.getFirst();
+        assertThat(VoiceIdentity.possibleVisitMatches(List.of(duplicate,new Voice(1,duplicate.embedding(),duplicate.samples()),
+                new Voice(2,duplicate.embedding(),duplicate.samples())),registry,confirmed)).isEmpty();
+        var competitor=vector(.51,-Math.sqrt(1-.51*.51));
+        voices.add(new Voice(3,competitor,List.of(competitor)));
+        assertThat(VoiceIdentity.possibleVisitMatches(voices,registry,confirmed)).isEmpty();
+    }
     @Test void identifiesRegisteredColleagueRatherThanAssumingVisitOwner() {
         assertThat(VoiceIdentity.match(vector(0,1),List.of(vector(1,0),vector(0,1)))).isEqualTo(1);
     }
