@@ -5,6 +5,7 @@ import com.rigour.sales.application.port.out.SalesFieldworkEvidenceRepository;
 import com.rigour.sales.application.port.out.SalesManagementDirectory.Access;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -18,18 +19,38 @@ public class JdbcSalesFieldworkEvidenceRepository implements SalesFieldworkEvide
     public JdbcSalesFieldworkEvidenceRepository(JdbcTemplate jdbc) { this.jdbc=jdbc; }
     @Override public List<DeviceEvent> devices(UUID tenant, UUID profile, UUID day) {
         return jdbc.query("""
-            SELECT e.id,e.event_type,e.client_occurred_at,e.server_received_at,
-                IF(NULLIF(TRIM(e.device_id_hash),'') IS NULL,NULL,LEFT(SHA2(e.device_id_hash,256),16)) installation_reference,
+            SELECT e.id,IF(e.resume_reason IS NULL,e.event_type,'RESUME'),e.client_occurred_at,e.server_received_at,e.device_id_hash,
                 (SELECT MIN(old.server_received_at) FROM sales_punch_event old
-                 JOIN sales_work_day d ON d.tenant_id=old.tenant_id AND d.id=old.work_day_id
-                 WHERE old.tenant_id=e.tenant_id AND d.sales_profile_id=? AND old.device_id_hash=e.device_id_hash
-                   AND NULLIF(TRIM(old.device_id_hash),'') IS NOT NULL AND old.server_received_at<=e.server_received_at) first_seen,
-                e.evidence_status
+                 JOIN sales_work_day previous ON previous.tenant_id=old.tenant_id AND previous.id=old.work_day_id
+                 WHERE old.tenant_id=e.tenant_id AND previous.sales_profile_id=d.sales_profile_id AND old.device_id_hash=e.device_id_hash
+                   AND old.server_received_at<=e.server_received_at) first_seen,
+                e.evidence_status,e.device_review_state,e.expected_device_hash,e.device_shared_today,
+                LEFT(SHA2(NULLIF(TRIM(e.device_id_hash),''),256),16) legacy_reference
             FROM sales_punch_event e JOIN sales_work_day d ON d.tenant_id=e.tenant_id AND d.id=e.work_day_id
             WHERE e.tenant_id=? AND d.sales_profile_id=? AND e.work_day_id=?
             ORDER BY e.server_received_at,e.id
-            """,(r,n)->new DeviceEvent(uuid(r.getBytes(1)),r.getString(2),at(r.getTimestamp(3)),at(r.getTimestamp(4)),r.getString(5),at(r.getTimestamp(6)),r.getString(7)),bin(profile),bin(tenant),bin(profile),bin(day));
+            """,(r,n)->new DeviceEvent(uuid(r.getBytes(1)),r.getString(2),at(r.getTimestamp(3)),at(r.getTimestamp(4)),
+                    WorkbenchInstallation.collected(r.getString(5)) ? WorkbenchInstallation.number(tenant,r.getString(5)) : r.getString(11),
+                    at(r.getTimestamp(6)),r.getString(7),r.getString(8)==null && r.getString(11)!=null ? "LEGACY" : r.getString(8),
+                    WorkbenchInstallation.number(tenant,r.getString(9)),r.getBoolean(10)),bin(tenant),bin(profile),bin(day));
     }
+
+    @Override public Optional<String> currentUsual(UUID tenant, UUID profile) {
+        return jdbc.query("SELECT device_hash FROM sales_punch_device_binding WHERE tenant_id=? AND sales_profile_id=? AND active_slot=1",
+                (r,n)->WorkbenchInstallation.number(tenant,r.getString(1)),bin(tenant),bin(profile)).stream().findFirst();
+    }
+    @Override public Optional<PunchRecord> punch(UUID tenant, UUID id) {
+        return jdbc.query("""
+                SELECT d.sales_profile_id,e.id,p.hr_employee_code,IF(e.resume_reason IS NULL,e.event_type,'RESUME'),e.device_id_hash,
+                    e.client_occurred_at,e.server_received_at,e.photo_object_key IS NOT NULL,e.longitude,e.latitude,e.device_peer_punch_id
+                FROM sales_punch_event e JOIN sales_work_day d ON d.tenant_id=e.tenant_id AND d.id=e.work_day_id
+                JOIN sales_profile p ON p.tenant_id=d.tenant_id AND p.id=d.sales_profile_id
+                WHERE e.tenant_id=? AND e.id=?
+                """,(r,n)->new PunchRecord(uuid(r.getBytes(1)),uuid(r.getBytes(2)),r.getString(3),r.getString(4),
+                    WorkbenchInstallation.number(tenant,r.getString(5)),at(r.getTimestamp(6)),at(r.getTimestamp(7)),
+                    r.getBoolean(8),r.getBigDecimal(9),r.getBigDecimal(10),uuid(r.getBytes(11))),bin(tenant),bin(id)).stream().findFirst();
+    }
+
     private static final String CAPTURE="""
         SELECT v.id,v.sales_profile_id,v.work_day_id,d.business_date,v.crm_store_id,v.crm_visit_id,
             s.store_name,v.checked_in_at,v.checked_out_at,v.status,v.result_note,v.contact_outcome,v.intention_level

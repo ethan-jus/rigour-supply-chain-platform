@@ -41,7 +41,7 @@ public class SalesFieldworkReviewService {
         AuthorizationContext.requirePermission("sales:context:read");
         var identity=context.resolveIdentity(caller,clock.instant());
         return days.findWorkDay(caller.tenantId(),identity.profile().id(),date)
-                .map(day->cases.byDay(caller.tenantId(),day.id())).orElse(List.of());
+                .map(day->cases.byDay(caller.tenantId(),day.id()).stream().filter(item -> !privateDeviceCase(item.kind())).toList()).orElse(List.of());
     }
 
     public List<Case> managementDay(UUID profile, UUID day) {
@@ -121,7 +121,7 @@ public class SalesFieldworkReviewService {
         AuthorizationContext.requirePermission("sales:work-day:write");
         var identity=context.resolveIdentity(caller,clock.instant());
         var item=cases.find(caller.tenantId(),id,true).orElseThrow(()->new RequestValidationException("核查事项不存在"));
-        if(!identity.profile().id().equals(item.salesProfileId())) throw new AuthorizationDeniedException("sales:work-day:write");
+        if(privateDeviceCase(item.kind()) || !identity.profile().id().equals(item.salesProfileId())) throw new AuthorizationDeniedException("sales:work-day:write");
         String key=text(command.requestId(),100),note=text(command.note(),2000);
         if(!replayed(caller,id,key,"STATEMENT",null,note)) {
             if("ATTENDANCE".equals(item.kind())) requireAdjustment(caller,days.findWorkDay(caller.tenantId(),identity.profile().id(),item.workDayId()).orElseThrow());
@@ -138,7 +138,12 @@ public class SalesFieldworkReviewService {
         var caller=SalesWorkContextService.requireTenantCaller();
         var item=cases.find(caller.tenantId(),id,true).orElseThrow(()->new RequestValidationException("核查事项不存在"));
         fieldwork.requireProfile(item.salesProfileId(),"sales:risk:write");
+        if (privateDeviceCase(item.kind())) {
+            fieldwork.requireProfile(item.salesProfileId(),SalesManagementScope.FIELDWORK_READ);
+            fieldwork.requireProfile(item.salesProfileId(),"sales:risk:read");
+        }
         String decision=text(command.decision(),32),key=text(command.requestId(),100),note=text(command.note(),2000);
+        if(privateDeviceCase(item.kind()) && "NEEDS_INFO".equals(decision)) throw new RequestValidationException("设备异常由风控内部核查");
         if(!Set.of("CLEARED","NEEDS_INFO","CONFIRMED").contains(decision)) throw new RequestValidationException("核查结论无效");
         if(!replayed(caller,id,key,"REVIEW",decision,note)) {
             if(item.version()!=command.expectedVersion()) throw new RequestValidationException("已新增说明或核查记录，请刷新后再处理");
@@ -149,6 +154,9 @@ public class SalesFieldworkReviewService {
         return detail(caller,item);
     }
 
+    static boolean privateDeviceCase(String kind) {
+        return "DEVICE_UNUSUAL".equals(kind) || "DEVICE_SHARED".equals(kind) || "DEVICE_OTHER_OWNER".equals(kind);
+    }
     private boolean replayed(CallerIdentity caller,UUID id,String key,String type,String decision,String note) {
         var previous=cases.command(caller.tenantId(),id,caller.userId(),key);
         if(previous.isEmpty()) return false;

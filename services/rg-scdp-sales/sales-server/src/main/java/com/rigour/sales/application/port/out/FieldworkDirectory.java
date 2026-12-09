@@ -9,6 +9,9 @@ import java.util.*;
 public interface FieldworkDirectory {
     List<HrFieldworkOrganization> organization(UUID tenant, Instant instant, List<String> codes);
 
+    List<com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginEvent> deviceLogins(
+            UUID tenant, com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery query);
+
     Map<String, String> salesDepartments(UUID tenant);
 
     Map<Long, String> storeRegions(UUID tenant, List<Long> stores);

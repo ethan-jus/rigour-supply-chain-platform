@@ -1,5 +1,6 @@
 package com.rigour.sales.application.service;
 
+import com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceMonthDayView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceMonthView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckInCommand;
@@ -174,7 +175,7 @@ public class SalesWorkAttendanceService {
                     longitude(command.location()),
                     latitude(command.location()),
                     accuracy(command.location()),
-                    bounded(command.deviceIdHash(), 128),
+                    WorkbenchInstallation.punchHash(command.clientInstanceId(), bounded(command.deviceIdHash(), 128)),
                     bounded(command.networkType(), 32),
                     policy.id(), policy.checkInPhotoRequired(),
                     photos.save(caller.tenantId(), punchId, photo, receivedAt));
@@ -405,7 +406,7 @@ public class SalesWorkAttendanceService {
                 longitude(command.location()),
                 latitude(command.location()),
                 accuracy(command.location()),
-                bounded(command.deviceIdHash(), 128),
+                WorkbenchInstallation.punchHash(command.clientInstanceId(), bounded(command.deviceIdHash(), 128)),
                 bounded(command.networkType(), 32),
                 policy.id(), policy.checkOutPhotoRequired(),
                 photos.save(caller.tenantId(), punchId, photo, receivedAt));
@@ -888,7 +889,7 @@ public class SalesWorkAttendanceService {
                 longitude(command.location()),
                 latitude(command.location()),
                 accuracy(command.location()),
-                bounded(command.deviceIdHash(), 128),
+                WorkbenchInstallation.punchHash(command.clientInstanceId(), bounded(command.deviceIdHash(), 128)),
                 bounded(command.networkType(), 32),
                 finished.fieldPolicyVersionId(), pinned.checkInPhotoRequired(),
                 photos.save(caller.tenantId(), punchId, photo, receivedAt));

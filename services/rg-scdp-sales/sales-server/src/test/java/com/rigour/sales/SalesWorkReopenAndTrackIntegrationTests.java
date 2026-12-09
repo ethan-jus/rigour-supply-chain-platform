@@ -377,9 +377,11 @@ class SalesWorkReopenAndTrackIntegrationTests {
                 .isInstanceOf(BusinessException.class).hasMessageContaining("恢复作业");
         assertThatThrownBy(() -> attendanceService.resumeWork(first.id(), new ResumeWorkCommand("empty-reason", "client-1", Instant.now(), location, null, "ONLINE", " ")))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("原因");
-        var resume = new ResumeWorkCommand("reopen-check-in-2", "client-1", Instant.now(), location, null, "ONLINE", "客户临时追加拜访");
+        var resume = new ResumeWorkCommand("reopen-check-in-2", "app-crm-testphone-resume", Instant.now(), location, null, "ONLINE", "客户临时追加拜访");
         WorkDayView reopened = attendanceService.resumeWork(first.id(), resume);
         assertThat(attendanceService.resumeWork(first.id(), resume).locationSessionId()).isEqualTo(reopened.locationSessionId());
+        assertThat(fieldEvidence.devices(tenantId, profileId, first.id())).filteredOn(e -> e.eventType().equals("RESUME"))
+                .singleElement().satisfies(e -> assertThat(e.installationReference()).startsWith("D-"));
         assertThat(reopened.workPeriods()).hasSize(2);
         assertThat(reopened.workPeriods().getLast().reason()).isEqualTo("客户临时追加拜访");
         assertThat(reopened.id()).isEqualTo(first.id());

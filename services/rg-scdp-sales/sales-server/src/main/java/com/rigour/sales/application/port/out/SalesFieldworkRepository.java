@@ -4,7 +4,11 @@ import com.rigour.sales.application.port.out.SalesManagementDirectory.Access;
 import java.time.*;
 import java.util.*;
 public interface SalesFieldworkRepository {
-    record Search(String status,String keyword,Set<String> nameMatches,boolean pendingOnly,String riskKind) {}
+    record Search(String status,String keyword,Set<String> nameMatches,boolean pendingOnly,String riskKind,Access deviceScope) {
+        public Search(String status,String keyword,Set<String> nameMatches,boolean pendingOnly,String riskKind) {
+            this(status,keyword,nameMatches,pendingOnly,riskKind,new Access(false,Set.of()));
+        }
+    }
     List<String> employeeCodes(UUID tenant,Access scope);
     List<PersonDay> page(UUID tenant,LocalDate date,Access scope,Search search,int limit,int offset);
     Totals totals(UUID tenant,LocalDate date,Access scope,Search search);

@@ -37,7 +37,8 @@ public class SalesFieldworkService {
             scope=new SalesManagementDirectory.Access(false,members);
         }
         Set<String> matches=matchingEmployeeCodes(caller,scope,keyword);
-        var search=new SalesFieldworkRepository.Search(status,keyword,matches,pendingOnly,riskKind);
+        var deviceScope=caller.permissions().contains("sales:risk:read")?scopes.resolve(caller,"sales:risk:read"):new SalesManagementDirectory.Access(false,Set.of());
+        var search=new SalesFieldworkRepository.Search(status,keyword,matches,pendingOnly,riskKind,deviceScope);
         var totals=repository.totals(caller.tenantId(),date,scope,search);
         var rows=repository.page(caller.tenantId(),date,scope,search,size,(page-1)*size);
         var codes=rows.stream().map(PersonDay::employeeCode).filter(Objects::nonNull).distinct().toList();

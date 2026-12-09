@@ -449,7 +449,7 @@ public class FieldworkReportService {
                         punches,
                         visits,
                         risk ? cases.stream().map(StaffIssue::issue).toList() : List.of(),
-                        cases.size(),
+                        risk ? cases.size() : (int)cases.stream().filter(c -> !SalesFieldworkReviewService.privateDeviceCase(c.issue().kind())).count(),
                         storeDistance(facts), staySeconds);
         var firstCheckIn = punches.stream()
                 .filter(punch -> "CHECK_IN".equals(punch.type()))

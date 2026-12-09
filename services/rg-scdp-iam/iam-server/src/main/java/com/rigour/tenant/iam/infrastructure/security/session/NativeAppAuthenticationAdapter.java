@@ -65,7 +65,8 @@ public final class NativeAppAuthenticationAdapter implements NativeAppAuthentica
             if (tenantCode == null || tenantCode.length() > 32) throw new Failure(Kind.INVALID_REQUEST);
             principal = authenticationManager.authenticate(new IamLoginAuthenticationToken(
                     AuthSession.PrincipalScope.TENANT, tenantCode, command.username().strip(), command.password(),
-                    AuthSession.ClientType.NATIVE_APP, command.deviceName(), null,
+                    AuthSession.ClientType.NATIVE_APP, command.deviceName(),
+                    com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.fingerprint(command.clientInstanceId()),
                     command.userAgentHash(), command.ipAddress()));
             AuthorizationServerContextHolder.setContext(new AuthorizationServerContext() {
                 @Override public String getIssuer() { return serverSettings.getIssuer(); }

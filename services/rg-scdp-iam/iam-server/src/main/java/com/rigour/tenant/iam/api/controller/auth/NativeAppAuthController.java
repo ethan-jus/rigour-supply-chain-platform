@@ -36,7 +36,7 @@ public final class NativeAppAuthController {
         try {
             var result = authentication.login(new NativeAppAuthentication.LoginCommand(
                     command.clientId(), command.redirectUri(), command.codeChallenge(), command.codeChallengeMethod(),
-                    command.state(), command.username(), command.password(), command.tenantCode(), command.deviceName(),
+                    command.state(), command.username(), command.password(), command.tenantCode(), command.deviceName(), command.clientInstanceId(),
                     sha256(request.getHeader("User-Agent")), remoteAddress(request.getRemoteAddr())));
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(result));
         } finally {
@@ -78,7 +78,7 @@ public final class NativeAppAuthController {
     }
 
     public record LoginRequest(String clientId, String redirectUri, String codeChallenge,
-            String codeChallengeMethod, String state, String username, char[] password, String tenantCode, String deviceName) {
+            String codeChallengeMethod, String state, String username, char[] password, String tenantCode, String deviceName, String clientInstanceId) {
         @Override public String toString() { return "NativeAppLoginRequest[redacted]"; }
     }
 
