@@ -43,9 +43,11 @@ public class JdbcStorePoolStore implements StorePoolStore {
         args.add(scope.access().tenantId());args.add(scope.catalog().version());args.addAll(p.args());
         StringBuilder sql=new StringBuilder("q.tenant_id=? AND q.admin_area_version=? AND (").append(p.sql()).append(')');
         // Only the management view includes inactive archives; customer operations remain active-only.
-        if("ALL".equals(query.view())&&Set.of("crm:store:library-read","crm:store:manage","crm:lead:create","crm:lead:review").contains(scope.access().action()))
-            condition(sql,args,"q.record_status",query.recordStatus());
-        else sql.append(" AND q.record_status='ACTIVE'");
+        if("ALL".equals(query.view()) && (Set.of("crm:store:library-read","crm:store:manage","crm:lead:create","crm:lead:review").contains(scope.access().action())
+                || "crm:store:history-read".equals(scope.access().action()) && "DELETED".equals(query.recordStatus()))) {
+                condition(sql,args,"q.record_status",query.recordStatus());
+                if(query.recordStatus()==null || query.recordStatus().isBlank())sql.append(" AND q.record_status<>'DELETED'");
+        } else sql.append(" AND q.record_status='ACTIVE'");
         switch(query.view()) {
             case "PUBLIC" -> sql.append(" AND q.pool_type='PUBLIC' AND q.business_status IN ('UNKNOWN','OPEN')");
             case "MINE" -> {sql.append(" AND q.pool_type='PRIVATE' AND q.owner_employee_id=?");args.add(scope.access().employeeId());}
@@ -298,7 +300,10 @@ public class JdbcStorePoolStore implements StorePoolStore {
     @Override
     public Row detail(StoreScope scope,String id) {
         String view=switch(scope.access().action()){case "crm:pool:public-read"->"PUBLIC";case "crm:pool:private-read"->"MINE";case "crm:pool:team-read"->"TEAM";case "crm:store:cooperation-read"->"COOPERATED";default->"ALL";};
-        var q=new Query(view,null,null,null,null,null,null,null,null,null,null,20);
+        if(Set.of("crm:store:library-read","crm:store:history-read").contains(scope.access().action()))return archiveDetail(scope,id);
+        return scopedDetail(scope,id,new Query(view,null,null,null,null,null,null,null,null,null,null,20));
+    }
+    private Row scopedDetail(StoreScope scope,String id,Query q) {
         var f=filter(scope,q,false);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(id);
         var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.store_id=?",(rs,n)->row(scope,rs),args.toArray());
         if(rows.isEmpty())throw new AuthorizationDeniedException("store-not-visible");return rows.getFirst();
@@ -405,6 +410,70 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var items=jdbc.query("SELECT * FROM crm_store_lead WHERE "+where+" ORDER BY submitted_at DESC,id DESC LIMIT ? OFFSET ?",(rs,n)->lead(rs),args.toArray());
         return new LeadPage(total,List.copyOf(items),page,size);
     }
+    private static final String ADMISSION = """
+            CASE WHEN e.event_type<>'APPROVED' OR e.store_id IS NULL THEN NULL
+                 WHEN e.actor_user_id='STORE_AUTO_REVIEW' THEN 'CREATED'
+                 WHEN JSON_EXTRACT(e.after_data,'$.command.approve')=TRUE THEN
+                   CASE WHEN JSON_UNQUOTE(JSON_EXTRACT(e.after_data,'$.command.existingStoreId'))=CAST(e.store_id AS CHAR) THEN 'LINKED'
+                        WHEN COALESCE(JSON_TYPE(JSON_EXTRACT(e.after_data,'$.command.existingStoreId')),'NULL')='NULL' THEN 'CREATED'
+                        ELSE 'UNKNOWN' END
+                 ELSE 'UNKNOWN' END
+            """;
+    @Override @Transactional(readOnly=true)
+    public ReviewHistory reviewHistory(StoreScope scope,ReviewFilter filter) {
+        var areas=scope.catalog().nodes().stream().filter(n->scope.permitsArea(n.code())).map(n->n.code()).toList();
+        if(areas.isEmpty())return new ReviewHistory(0,List.of(),List.of(),List.of());
+        var args=new ArrayList<Object>();
+        args.add(scope.access().tenantId());args.add(scope.catalog().version());args.addAll(areas);
+        var where=new StringBuilder("""
+                FROM crm_store_lead l JOIN crm_store_event e ON e.tenant_id=l.tenant_id AND e.object_type='LEAD' AND e.object_id=l.id
+                WHERE e.event_type IN ('APPROVED','REJECTED','APPROVAL_REVOKED') AND l.tenant_id=?
+                AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (
+                """).append(String.join(",",Collections.nCopies(areas.size(),"?"))).append(')');
+        var people=jdbc.queryForList("SELECT DISTINCT l.created_by,e.actor_user_id "+where,args.toArray());
+        var submitters=new TreeSet<String>();var reviewers=new TreeSet<String>();
+        for(var row:people){submitters.add((String)row.get("created_by"));reviewers.add((String)row.get("actor_user_id"));}
+        condition(where,args,"l.created_by",filter.submitter());
+        condition(where,args,"e.actor_user_id",filter.reviewer());
+        condition(where,args,"e.event_type",filter.status());
+        if(filter.keyword()!=null && !filter.keyword().isBlank()){
+            where.append(" AND (LOCATE(?,l.proposed_name)>0 OR LOCATE(?,l.proposed_address)>0)");
+            args.add(filter.keyword().strip());args.add(filter.keyword().strip());
+        }
+        var zone=java.time.ZoneId.of("Asia/Shanghai");
+        if(filter.from()!=null){where.append(" AND e.occurred_at>=?");args.add(Timestamp.from(filter.from().atStartOfDay(zone).toInstant()));}
+        if(filter.through()!=null){where.append(" AND e.occurred_at<?");args.add(Timestamp.from(filter.through().plusDays(1).atStartOfDay(zone).toInstant()));}
+        long total=jdbc.queryForObject("SELECT COUNT(*) "+where,Long.class,args.toArray());
+        args.add(filter.size());args.add((long)(filter.page()-1)*filter.size());
+        String select="""
+                SELECT l.*,e.id AS event_id,e.event_type,e.actor_user_id,e.occurred_at,e.reason,e.store_id,
+                (l.status_code='APPROVED' AND e.event_type='APPROVED' AND l.result_store_id=e.store_id
+                    AND NOT EXISTS(SELECT 1 FROM crm_store_event later WHERE later.tenant_id=l.tenant_id
+                    AND later.object_type='LEAD' AND later.object_id=l.id AND (later.occurred_at,later.id)>(e.occurred_at,e.id))) current_approval,
+                """;
+        var rows=jdbc.query(select+ADMISSION+" AS admission "+where+" ORDER BY e.occurred_at DESC,e.id DESC LIMIT ? OFFSET ?",
+                (rs,n)->new ReviewEntry(rs.getString("event_id"),rs.getString("event_type"),rs.getString("actor_user_id"),
+                        instant(rs,"occurred_at"),rs.getString("reason"),rs.getString("admission"),rs.getString("store_id"),
+                        rs.getBoolean("current_approval"),lead(rs)),args.toArray());
+        return new ReviewHistory(total,rows,List.copyOf(submitters),List.copyOf(reviewers));
+    }
+    @Override @Transactional(readOnly=true)
+    public List<Event> leadEvents(StoreScope scope,String id) {
+        var row=visibleLead(scope,id);
+        if(!"crm:lead:review".equals(scope.access().action()) && !scope.access().userId().equals(row.submitterUserId()))
+            throw new AuthorizationDeniedException("lead-owner");
+        return jdbc.query("""
+                SELECT * FROM crm_store_event WHERE tenant_id=? AND object_type='LEAD' AND object_id=?
+                ORDER BY occurred_at,id
+                """,(rs,n)->new Event(rs.getString("id"),rs.getString("event_type"),rs.getString("actor_user_id"),
+                instant(rs,"occurred_at"),null,null,rs.getString("reason")),scope.access().tenantId(),id);
+    }
+    private Lead visibleLead(StoreScope scope,String id) {
+        var rows=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=? AND proposed_admin_area_version=?",
+                (rs,n)->lead(rs),scope.access().tenantId(),id,scope.catalog().version());
+        if(rows.isEmpty() || !scope.permitsArea(rows.getFirst().areaCode()))throw new AuthorizationDeniedException("lead-area");
+        return rows.getFirst();
+    }
     private Lead lead(ResultSet rs)throws SQLException {
         return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null);
     }
@@ -490,7 +559,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         // Compare names and detailed addresses; neighbouring shops can legitimately share one map pin.
         // The exact identity lookup above includes closed and merged archives.
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS(SELECT 1 FROM crm_store_master WHERE tenant_id=? AND (
+                SELECT EXISTS(SELECT 1 FROM crm_store_master WHERE tenant_id=? AND record_status<>'DELETED' AND (
                     (admin_area_code=? AND (
                         REGEXP_REPLACE(address,'[[:space:]　]','')=REGEXP_REPLACE(?,'[[:space:]　]','')
                         OR REGEXP_REPLACE(SUBSTRING_INDEX(REPLACE(name,'（','('),'(',1),'[[:space:]　]','')
@@ -548,8 +617,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         if (leads.isEmpty()) throw new AuthorizationDeniedException("lead-not-visible");
         var lead = leads.getFirst();
         boolean review = "crm:lead:review".equals(scope.access().action());
-        if (!scope.permitsArea(lead.areaCode()) || (review ? !"PENDING_REVIEW".equals(lead.status())
-                : !scope.access().userId().equals(lead.submitterUserId())))
+        if (!scope.permitsArea(lead.areaCode()) || (!review && !scope.access().userId().equals(lead.submitterUserId())))
             throw new AuthorizationDeniedException("lead-not-visible");
         return jdbc.query("""
                 SELECT p.media_type,p.content FROM crm_store_lead l JOIN crm_store_lead_photo p
@@ -572,7 +640,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         int count=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND dedup_key="+KEY+" AND (? IS NULL OR id<>?)",Integer.class,scope.access().tenantId(),area,name,address,excludeId,excludeId);
         if(count>0)throw new StateConflictException("商家库中已存在该门店（含私海、停业和归档记录），请使用原档案或联系管理员核验");
     }
-    private static final String SUSPECTED_SQL="SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND admin_area_code=? AND record_status<>'MERGED' AND (REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(name,'（','('),'）',')'))), '[[:space:]　]', '')=REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '') OR (coordinate_system='GCJ02' AND ABS(longitude-?)<0.001 AND ABS(latitude-?)<0.001 AND (LOCATE(?,name)>0 OR LOCATE(name,?)>0)))";
+    private static final String SUSPECTED_SQL="SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND admin_area_code=? AND record_status NOT IN ('MERGED','DELETED') AND (REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(name,'（','('),'）',')'))), '[[:space:]　]', '')=REGEXP_REPLACE(LOWER(TRIM(REPLACE(REPLACE(?,'（','('),'）',')'))), '[[:space:]　]', '') OR (coordinate_system='GCJ02' AND ABS(longitude-?)<0.001 AND ABS(latitude-?)<0.001 AND (LOCATE(?,name)>0 OR LOCATE(name,?)>0)))";
     private boolean suspected(StoreScope scope,String name,String area,Object lng,Object lat) {
         return jdbc.queryForObject(SUSPECTED_SQL,Integer.class,scope.access().tenantId(),area,name,lng,lat,name,name)>0;
     }
@@ -600,7 +668,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var selects=new ArrayList<String>();var args=new ArrayList<Object>();
         args.add(scope.access().tenantId());args.addAll(areas);
         // DISTINCT materializes the area subset once for all suspected-match checks.
-        String candidates="WITH intake_scope AS (SELECT DISTINCT tenant_id,admin_area_code,record_status,name,coordinate_system,longitude,latitude,id FROM crm_store_master WHERE tenant_id=? AND admin_area_code IN ("+String.join(",",Collections.nCopies(areas.size(),"?"))+") AND record_status<>'MERGED') ";
+        String candidates="WITH intake_scope AS (SELECT DISTINCT tenant_id,admin_area_code,record_status,name,coordinate_system,longitude,latitude,id FROM crm_store_master WHERE tenant_id=? AND admin_area_code IN ("+String.join(",",Collections.nCopies(areas.size(),"?"))+") AND record_status NOT IN ('MERGED','DELETED')) ";
         String suspected=SUSPECTED_SQL.replace("FROM crm_store_master","FROM intake_scope");
         for(int index=0;index<pois.size();index++) {
             var poi=pois.get(index);
@@ -728,6 +796,116 @@ public class JdbcStorePoolStore implements StorePoolStore {
         event(scope,storeId==null?null:storeId.toString(),null,"LEAD",Long.parseLong(id),command.approve()?"APPROVED":"REJECTED",command.requestId(),command.reason());
         rememberCommand(scope,command.requestId(),command);
         return jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND id=?",(rs,n)->lead(rs),scope.access().tenantId(),id).getFirst();
+    }
+    @Override @Transactional
+    public void revokeReview(StoreScope scope,String id,String eventId,Correction c) {
+        String tenant=scope.access().tenantId();
+        admissionLock(scope);
+        // Lock before the first snapshot read so a concurrent claim committed while waiting is visible.
+        var ids=jdbc.queryForList("SELECT result_store_id FROM crm_store_lead WHERE tenant_id=? AND id=? FOR UPDATE",String.class,tenant,id);
+        if(!ids.isEmpty() && ids.getFirst()!=null)lock(scope,ids.getFirst());
+        var lead=visibleLead(scope,id);
+        var payload=Map.of("eventId",eventId,"correction",c);
+        if(replayed(scope,c.requestId(),"APPROVAL_REVOKED","LEAD",id,payload))return;
+        if(!"APPROVED".equals(lead.status()) || lead.resultStoreId()==null || lead.revision()!=c.revision())
+            throw new StateConflictException("提报已变化，请刷新后重新核对");
+        var latest=jdbc.queryForList("SELECT e.id,e.store_id,"+ADMISSION+"""
+                 AS admission FROM crm_store_event e WHERE tenant_id=? AND object_type='LEAD' AND object_id=?
+                 ORDER BY occurred_at DESC,id DESC LIMIT 1
+                """,tenant,id);
+        if(latest.isEmpty() || !eventId.equals(String.valueOf(latest.getFirst().get("id")))
+                || !lead.resultStoreId().equals(String.valueOf(latest.getFirst().get("store_id"))))
+            throw new StateConflictException("所选记录已不是当前通过决定");
+        String kind=Objects.toString(latest.getFirst().get("admission"),"UNKNOWN");
+        if("CREATED".equals(kind)){
+            Row row=archiveDetail(scope,lead.resultStoreId());
+            if(!"DELETED".equals(row.recordStatus())){
+                ensureUnused(scope,row,id);
+                setArchiveState(scope,row,false,c.reason());
+            }
+        } else if(!"LINKED".equals(kind))throw new StateConflictException("原记录缺少入库方式，请联系管理员核对");
+        pendingDuplicate(scope,lead.areaCode(),lead.name(),lead.address(),id);
+        jdbc.update("""
+                UPDATE crm_store_lead SET status_code='PENDING_REVIEW',reviewer_user_id=NULL,reviewed_at=NULL,
+                review_reason=?,result_store_id=NULL,revision=revision+1,updated_by=?,updated_at=UTC_TIMESTAMP(6)
+                WHERE tenant_id=? AND id=?
+                ""","撤销通过："+c.reason(),scope.access().userId(),tenant,id);
+        event(scope,lead.resultStoreId(),null,"LEAD",Long.parseLong(id),"APPROVAL_REVOKED",c.requestId(),c.reason());
+        rememberCommand(scope,c.requestId(),payload);
+        queryCache.changed(tenant);
+    }
+    private Row archiveDetail(StoreScope scope,String id) {
+        String status=jdbc.queryForList("SELECT record_status FROM crm_store_master WHERE tenant_id=? AND id=?",
+                String.class,scope.access().tenantId(),id).stream().findFirst().orElseThrow(()->new AuthorizationDeniedException("store-not-visible"));
+        return scopedDetail(scope,id,new Query("ALL",null,null,null,null,null,null,null,null,null,null,20,null,null,status,null,null));
+    }
+    @Override @Transactional(readOnly=true)
+    public StoreImpact storeImpact(StoreScope scope,String id) {
+        return impact(scope,archiveDetail(scope,id),null);
+    }
+    private StoreImpact impact(StoreScope scope,Row row,String originatingLead) {
+        var uses=new ArrayList<String>();
+        String tenant=scope.access().tenantId(),id=row.id();
+        for(var entry:List.of(Map.entry("crm_store_ownership","客户归属"),Map.entry("crm_visit","拜访"),
+                Map.entry("crm_store_order_fact","订单"),Map.entry("crm_store_order_request","订单受理"),
+                Map.entry("crm_store_contact","门店联系人"),Map.entry("crm_store_business_progress","业务进展"))){
+            long count=jdbc.queryForObject("SELECT COUNT(*) FROM "+entry.getKey()+" WHERE tenant_id=? AND store_id=?",Long.class,tenant,id);
+            if(count>0)uses.add(entry.getValue()+" "+count+" 条");
+        }
+        boolean historical=Boolean.TRUE.equals(jdbc.queryForObject("SELECT historical_cooperation_confirmed FROM crm_store_master WHERE tenant_id=? AND id=?",
+                Boolean.class,tenant,id));
+        if(historical || row.lastOrderAt()!=null || row.firstCooperatedAt()!=null || "COOPERATED".equals(row.cooperationStatus()))
+            uses.add("有成交或合作记录");
+        if(row.lastVisitAt()!=null || row.validVisitCount()!=null && row.validVisitCount()>0)uses.add("有历史拜访统计");
+        String referenceSql="SELECT COUNT(*) FROM crm_store_lead l WHERE l.tenant_id=? AND l.result_store_id=? AND ";
+        int references;
+        if(originatingLead!=null){
+            references=jdbc.queryForObject(referenceSql+"l.id<>?",Integer.class,tenant,id,originatingLead);
+        } else {
+            // A store's own creation is expected. A different proposal linked to it is a dependency.
+            String latestApproval="""
+                     FROM crm_store_event e WHERE e.tenant_id=l.tenant_id AND e.object_type='LEAD'
+                     AND e.object_id=l.id AND e.store_id=l.result_store_id AND e.event_type='APPROVED'
+                     ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1
+                    """;
+            references=jdbc.queryForObject(referenceSql+"COALESCE((SELECT "+ADMISSION+latestApproval+"),'UNKNOWN')<>'CREATED'",
+                    Integer.class,tenant,id);
+        }
+        if(references>0)uses.add("关联提报 "+references+" 笔");
+        int merged=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=? AND merged_into_store_id=?",Integer.class,tenant,id);
+        if(merged>0)uses.add("已有门店合并至此");
+        return new StoreImpact(List.copyOf(uses));
+    }
+    private void ensureUnused(StoreScope scope,Row row,String originatingLead) {
+        if(!"ACTIVE".equals(row.recordStatus()))throw new StateConflictException("仅正常档案可以删除，请核对当前状态");
+        var uses=impact(scope,row,originatingLead).business();
+        if(!uses.isEmpty())throw new StateConflictException("需要管理员核对关联业务："+String.join("、",uses));
+    }
+    @Override @Transactional
+    public void archive(StoreScope scope,String id,boolean restore,Correction c) {
+        admissionLock(scope);lock(scope,id);
+        var row=archiveDetail(scope,id);
+        String action=restore?"STORE_RESTORED":"STORE_DELETED";
+        if(replayed(scope,c.requestId(),action,"STORE",id,c))return;
+        if(c.revision()!=row.revision())throw new StateConflictException("档案已变化，请刷新后重试");
+        if(restore){
+            if(!"DELETED".equals(row.recordStatus()))throw new StateConflictException("仅已删除的档案可以恢复");
+            duplicate(scope,row.name(),row.address(),row.areaCode(),id);
+        } else ensureUnused(scope,row,null);
+        setArchiveState(scope,row,restore,c.reason());
+        event(scope,id,null,"STORE",Long.parseLong(id),action,c.requestId(),c.reason());
+        rememberCommand(scope,c.requestId(),c);
+        queryCache.changed(scope.access().tenantId());
+    }
+    private void setArchiveState(StoreScope scope,Row row,boolean restore,String reason) {
+        String state=restore?"ACTIVE":"DELETED";
+        jdbc.update("""
+                UPDATE crm_store_master SET record_status=?,status_reason=?,dedup_key=NULL,revision=revision+1,
+                updated_by=?,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?
+                """,state,reason,scope.access().userId(),scope.access().tenantId(),row.id());
+        jdbc.update("UPDATE crm_store_summary SET record_status=?,revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=?",
+                state,scope.access().tenantId(),row.id());
+        if(restore)refreshDedupKey(scope,row.id());
     }
     private long createStore(StoreScope scope,Map<String,Object> data,String actor) {
         long id=IdWorker.getId();String area=(String)data.get("proposed_admin_area_code");var chain=scope.ancestry(area);

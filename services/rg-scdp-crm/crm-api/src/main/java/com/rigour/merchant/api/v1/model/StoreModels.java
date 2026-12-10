@@ -54,6 +54,13 @@ public final class StoreModels {
             String coordinateSystem, long count, long privateCount, long cooperatedCount, MapBounds bounds,
             String areaCode, String areaLevel) {}
     public record MapResult(long total, long located, long visible, MapBounds bounds, List<MapPoint> points, String level) {}
+    public record ReviewFilter(int page, int size, String keyword, String status, String submitter, String reviewer,
+            java.time.LocalDate from, java.time.LocalDate through) {}
+    public record ReviewEntry(String eventId, String type, String actor, Instant time, String reason, String admission,
+            String resultId, boolean currentApproval, Lead lead) {}
+    public record ReviewHistory(long total, List<ReviewEntry> items, List<String> submitters, List<String> reviewers) {}
+    public record Correction(String requestId, long revision, String reason) {}
+    public record StoreImpact(List<String> business) {}
     public record Claim(String requestId, long revision) {}
     public record Release(String requestId, long revision, String reason) {}
     public record LeadCommand(String requestId, String name, String address, String areaCode,

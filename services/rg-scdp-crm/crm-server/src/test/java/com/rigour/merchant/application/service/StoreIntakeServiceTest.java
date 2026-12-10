@@ -40,6 +40,13 @@ class StoreIntakeServiceTest {
     LeadCommand manual(String area,String type,String coordinateSystem) {
         return new LeadCommand(UUID.randomUUID().toString(),"手动球馆","实地核实地址",area,poi.longitude(),poi.latitude(),null,type,coordinateSystem);
     }
+    @Test void ordinaryMaintenanceCannotDeleteOrRestoreStores() {
+        when(references.access("crm:store:manage")).thenReturn(access("crm:store:manage",null));
+        var cmd=new Correction(UUID.randomUUID().toString(),1,"核实为误建门店");
+        assertThatThrownBy(()->service.archive("123",false,cmd)).isInstanceOf(AuthorizationDeniedException.class);
+        assertThatThrownBy(()->service.archive("123",true,cmd)).isInstanceOf(AuthorizationDeniedException.class);
+        verifyNoInteractions(store);
+    }
     @Test void adminWithoutEmployeeCanCreateButCannotClaim() {
         var c=manual("330105","POI_080113","WGS84");
         service.submit(c);

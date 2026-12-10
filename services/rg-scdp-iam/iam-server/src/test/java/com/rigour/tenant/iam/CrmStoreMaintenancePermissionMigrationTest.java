@@ -52,5 +52,14 @@ SELECT COUNT(*) FROM iam_app_menu_node b JOIN iam_app_menu_node p ON p.tenant_id
 JOIN iam_resource r ON r.id=b.resource_id WHERE b.tenant_id=? AND r.permission_code='crm:store:manage' AND b.node_type='BUTTON' AND b.visible=0 AND p.display_name='商家库管理'
 """,Integer.class,tenant)).isEqualTo(1);
         assertThat(IamTestMigrations.configuration(ds).target("148").load().migrate().migrationsExecuted).isZero();
+        IamTestMigrations.configuration(ds).target("167").load().migrate();
+        assertThat(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM iam_app_menu_node n JOIN iam_resource r ON r.id=n.resource_id
+            WHERE n.tenant_id=? AND r.permission_code='crm:store:archive' AND n.node_type='BUTTON'
+            """,Integer.class,tenant)).isOne();
+        assertThat(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM iam_app_role_grant g JOIN iam_app_menu_node n ON n.tenant_id=g.tenant_id AND n.id=g.menu_node_id
+            JOIN iam_resource r ON r.id=n.resource_id WHERE g.tenant_id=? AND r.permission_code='crm:store:archive'
+            """,Integer.class,tenant)).isZero();
     }
 }
