@@ -137,6 +137,7 @@ rigour.sales.fieldwork:
   asr-enabled: ${RIGOUR_SALES_ASR_ENABLED:false}
   voice-activity-enabled: ${RIGOUR_SALES_VOICE_ACTIVITY_ENABLED:${rigour.sales.fieldwork.asr-enabled:false}}
   asr-base-url: ${RIGOUR_SALES_ASR_BASE_URL:http://rigour-speech-recognition}
+  asr-replicas: ${RIGOUR_SALES_ASR_REPLICAS:}
   voice-enrollment-enabled: ${RIGOUR_SALES_VOICE_ENROLLMENT_ENABLED:${rigour.sales.fieldwork.asr-enabled:false}}
   voice-enrollment-base-url: ${RIGOUR_SALES_VOICE_ENROLLMENT_BASE_URL:http://rigour-voice-enrollment}
   asr-token: ${RIGOUR_SALES_ASR_TOKEN:}

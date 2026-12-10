@@ -35,6 +35,16 @@ class StoreIntakeDiscoveryTest {
         service.discover(new IntakeQuery("台球",null,116.4,39.9,"GCJ02",3000));
         verify(pois,never()).convertGps(anyString(),anyDouble(),anyDouble());
     }
+    @Test void expandedRadiiReachProviderWithinAuthorizedArea() {
+        for (int radius : List.of(5000,10000,15000,20000)) {
+            when(pois.around("t","台球",116.4,39.9,radius)).thenReturn(List.of(poi("110101"),poi("110102")));
+            var result = service.discover(new IntakeQuery("台球",null,116.4,39.9,"GCJ02",radius));
+            assertThat(result.items()).hasSize(1);
+            verify(pois).around("t","台球",116.4,39.9,radius);
+        }
+        assertThatThrownBy(()->service.discover(new IntakeQuery("",null,116.4,39.9,"GCJ02",20001)))
+                .isInstanceOf(RequestValidationException.class);
+    }
     @Test void supportsTextSearchWithoutLocationButRequiresAuthorizedArea() {
         when(pois.search("t","台球","110101")).thenReturn(List.of(poi("110101"),poi("110102")));
         assertThat(service.discover(new IntakeQuery("台球","110101",null,null,null,null)).items()).hasSize(1);

@@ -62,8 +62,8 @@ public class HttpFieldworkDirectory implements FieldworkDirectory {
         return post(tenant,deviceLogins,"iam:workbench:device-history",query,new ParameterizedTypeReference<>() {});
     }
 
-    public Map<String, String> salesDepartments(UUID tenant) {
-        return post(tenant, URI.create(org + "/sales-departments"), "hr:employee:identity-read",
+    public List<HrFieldworkOrganization.Department> salesDepartments(UUID tenant) {
+        return post(tenant, URI.create(org + "/sales-department-tree"), "hr:employee:identity-read",
                 List.of(), new ParameterizedTypeReference<>() {});
     }
 

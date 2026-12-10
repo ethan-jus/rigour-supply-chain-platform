@@ -44,7 +44,7 @@ class StoreLifecycleIntegrationTest {
     @BeforeEach void fixture(){
         pool=new JdbcStorePoolStore(db);lifecycle=new JdbcStoreLifecycleStore(db,pool);visits=new JdbcStoreVisitStore(db,pool,lifecycle);tenant=UUID.randomUUID().toString();var s=scope("crm:store:manage","1");
         transaction(()->{pool.publishPolicy(s,new com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish(0,UUID.randomUUID().toString(),24,7,60,48,60,24,"测试初始规则"));return null;});
-        var lead=transaction(()->pool.submit(s,new LeadCommand(UUID.randomUUID().toString(),"测试门店","测试地址","330102",new BigDecimal("120.1"),new BigDecimal("30.1"),null),JdbcStorePoolStoreTest.SIGN_PHOTO,JdbcStorePoolStoreTest.MATCHED));
+        var lead=transaction(()->pool.submit(s,new LeadCommand(UUID.randomUUID().toString(),"测试门店","测试地址","330102",new BigDecimal("120.1"),new BigDecimal("30.1"),null),JdbcStorePoolStoreTest.SIGN_PHOTO,JdbcStorePoolStoreTest.MATCHED,new com.rigour.merchant.application.service.LeadMapCheck(null,"多个高德候选待人工核实",true)));
         store=transaction(()->pool.review(s,lead.id(),new Review(UUID.randomUUID().toString(),1,true,"测试核实"))).resultStoreId();
         transaction(()->{pool.claim(s,store,new Claim(UUID.randomUUID().toString(),1));return null;});ownership=lifecycle.current(tenant,store).id();t=Instant.now().minusSeconds(100*86400L).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         db.update("UPDATE crm_store_ownership SET started_at=?,deadline_at=? WHERE tenant_id=? AND id=?",Timestamp.from(t),Timestamp.from(t.plusSeconds(86400)),tenant,ownership);

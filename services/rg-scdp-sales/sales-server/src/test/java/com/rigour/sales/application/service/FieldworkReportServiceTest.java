@@ -148,7 +148,10 @@ class FieldworkReportServiceTest {
                                         "A", "甲", "杭州", 1L, "北组", Map.of(1L, "北组", 9L, "总部")),
                                 new HrFieldworkOrganization(
                                         "B", "乙", "杭州", 2L, "南组", Map.of(2L, "南组", 9L, "总部"))));
-        when(directory.salesDepartments(tenant)).thenReturn(Map.of("1", "北组", "2", "南组", "8", "其他区域"));
+        when(directory.salesDepartments(tenant)).thenReturn(List.of(
+                new HrFieldworkOrganization.Department("2", "1", "南组"),
+                new HrFieldworkOrganization.Department("1", "9", "北组"),
+                new HrFieldworkOrganization.Department("8", "9", "其他区域")));
         when(facts.punches(tenant, day, access))
                 .thenReturn(
                         List.of(
@@ -323,6 +326,8 @@ class FieldworkReportServiceTest {
         assertThat(s.verifiedMillis()).isEqualTo(153000);
         assertThat(s.workMinutes()).isEqualTo(465);
         assertThat(report.items().getFirst().periods()).hasSize(2);
+        assertThat(report.departments()).containsExactly(
+                new DepartmentOption("2", "南组", "1"), new DepartmentOption("1", "北组", null));
         assertThat(
                         service.report(
                                         day,
@@ -362,7 +367,8 @@ class FieldworkReportServiceTest {
         assertThat(all.items().stream().filter(row -> row.profileId().equals(a)).map(Visit::sequence))
                 .containsExactly(1, 2);
         assertThat(exact.cities()).containsExactly("杭州");
-        assertThat(exact.departments()).extracting(Option::id).containsExactlyInAnyOrder("1", "2");
+        assertThat(exact.departments()).containsExactly(
+                new DepartmentOption("2", "南组", "1"), new DepartmentOption("1", "北组", null));
         assertThat(
                         service.ledger(
                                         day,
@@ -463,6 +469,22 @@ class FieldworkReportServiceTest {
             assertThat(report.items()).hasSize(1);
             assertThat(report.summary().visitingPeople()).isOne();
             assertThat(report.summary().signedInPeople()).isEqualTo(2);
+        }
+    }
+
+    @Test void ledgerFiltersPersonalVisitHistoryBeforeCountingAndPaging() {
+        var first = visit(a, "A", 1, "同一门店", null, 0, 0, 0);
+        var again = visit(a, "A", 2, "同一门店", null, 0, 0, 0);
+        var unknown = visit(b, "B", 1, "无门店关联", null, 0, 0, 0);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(first, again, unknown));
+        when(facts.storeVisitCounts(eq(tenant), eq(access), anyList())).thenReturn(Map.of(
+                first.visit().id(), new StoreVisitCounts(4, 1), again.visit().id(), new StoreVisitCounts(5, 2)));
+        for (var type : FieldworkReportService.VisitType.values()) {
+            var page = service.ledger(day, day, null, null, null, false, "", "", null, null, null,
+                    1, 1, "date", false, type);
+            assertThat(page.total()).isOne();
+            assertThat(page.items()).extracting(Visit::id).containsExactly(
+                    type == FieldworkReportService.VisitType.FIRST ? first.visit().id() : again.visit().id());
         }
     }
 

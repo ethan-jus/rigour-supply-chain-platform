@@ -37,6 +37,8 @@ public class FieldworkReportService {
         this.clock = clock;
     }
 
+    public enum VisitType { FIRST, RETURN }
+
     public enum VisitResult { NONE, NO_EFFECTIVE, EFFECTIVE }
 
     public record Filters(
@@ -244,7 +246,7 @@ public class FieldworkReportService {
                         : new Access(false, Set.of());
         var matched = new ArrayList<Entry>();
         var byCity = new TreeMap<String, List<Entry>>();
-        var departments = new TreeMap<String, String>();
+        var visibleDepartments = new HashSet<String>();
         var people = new ArrayList<Option>();
         for (var p : roster) {
             if (riskQueue && !risk.allows(p.code())) continue;
@@ -264,8 +266,8 @@ public class FieldworkReportService {
                             o.city() == null ? "__unknown" : o.city(), k -> new ArrayList<>())
                     .add(entry);
             if (!cityMatch(o.city(), f.city())) continue;
-            o.ancestors().forEach((id, label) -> departments.putIfAbsent(id.toString(), label));
-            if (o.dept() != null) departments.put(o.dept(), o.deptName());
+            o.ancestors().keySet().forEach(id -> visibleDepartments.add(id.toString()));
+            if (o.dept() != null) visibleDepartments.add(o.dept());
             if (!o.department(f.department(), f.descendants())) continue;
             people.add(new Option(p.id().toString(), o.name()));
             var row = entry.employee();
@@ -296,10 +298,18 @@ public class FieldworkReportService {
                                             sum.pendingPeople());
                                 })
                         .toList(),
-                departments.entrySet().stream()
-                        .map(a -> new Option(a.getKey(), a.getValue()))
-                        .toList(),
+                departmentOptions(tenant, visibleDepartments, scope.all() && blank(f.city()) && !riskQueue),
                 people);
+    }
+
+    private List<DepartmentOption> departmentOptions(UUID tenant, Set<String> visible, boolean all) {
+        var rows = directory.salesDepartments(tenant).stream()
+                .filter(row -> all || visible.contains(row.id()))
+                .toList();
+        var ids = rows.stream().map(HrFieldworkOrganization.Department::id).collect(Collectors.toSet());
+        return rows.stream()
+                .map(row -> new DepartmentOption(row.id(), row.name(), ids.contains(row.parentId()) ? row.parentId() : null))
+                .toList();
     }
 
     private static boolean matchesRosterFilters(Entry entry, Filters filters) {
@@ -608,6 +618,13 @@ public class FieldworkReportService {
     public Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
             boolean descendants, String keyword, String assessment, String origin, UUID visitId,
             String employeeCode, int page, int size, String sort, Boolean ascending) {
+        return ledger(from, to, person, city, department, descendants, keyword, assessment, origin,
+                visitId, employeeCode, page, size, sort, ascending, null);
+    }
+
+    public Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
+            boolean descendants, String keyword, String assessment, String origin, UUID visitId,
+            String employeeCode, int page, int size, String sort, Boolean ascending, VisitType visitType) {
         boolean byStore = "store".equals(sort);
         var order = byStore ? ledgerOrder("date", false) : ledgerOrder(sort, ascending);
         var storeGroups = new TreeMap<String, List<Visit>>();
@@ -626,6 +643,13 @@ public class FieldworkReportService {
         var cities = new TreeSet<String>();
         var visibleDepartments = new HashSet<String>();
         var people = new LinkedHashMap<String, String>();
+        var typeCounts = new HashMap<UUID, StoreVisitCounts>();
+        if (visitType != null) {
+            for (int start = 0; start < rows.size(); start += 200) {
+                var batch = rows.subList(start, Math.min(rows.size(), start + 200));
+                typeCounts.putAll(facts.storeVisitCounts(tenant, scope, batch.stream().map(v -> v.visit().id()).toList()));
+            }
+        }
         var byDay = group(rows, v -> v.visit().date());
         var result = new ArrayList<Visit>();
         var stores = new HashSet<String>();
@@ -654,6 +678,11 @@ public class FieldworkReportService {
                         || visitId != null && !visitId.equals(raw.id())) continue;
                 if ("PLANNED".equals(origin) && raw.planId() == null
                         || "UNPLANNED".equals(origin) && raw.planId() != null) continue;
+                if (visitType != null) {
+                    var count = typeCounts.get(raw.id());
+                    if (count == null || (visitType == VisitType.FIRST
+                            ? count.salespersonVisits() != 1 : count.salespersonVisits() <= 1)) continue;
+                }
                 var v = visit(fact, o, sources);
                 String storeName = blank(v.store()) ? v.customer() : v.store();
                 if (!term.isEmpty() && !Objects.toString(storeName, "").toLowerCase(Locale.ROOT).contains(term))
@@ -694,10 +723,7 @@ public class FieldworkReportService {
                 done,
                 pending,
                 List.copyOf(cities),
-                directory.salesDepartments(tenant).entrySet().stream()
-                        .filter(entry -> scope.all() || visibleDepartments.contains(entry.getKey()))
-                        .map(x -> new Option(x.getKey(), x.getValue()))
-                        .toList(),
+                departmentOptions(tenant, visibleDepartments, scope.all()),
                 people.entrySet().stream()
                         .map(x -> new Option(x.getKey(), x.getValue()))
                         .sorted(
@@ -707,7 +733,8 @@ public class FieldworkReportService {
                                         .thenComparing(Option::id))
                         .toList(),
                 Map.copyOf(assessmentCounts),
-                facts.storeVisitCounts(tenant, scope, items.stream().map(Visit::id).toList()),
+                visitType == null ? facts.storeVisitCounts(tenant, scope, items.stream().map(Visit::id).toList())
+                        : items.stream().collect(Collectors.toMap(Visit::id, v -> typeCounts.get(v.id()))),
                 storeRegions(tenant, rows, items));
     }
 

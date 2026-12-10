@@ -87,7 +87,8 @@ public class FieldworkReportController {
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "date") String sort,
-            @RequestParam(required = false) Boolean ascending) {
+            @RequestParam(required = false) Boolean ascending,
+            @RequestParam(required = false) FieldworkReportService.VisitType visitType) {
         return ApiResponse.success(
                 service.ledger(
                         from,
@@ -102,6 +103,6 @@ public class FieldworkReportController {
                         visitId,
                         employeeCode,
                         page,
-                        size, sort, ascending));
+                        size, sort, ascending, visitType));
     }
 }

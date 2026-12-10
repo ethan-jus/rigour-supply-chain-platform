@@ -32,7 +32,18 @@ public class FieldworkOrganizationController {
 
     @PostMapping("/internal/v1/hr/fieldwork/organization/sales-departments")
     public ApiResponse<java.util.Map<String, String>> salesDepartments() {
-        return ApiResponse.success(organizations.salesDepartments(authorizedCaller().tenantId().toString()));
+        var names = new java.util.LinkedHashMap<String, String>();
+        for (var row : salesDepartmentRows()) names.put(row.id(), row.name());
+        return ApiResponse.success(names);
+    }
+
+    @PostMapping("/internal/v1/hr/fieldwork/organization/sales-department-tree")
+    public ApiResponse<List<HrFieldworkOrganization.Department>> salesDepartmentTree() {
+        return ApiResponse.success(salesDepartmentRows());
+    }
+
+    private List<HrFieldworkOrganization.Department> salesDepartmentRows() {
+        return organizations.salesDepartments(authorizedCaller().tenantId().toString());
     }
 
     private CallerIdentity authorizedCaller() {

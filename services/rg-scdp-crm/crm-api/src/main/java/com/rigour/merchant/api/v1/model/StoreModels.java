@@ -64,7 +64,10 @@ public final class StoreModels {
     public record Claim(String requestId, long revision) {}
     public record Release(String requestId, long revision, String reason) {}
     public record LeadCommand(String requestId, String name, String address, String areaCode,
-            BigDecimal longitude, BigDecimal latitude, String publicPhone, String storeTypeCode, String coordinateSystem) {
+            BigDecimal longitude, BigDecimal latitude, String publicPhone, String storeTypeCode, String coordinateSystem, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String amapPoiId) {
+        public LeadCommand(String requestId,String name,String address,String areaCode,BigDecimal longitude,BigDecimal latitude,String publicPhone,String storeTypeCode,String coordinateSystem) {
+            this(requestId,name,address,areaCode,longitude,latitude,publicPhone,storeTypeCode,coordinateSystem,null);
+        }
         public LeadCommand(String requestId,String name,String address,String areaCode,BigDecimal longitude,BigDecimal latitude,String publicPhone) {
             this(requestId,name,address,areaCode,longitude,latitude,publicPhone,null,"GCJ02");
         }
@@ -97,16 +100,21 @@ public final class StoreModels {
     }
     public record Lead(String id, String name, String address, String areaCode,
             BigDecimal longitude, BigDecimal latitude, String status, Instant submittedAt,
-            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto) {
+            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto, String existingStoreId, String existingStoreView) {
         public static final String SIGN_CHECKER = "STORE_SIGN_CHECK";
 
         public boolean isStorefrontReviewAvailable() {
             return hasStorefrontPhoto && "REJECTED".equals(status) && SIGN_CHECKER.equals(reviewerUserId);
         }
 
+        public Lead withExistingStore(String store, String view) {
+            return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reviewReason,resultStoreId,
+                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,store,view);
+        }
+
         public Lead withReviewReason(String reason) {
             return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reason,resultStoreId,
-                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto);
+                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,existingStoreId,existingStoreView);
         }
     }
     public record Ownership(String id, String ownerEmployeeId, String acquireType, String phase,

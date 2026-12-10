@@ -49,6 +49,16 @@ public final class VoiceIdentity {
     /** Repeated similar fragments can support a tentative label, never an automatic identity. */
     public static Map<Integer,Integer> possibleVisitMatches(List<? extends Observation> voices,
             List<List<Double>> registry, Map<Integer,Integer> confirmed) {
+        // A single clustered voice may have two independent registry-supported turns
+        // without an individually strong enough turn to confirm the employee's name.
+        if (voices.size() == 1 && confirmed.isEmpty()) {
+            var voice = voices.getFirst();
+            if (valid(voice.embedding())) {
+                var group = rank(voice.embedding(), registry);
+                if (supportedByTwoTurns(voice.embedding(), voice.samples(), registry, group))
+                    return Map.of(voice.id(), group.index());
+            }
+        }
         var supported = new HashMap<Integer,Integer>();
         for (var voice : voices) {
             if (!valid(voice.embedding()) || voice.samples() == null) continue;
@@ -94,20 +104,25 @@ public final class VoiceIdentity {
 
     private static Integer match(List<Double> voice, List<List<Double>> samples, List<List<Double>> registry, Ranking group) {
         if (group.confident(DIRECT_MATCH, 0.15)) return group.index();
+        return supportedByTwoTurns(voice, samples, registry, group) ? group.index() : null;
+    }
+
+    private static boolean supportedByTwoTurns(List<Double> voice, List<List<Double>> samples,
+            List<List<Double>> registry, Ranking group) {
         // Across microphones a single borderline score cannot name an employee.
         // Require a clear runner-up margin and agreement from two independent clean turns.
-        if (!group.canUseTurns() || samples == null || samples.size() != 2) return null;
+        if (!group.canUseTurns() || samples == null || samples.size() != 2) return false;
         var first = samples.get(0);
         var second = samples.get(1);
-        if (!valid(first) || !valid(second)) return null;
+        if (!valid(first) || !valid(second)) return false;
         double agreement = similarity(first, second);
-        if (agreement < SAME_VISIT_VOICE || agreement >= 0.995) return null;
+        if (agreement < SAME_VISIT_VOICE || agreement >= 0.995) return false;
         for (var turn : samples) {
-            if (similarity(voice, turn) < SAME_VISIT_VOICE) return null;
+            if (similarity(voice, turn) < SAME_VISIT_VOICE) return false;
             var individual = rank(turn, registry);
-            if (individual.index() != group.index() || !individual.confident(0.40, 0.15)) return null;
+            if (individual.index() != group.index() || !individual.confident(0.40, 0.15)) return false;
         }
-        return group.index();
+        return true;
     }
 
     private static double similarity(List<Double> first, List<Double> second) {
