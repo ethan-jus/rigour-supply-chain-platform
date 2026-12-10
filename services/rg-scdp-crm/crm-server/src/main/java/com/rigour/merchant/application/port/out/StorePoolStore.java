@@ -35,6 +35,11 @@ public interface StorePoolStore {
     void claim(StoreScope scope, String id, Claim command);
     void release(StoreScope scope, String id, Release command);
     List<Ownership> ownerships(StoreScope scope, String id);
+    ReviewHistory reviewHistory(StoreScope scope, ReviewFilter filter);
+    List<Event> leadEvents(StoreScope scope, String id);
+    void revokeReview(StoreScope scope, String id, String eventId, Correction command);
+    StoreImpact storeImpact(StoreScope scope, String id);
+    void archive(StoreScope scope, String id, boolean restore, Correction command);
     LeadPage leads(StoreScope scope, boolean review, int page, int size, String keyword, String status);
     Lead submit(StoreScope scope, LeadCommand command, StorefrontPhoto photo, StorefrontRecognition.Result sign);
     Lead review(StoreScope scope, String id, Review command);

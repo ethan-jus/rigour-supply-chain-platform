@@ -103,6 +103,76 @@ class JdbcStorePoolStoreTest {
         if ("APPROVED".equals(lead.status())) return lead.resultStoreId();
         return inTx(()->store.review(admin,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"隔离测试已知独立门店",null,true))).resultStoreId();
     }
+    private ReviewFilter historyFilter(String status){
+        return new ReviewFilter(1,20,null,status,null,null,null,null);
+    }
+    private Correction correction(long revision){return new Correction(UUID.randomUUID().toString(),revision,"核对后纠正误操作");}
+    private void revoke(StoreScope scope,ReviewEntry entry,Correction c){
+        inTx(()->{store.revokeReview(scope,entry.lead().id(),entry.eventId(),c);return null;});
+    }
+    @Test void revokeNewAdmissionOnceAndKeepEveryDecisionAfterResubmission(){
+        var creator=hangzhou("crm:lead:create","2");
+        var reviewer=hangzhou("crm:lead:review","1");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),"纠错新店","短地址","330105",BigDecimal.ONE,BigDecimal.ONE,null);
+        var first=inTx(()->submitRecognized(creator,proposal));
+        var rejected=inTx(()->store.review(reviewer,first.id(),new Review(UUID.randomUUID().toString(),first.revision(),false,"补资料")));
+        var updated=new LeadCommand(UUID.randomUUID().toString(),proposal.name(),"杭州滨河路58号","330105",BigDecimal.ONE,BigDecimal.ONE,null);
+        var approved=inTx(()->resubmitRecognized(creator,first.id(),new Resubmit(rejected.revision(),updated)));
+        var entry=store.reviewHistory(reviewer,historyFilter("APPROVED")).items().getFirst();
+        assertThat(entry.admission()).isEqualTo("CREATED");
+        assertThat(entry.currentApproval()).isTrue();
+        var cmd=correction(approved.revision());
+        revoke(reviewer,entry,cmd);revoke(reviewer,entry,cmd);
+        assertThat(store.leads(reviewer,true,1,20,null,null).items()).extracting(Lead::id).containsExactly(first.id());
+        assertThat(store.list(national("crm:pool:public-read","2"),query("PUBLIC",null)).items()).isEmpty();
+        assertThat(store.leadEvents(reviewer,first.id())).extracting(Event::type)
+                .containsExactly("SUBMITTED","REJECTED","RESUBMITTED","APPROVED","APPROVAL_REVOKED");
+        assertThat(store.reviewHistory(reviewer,historyFilter(null)).total()).isEqualTo(3);
+        assertThat(store.reviewHistory(reviewer,historyFilter("APPROVED")).items().getFirst().currentApproval()).isFalse();
+        var pending=store.leads(reviewer,true,1,20,null,null).items().getFirst();
+        inTx(()->store.review(reviewer,pending.id(),new Review(UUID.randomUUID().toString(),pending.revision(),true,"重新通过",null,true)));
+        assertThatThrownBy(()->revoke(reviewer,entry,correction(approved.revision()))).isInstanceOf(StateConflictException.class);
+    }
+    @Test void revokeLinkKeepsExistingBusinessAndHonoursHistoryScope(){
+        var existing=admit(poi("B_LINK","已有门店","杭州路68号"));
+        claim(existing.storeId(),national("crm:pool:claim","2"));
+        var reviewer=national("crm:lead:review","1");
+        var proposed=inTx(()->submitRecognized(national("crm:lead:create","3"),new LeadCommand(UUID.randomUUID().toString(),
+                "人工关联店","短地址","330105",BigDecimal.ONE,BigDecimal.ONE,null)));
+        var approved=inTx(()->store.review(reviewer,proposed.id(),new Review(UUID.randomUUID().toString(),proposed.revision(),true,"核实同店",existing.storeId(),false)));
+        var filter=new ReviewFilter(1,10,"人工","APPROVED","account-3","account-1",null,null);
+        var entry=store.reviewHistory(reviewer,filter).items().getFirst();
+        assertThat(entry.admission()).isEqualTo("LINKED");
+        var outside=scope("crm:lead:review","1",List.of(self("620100")),false,List.of(),Map.of());
+        assertThat(store.reviewHistory(outside,filter).total()).isZero();
+        assertThatThrownBy(()->revoke(outside,entry,correction(approved.revision()))).isInstanceOf(AuthorizationDeniedException.class);
+        revoke(reviewer,entry,correction(approved.revision()));
+        var original=store.detail(national("crm:store:library-read","2"),existing.storeId());
+        assertThat(original.recordStatus()).isEqualTo("ACTIVE");
+        assertThat(original.ownerEmployeeId()).isEqualTo("2");
+    }
+    @Test void archiveRestorePreservesIdentityAndRejectsUsedStoresAndStaleRevisions(){
+        String id=create("330105","单独删除测试店");
+        var manager=national("crm:store:manage","1");
+        var library=national("crm:store:library-read","1");
+        var original=store.detail(manager,id);
+        var removal=correction(original.revision());
+        inTx(()->{store.archive(manager,id,false,removal);store.archive(manager,id,false,removal);return null;});
+        assertThat(store.list(library,query("ALL",null)).items()).isEmpty();
+        assertThat(store.detail(library,id).recordStatus()).isEqualTo("DELETED");
+        assertThat(store.list(library,workQuery("ALL",null,"DELETED",null,null)).items()).extracting(Row::id).containsExactly(id);
+        assertThatThrownBy(()->inTx(()->{store.archive(manager,id,true,correction(original.revision()));return null;})).isInstanceOf(StateConflictException.class);
+        var restore=correction(store.detail(library,id).revision());
+        inTx(()->{store.archive(manager,id,true,restore);return null;});
+        assertThat(store.detail(manager,id).recordStatus()).isEqualTo("ACTIVE");
+        claim(id,national("crm:pool:claim","2"));
+        var entry=store.reviewHistory(national("crm:lead:review","1"),historyFilter("APPROVED")).items().getFirst();
+        assertThatThrownBy(()->revoke(national("crm:lead:review","1"),entry,correction(entry.lead().revision())))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("客户归属");
+        assertThat(store.storeImpact(manager,id).business()).contains("客户归属 1 条");
+        assertThatThrownBy(()->inTx(()->{store.archive(manager,id,false,correction(store.detail(manager,id).revision()));return null;}))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("客户归属");
+    }
     void claim(String id,StoreScope scope){long revision=store.detail(scope,id).revision();inTx(()->{store.claim(scope,id,new Claim(UUID.randomUUID().toString(),revision));return null;});}
 
     Query workQuery(String view,String pool,String status,String phase,String protection){
@@ -608,7 +678,7 @@ class JdbcStorePoolStoreTest {
         var service=new StorePoolService(refs,null,store,null,null, (name,photo) -> new Result(Decision.MATCH,"门头店名相符"));
         var json=new ObjectMapper();
         var mvc=MockMvcBuilders.standaloneSetup(
-                new StoreLeadPhotoController(service,json)).build();
+                new StoreLeadPhotoController(service,json),new StorePoolController(service)).build();
         var image=new BufferedImage(16,12,BufferedImage.TYPE_INT_RGB);
         var out=new ByteArrayOutputStream();
         ImageIO.write(image,"png",out);
@@ -633,6 +703,10 @@ class JdbcStorePoolStoreTest {
         var outside=scope("crm:lead:review","3",List.of(self("330200")),false,List.of(),Map.of());
         assertThatThrownBy(()->store.storefrontPhoto(outside,id)).isInstanceOf(AuthorizationDeniedException.class);
         var rejected=inTx(()->store.review(reviewer,id,new Review(UUID.randomUUID().toString(),1,false,"补地址")));
+        var history=mvc.perform(get(base+"/review-history").param("page","1").param("size","20")
+                .param("status","REJECTED").param("from","2020-01-01").param("through","2099-12-31"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        assertThat(json.readTree(history).get("data").get("items").get(0).get("lead").get("id").asString()).isEqualTo(id);
         var fixed=new LeadCommand(UUID.randomUUID().toString(),c.name(),"核实地址","330105",BigDecimal.ONE,BigDecimal.ONE,null,c.storeTypeCode(),"GCJ02");
         var retained=inTx(()->service.resubmit(id,new Resubmit(rejected.revision(),fixed)));
         assertThat(retained.hasStorefrontPhoto()).isTrue();

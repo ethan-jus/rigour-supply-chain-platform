@@ -73,6 +73,30 @@ public class StorePoolController {
             @RequestParam(required=false)String keyword,@RequestParam(required=false)String status){
         return ApiResponse.success(service.leads(review,page,size,keyword,status));
     }
+    @GetMapping("/leads/review-history")
+    public ApiResponse<ReviewHistory> reviewHistory(@ModelAttribute ReviewFilter filter) {
+        return ApiResponse.success(service.reviewHistory(filter));
+    }
+    @GetMapping("/leads/{id}/events")
+    public ApiResponse<List<Event>> leadEvents(@PathVariable String id,@RequestParam(defaultValue="false") boolean review) {
+        return ApiResponse.success(service.leadEvents(id,review));
+    }
+    @PostMapping("/leads/{id}/approvals/{eventId}/revoke")
+    public ApiResponse<Void> revokeReview(@PathVariable String id,@PathVariable String eventId,@RequestBody Correction command) {
+        service.revokeReview(id,eventId,command);return ApiResponse.success(null);
+    }
+    @GetMapping("/{id}/deletion-impact")
+    public ApiResponse<StoreImpact> storeImpact(@PathVariable String id) {
+        return ApiResponse.success(service.storeImpact(id));
+    }
+    @PostMapping("/{id}/archive")
+    public ApiResponse<Void> archive(@PathVariable String id,@RequestBody Correction command) {
+        service.archive(id,false,command);return ApiResponse.success(null);
+    }
+    @PostMapping("/{id}/restore")
+    public ApiResponse<Void> restore(@PathVariable String id,@RequestBody Correction command) {
+        service.archive(id,true,command);return ApiResponse.success(null);
+    }
     @PostMapping("/leads")
     public ApiResponse<Lead> submit(@RequestBody LeadCommand command){return ApiResponse.success(service.submit(command));}
     @PostMapping("/leads/{id}/review")

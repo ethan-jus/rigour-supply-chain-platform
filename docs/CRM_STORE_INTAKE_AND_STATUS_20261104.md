@@ -143,3 +143,10 @@ CRM 本机使用 RapidOCR，不外发照片。部署时将 CRM 进程的 `RIGOUR
 证据：工作区 `outputs/crm-store-intake-20261105/` 的 `manual-approved.png`、`closed-store-lookup.png`、`duplicate-rejected.png`、`amap-admitted.png`、`amap-store-detail.png`、`amap-duplicate-rejected.png`、`lead-page-two.png`、`status-audit.png`、`reopened-public.png`。前期维护补全截图在 `outputs/crm-store-intake-20261104/amap-maintenance-fill.png`。测试日志：`/tmp/crm-intake-tests-20261104.log`、`/tmp/crm-intake-review-actors-20261104.log`、`/tmp/crm-intake-permissions-tests-20261104.log`、`/tmp/crm-intake-ui-20261105.log`、`/tmp/crm-intake-typecheck-20261105.log`。
 
 员工会话补充证据：`outputs/crm-store-intake-20261105/sales-claimed-private.png`、`sales-cooldown-public.png`、`sales-polling-save-passed.png`，以及同目录 `polling-before.json`、`polling-after.json`、`polling-saved.json`；本轮回归日志 `/tmp/crm-private-polling-tests-20261105.log`。
+
+## 审核历史和误操作纠正（239 后续开发）
+
+- 管理后台「门店提报 → 审核记录」按审核权限的租户和地区范围列出每轮通过、退回、撤销。日期按北京时间筛选。列表中的提报名称和地址来自当前提报，处理人、时间、意见和入库方式取自当轮事件。「我的提报」及「审核记录」均可从详情查看同一提报的处理经过。
+- 「撤销通过」限当前生效的审批。审核人填写原因后，提报回到待我审核。关联已有档案时解除本次关联。新建档案时检查客户归属、拜访、订单与受理、联系人、业务进展、合作历史、其他关联提报及门店合并关系，有关联业务时保留原决定并提示核对。历史事件无法确认入库方式时只供查阅。
+- 在「门店名录 → 维护」删除或恢复档案，需要现有维护权限和独立的「删除与恢复门店」权限，数据范围沿用维护权限。「档案状态 → 已删除」可查、可恢复。恢复沿用原门店 ID，并再次核对重复档案。原有高德 POI 绑定保留供恢复时使用。
+- 发布依赖 CRM V48、IAM V167 和管理 Web。两侧写操作在 CRM 的单次事务中校验状态、版本、原因及请求标识，记录实际操作人。

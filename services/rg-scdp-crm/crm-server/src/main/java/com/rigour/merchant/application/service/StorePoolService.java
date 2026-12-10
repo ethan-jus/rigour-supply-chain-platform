@@ -351,6 +351,36 @@ public class StorePoolService {
         if (command.revision() < 1) throw new RequestValidationException("提报版本无效");
         return store.requestStorefrontReview(scope("crm:lead:create"), id, command);
     }
+    public ReviewHistory reviewHistory(ReviewFilter filter) {
+        if (filter.page()<1 || filter.size()<1 || filter.size()>100)
+            throw new RequestValidationException("页码或每页数量无效");
+        if (filter.from()!=null && filter.through()!=null && filter.from().isAfter(filter.through()))
+            throw new RequestValidationException("结束日期早于开始日期");
+        if (filter.keyword()!=null && filter.keyword().length()>100) throw new RequestValidationException("查询关键词过长");
+        oneOf(filter.status(),Set.of("APPROVED","REJECTED","APPROVAL_REVOKED"));
+        return store.reviewHistory(scope("crm:lead:review"),filter);
+    }
+    public List<Event> leadEvents(String id,boolean review) {
+        id(id);return store.leadEvents(scope(review?"crm:lead:review":"crm:lead:read"),id);
+    }
+    private void validateCorrection(String id,Correction c) {
+        id(id);request(c.requestId());required(c.reason(),500,"操作原因");
+        if(c.revision()<1)throw new RequestValidationException("记录版本无效");
+    }
+    public void revokeReview(String id,String eventId,Correction c) {
+        validateCorrection(id,c);id(eventId);store.revokeReview(scope("crm:lead:review"),id,eventId,c);
+    }
+    private StoreScope archiveScope() {
+        var access=scope("crm:store:manage");
+        if(!access.access().permissions().contains("crm:store:archive"))throw new AuthorizationDeniedException("crm:store:archive");
+        return access;
+    }
+    public StoreImpact storeImpact(String id) {
+        id(id);return store.storeImpact(archiveScope(),id);
+    }
+    public void archive(String id,boolean restore,Correction c) {
+        validateCorrection(id,c);store.archive(archiveScope(),id,restore,c);
+    }
     public Lead review(String id,Review c) {
         id(id);request(c.requestId());required(c.reason(),1000,"审核说明");
         if(c.existingStoreId()!=null)id(c.existingStoreId());
@@ -385,7 +415,7 @@ public class StorePoolService {
         oneOf(q.activity(),Set.of("UNKNOWN","NEVER_ORDERED","ACTIVE","DORMANT"));oneOf(q.potential(),Set.of("UNKNOWN","HIGH","MEDIUM","LOW"));
         oneOf(q.pool(),Set.of("PUBLIC","PRIVATE"));
         oneOf(q.businessStatus(),Set.of("UNKNOWN","OPEN","TEMP_CLOSED","CLOSED"));
-        oneOf(q.recordStatus(),Set.of("ACTIVE","SUSPENDED","CLOSED","MERGED"));
+        oneOf(q.recordStatus(),Set.of("ACTIVE","SUSPENDED","CLOSED","MERGED","DELETED"));
         if(q.recordStatus()!=null&&!q.recordStatus().isBlank()&&!"ALL".equals(q.view()))
             throw new RequestValidationException("档案状态筛选仅供商家库管理使用");
         oneOf(q.phase(),Set.of("FIRST_VISIT","FOLLOW_UP","COOPERATING"));
