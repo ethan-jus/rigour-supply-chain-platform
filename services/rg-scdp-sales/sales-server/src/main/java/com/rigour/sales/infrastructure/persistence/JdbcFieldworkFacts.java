@@ -289,7 +289,7 @@ WITH visits AS (
 ), storefront AS (
   SELECT e.visit_id,COUNT(*) total,SUM(e.evidence_status='TECHNICALLY_VERIFIED') verified
   FROM visits v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
-  WHERE e.evidence_type='PHOTO' AND e.evidence_role='STOREFRONT' GROUP BY e.visit_id)
+  WHERE e.evidence_type='PHOTO' AND e.evidence_role='STOREFRONT' AND e.evidence_status<>'WITHDRAWN' GROUP BY e.visit_id)
 SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
   IF(v.result_submitted_at IS NULL, NULL,
      JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json, CONCAT('$.labels.',JSON_QUOTE(CONCAT('VISIT_CONTACT_OUTCOME:',

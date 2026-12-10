@@ -1119,6 +1119,16 @@ class SalesWorkVisitIntegrationTests {
                 "client-photo-stale", "APP_CAMERA", capturedAt.minusSeconds(600), null, null, null))
                 .isInstanceOfSatisfying(BusinessException.class,
                         error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SALES_EVIDENCE_INVALID));
+        int countBefore = evidenceService.evidence(visit.id()).storefrontPhotoCount();
+        evidenceService.withdrawPhoto(visit.id(), "client-photo-partial");
+        evidenceService.withdrawPhoto(visit.id(), "client-photo-partial");
+        evidenceService.withdrawPhoto(visit.id(), "late-upload");
+        assertThat(evidenceService.evidence(visit.id()).storefrontPhotoCount()).isEqualTo(countBefore - 1);
+        assertThatThrownBy(() -> evidenceService.uploadStorefrontPhoto(visit.id(), file,
+                "late-upload", "APP_CAMERA", capturedAt, null, null, null)).hasMessageContaining("已撤回");
+        jdbc.update("UPDATE sales_visit SET result_submitted_at=UTC_TIMESTAMP(6) WHERE id=?", bin(visit.id()));
+        assertThatThrownBy(() -> evidenceService.withdrawPhoto(visit.id(), "client-photo-drift"))
+                .hasMessageContaining("无法移除照片");
     }
 
     @Test

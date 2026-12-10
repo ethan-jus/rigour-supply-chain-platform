@@ -60,6 +60,17 @@ public class JdbcSalesWorkEvidenceRepository implements SalesWorkEvidenceReposit
                 timestamp(receivedAt), bin(createdBy), timestamp(receivedAt));
     }
 
+    // Reserve the client ID even when a timed-out upload arrives after withdrawal.
+    @Override
+    public void withdrawPhoto(UUID id, UUID tenantId, UUID visitId, String clientId, UUID actor, Instant now) {
+        jdbc.update("""
+                INSERT INTO sales_visit_evidence (id,tenant_id,visit_id,client_evidence_id,evidence_type,
+                    evidence_role,evidence_status,server_received_at,created_by,created_at)
+                VALUES (?,?,?,?,'PHOTO','STOREFRONT','WITHDRAWN',?,?,?)
+                ON DUPLICATE KEY UPDATE evidence_status='WITHDRAWN'
+                """, bin(id), bin(tenantId), bin(visitId), clientId, timestamp(now), bin(actor), timestamp(now));
+    }
+
     @Override
     public List<PhotoEvidenceRow> findStorefrontPhotos(UUID tenantId, UUID visitId) {
         return jdbc.query("""
@@ -69,7 +80,7 @@ public class JdbcSalesWorkEvidenceRepository implements SalesWorkEvidenceReposit
                        evidence_status, server_received_at
                   FROM sales_visit_evidence
                  WHERE tenant_id=? AND visit_id=? AND evidence_type='PHOTO'
-                   AND evidence_role='STOREFRONT'
+                   AND evidence_role='STOREFRONT' AND evidence_status<>'WITHDRAWN'
                  ORDER BY captured_at ASC, server_received_at ASC
                 """, (rs, rowNum) -> photo(rs), bin(tenantId), bin(visitId));
     }
