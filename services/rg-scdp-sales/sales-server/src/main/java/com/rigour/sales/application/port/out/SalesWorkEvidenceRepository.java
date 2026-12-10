@@ -19,6 +19,8 @@ public interface SalesWorkEvidenceRepository {
             BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters,
             BigDecimal distanceToTargetMeters, UUID createdBy, Instant receivedAt);
 
+    void withdrawPhoto(UUID id, UUID tenantId, UUID visitId, String clientId, UUID actor, Instant now);
+
     List<PhotoEvidenceRow> findStorefrontPhotos(UUID tenantId, UUID visitId);
 
     record PhotoEvidenceRow(

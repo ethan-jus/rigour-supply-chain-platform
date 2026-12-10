@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -42,6 +43,13 @@ public final class SalesWorkEvidenceController {
             @RequestParam(value = "accuracyMeters", required = false) BigDecimal accuracyMeters) {
         return ApiResponse.success(service.uploadStorefrontPhoto(visitId, file, clientEvidenceId,
                 captureSource, capturedAt, longitude, latitude, accuracyMeters));
+    }
+
+    @DeleteMapping(SalesWorkApi.VISIT_EVIDENCE_PATH + "/photos/{clientEvidenceId}")
+    public ApiResponse<Void> withdrawPhoto(@PathVariable("visitId") UUID visitId,
+            @PathVariable("clientEvidenceId") String clientEvidenceId) {
+        service.withdrawPhoto(visitId, clientEvidenceId);
+        return ApiResponse.success(null);
     }
 
     @GetMapping(SalesWorkApi.VISIT_EVIDENCE_PATH)
