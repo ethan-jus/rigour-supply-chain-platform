@@ -20,20 +20,17 @@ public class FieldworkOrganizationQuery {
         this.jdbc = jdbc;
     }
 
-    public Map<String, String> salesDepartments(String tenant) {
+    public List<HrFieldworkOrganization.Department> salesDepartments(String tenant) {
         return jdbc.query("""
-                SELECT d.id,d.department_name FROM hr_department d
+                SELECT d.id,d.parent_id,d.department_name FROM hr_department d
                 WHERE d.tenant_id=:tenant AND d.status_code='ACTIVE' AND d.deleted=0
                   AND EXISTS (SELECT 1 FROM hr_department_closure c JOIN hr_department root
                       ON root.tenant_id=c.tenant_id AND root.id=c.ancestor_id
                       WHERE c.tenant_id=d.tenant_id AND c.descendant_id=d.id AND root.id<>d.id
                         AND root.department_name='销售部' AND root.status_code='ACTIVE' AND root.deleted=0)
                 ORDER BY d.sort_order,d.id
-                """, Map.of("tenant", tenant), rows -> {
-            var result = new LinkedHashMap<String, String>();
-            while (rows.next()) result.put(rows.getString("id"), rows.getString("department_name"));
-            return result;
-        });
+                """, Map.of("tenant", tenant), (row, index) -> new HrFieldworkOrganization.Department(
+                        row.getString("id"), row.getString("parent_id"), row.getString("department_name")));
     }
 
     @Transactional(readOnly = true)

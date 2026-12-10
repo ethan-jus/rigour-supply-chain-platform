@@ -10,8 +10,10 @@ public record FieldworkReport(
         int total,
         Summary summary,
         List<City> cities,
-        List<Option> departments,
+        List<DepartmentOption> departments,
         List<Option> people) {
+    public record DepartmentOption(String id, String name, String parentId) {}
+
     public record Option(String id, String name) {}
 
     public record City(String name, int people, int stores, int pendingPeople) {}
@@ -138,7 +140,7 @@ public record FieldworkReport(
             int completed,
             int pending,
             List<String> cities,
-            List<Option> departments,
+            List<DepartmentOption> departments,
             List<Option> people,
             Map<String, Integer> assessmentCounts,
             Map<UUID, StoreVisitCounts> storeVisitCounts,

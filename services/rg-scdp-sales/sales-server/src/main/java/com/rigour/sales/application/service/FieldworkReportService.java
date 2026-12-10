@@ -244,7 +244,7 @@ public class FieldworkReportService {
                         : new Access(false, Set.of());
         var matched = new ArrayList<Entry>();
         var byCity = new TreeMap<String, List<Entry>>();
-        var departments = new TreeMap<String, String>();
+        var visibleDepartments = new HashSet<String>();
         var people = new ArrayList<Option>();
         for (var p : roster) {
             if (riskQueue && !risk.allows(p.code())) continue;
@@ -264,8 +264,8 @@ public class FieldworkReportService {
                             o.city() == null ? "__unknown" : o.city(), k -> new ArrayList<>())
                     .add(entry);
             if (!cityMatch(o.city(), f.city())) continue;
-            o.ancestors().forEach((id, label) -> departments.putIfAbsent(id.toString(), label));
-            if (o.dept() != null) departments.put(o.dept(), o.deptName());
+            o.ancestors().keySet().forEach(id -> visibleDepartments.add(id.toString()));
+            if (o.dept() != null) visibleDepartments.add(o.dept());
             if (!o.department(f.department(), f.descendants())) continue;
             people.add(new Option(p.id().toString(), o.name()));
             var row = entry.employee();
@@ -296,10 +296,18 @@ public class FieldworkReportService {
                                             sum.pendingPeople());
                                 })
                         .toList(),
-                departments.entrySet().stream()
-                        .map(a -> new Option(a.getKey(), a.getValue()))
-                        .toList(),
+                departmentOptions(tenant, visibleDepartments, scope.all() && blank(f.city()) && !riskQueue),
                 people);
+    }
+
+    private List<DepartmentOption> departmentOptions(UUID tenant, Set<String> visible, boolean all) {
+        var rows = directory.salesDepartments(tenant).stream()
+                .filter(row -> all || visible.contains(row.id()))
+                .toList();
+        var ids = rows.stream().map(HrFieldworkOrganization.Department::id).collect(Collectors.toSet());
+        return rows.stream()
+                .map(row -> new DepartmentOption(row.id(), row.name(), ids.contains(row.parentId()) ? row.parentId() : null))
+                .toList();
     }
 
     private static boolean matchesRosterFilters(Entry entry, Filters filters) {
@@ -694,10 +702,7 @@ public class FieldworkReportService {
                 done,
                 pending,
                 List.copyOf(cities),
-                directory.salesDepartments(tenant).entrySet().stream()
-                        .filter(entry -> scope.all() || visibleDepartments.contains(entry.getKey()))
-                        .map(x -> new Option(x.getKey(), x.getValue()))
-                        .toList(),
+                departmentOptions(tenant, visibleDepartments, scope.all()),
                 people.entrySet().stream()
                         .map(x -> new Option(x.getKey(), x.getValue()))
                         .sorted(

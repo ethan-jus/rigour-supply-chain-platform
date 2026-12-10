@@ -8,4 +8,6 @@ public record HrFieldworkOrganization(
         String city,
         Long departmentId,
         String departmentName,
-        Map<Long, String> departmentAncestors) {}
+        Map<Long, String> departmentAncestors) {
+    public record Department(String id, String parentId, String name) {}
+}
