@@ -37,6 +37,11 @@ class SpeechWindowTest(unittest.TestCase):
         self.assertEqual(server.no_speech_ranges(spans,5200), [
             {"startMs":0,"endMs":200}, {"startMs":1900,"endMs":2200}, {"startMs":5000,"endMs":5200}])
 
+    def test_no_identities_skips_per_phrase_embedding(self):
+        with patch.object(server.app.state, "speakers", create=True) as speakers:
+            self.assertIsNone(server.phrase_speaker(np.zeros(32000), 0, 2000, [(0, 2000, None)], []))
+            speakers.identify.assert_not_called()
+
     def test_no_speech_does_not_call_recognizer_or_invent_text(self):
         server.app.state.speakers = unittest.mock.Mock()
         server.app.state.speakers.segments.return_value = ([], [])

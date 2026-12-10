@@ -264,15 +264,35 @@ def decide(name, lines, layout_match=None):
     largest = max(height for _, _, height in lines)
     # For single OCR strings keep the original prominence and confidence requirements.
     prominent = [(normalized(t), score) for t, score, height in lines if height >= .70 * largest]
+    # Business notices next to a full name are not competing storefront identities.
+    prominent = [(t, score) for t, score in prominent
+                 if not SHOP_NOTICE.fullmatch(t) and not re.fullmatch(r"[<>←→↑↓➜➤]+", t)]
     names = {t for t, _ in prominent}
     if len(names) != 1:
         return UNCLEAR
     sign = names.pop()
     confidence = min(score for _, score in prominent)
+    # A stylized club suffix can be misread on the main fascia. Require both the
+    # complete printed name and the same signed short name elsewhere in this photo.
+    if not branch and core.endswith("台球俱乐部") and .70 <= confidence < .90:
+        short = core[:-3]
+        secondary = {normalized(t) for t, score, height in lines if height < .70 * largest and score >= .98}
+        if (len(short) >= 4 and sign.startswith(short) and len(sign) == len(core)
+                and re.fullmatch(r"[㐀-鿿]{3}", sign[len(short):])
+                and any(a == b for a, b in zip(sign[len(short):], "俱乐部"))
+                and not sign.endswith(("店", "馆", "厅")) and {short, core} <= secondary):
+            return "MATCH", "门头商号、照片中完整店名及简称一致"
     if confidence < .96:
         return UNCLEAR
     if sign == target or (sign == core and not (branch and INDUSTRY.search(branch.group(1)))):
         return "MATCH", "门头店名与提报一致"
+    # 同一独立商号常把“台球厅/台球馆”简称为“台球”。只归一业态后缀。
+    billiards = r"(?:台球俱乐部|台球厅|台球馆|台球室|台球)$"
+    if not branch and not BRANCH.search(sign) and re.search(billiards, sign) and re.search(billiards, core):
+        brand = re.sub(billiards, "", core)
+        if (len(brand) >= 2 and re.search(r"[a-z㐀-鿿]", brand) and
+                not INDUSTRY.search(brand) and brand == re.sub(billiards, "", sign)):
+            return "MATCH", "门头商号一致，台球业态名称已核对"
     # A cropped brand, a branch discrepancy or an OCR look-alike cannot prove a mismatch.
     prefix1, prefix2 = INDUSTRY.sub("", BRANCH.sub("", sign)), INDUSTRY.sub("", core)
     if (confidence >= .98 and INDUSTRY.search(BRANCH.sub("", sign)) and INDUSTRY.search(core)

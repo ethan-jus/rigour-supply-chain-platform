@@ -97,6 +97,8 @@ def decode_audio(payload: bytes, maximum=600_999):
 
 
 def phrase_speaker(waveform, start, end, spans, profiles):
+    if not profiles:
+        return None
     duration = end - start
     coverage = {}
     enclosing = None
@@ -112,7 +114,7 @@ def phrase_speaker(waveform, start, end, spans, profiles):
         return None
     interior = next((who for who, ms in coverage.items() if ms >= duration * 0.8), None)
     recognized = app.state.speakers.identify(waveform[start*16:end*16], profiles, interior)
-    if recognized is not None or not profiles or enclosing is None or duration >= 2500:
+    if recognized is not None or enclosing is None or duration >= 2500:
         return recognized
     # A short reply may have enough clean speech around it, inside the same turn.
     left, right, identity = enclosing

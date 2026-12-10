@@ -86,6 +86,18 @@ class VoiceIdentityTest {
                 .containsEntry(0,0);
     }
 
+    @Test void repeatedIndependentTurnsCanSuggestButNotConfirmALoneSpeaker() {
+        var first = vector(.57, Math.sqrt(1-.57*.57));
+        var second = vector(.56, .69);
+        second.set(2, Math.sqrt(1-.56*.56-.69*.69));
+        var voice = new Voice(0, first, List.of(first,second));
+        var bank = List.of(vector(1,0), vector(-1,0));
+        assertThat(VoiceIdentity.matchVisit(List.of(voice),bank)).isEmpty();
+        assertThat(VoiceIdentity.possibleVisitMatches(List.of(voice),bank,java.util.Map.of())).containsEntry(0,0);
+        for (var turns : List.of(List.of(first), List.of(first,first), List.of(first,vector(-1,0)))) {
+            assertThat(VoiceIdentity.possibleVisitMatches(List.of(new Voice(0,first,turns)),bank,java.util.Map.of())).isEmpty();
+        }
+    }
     @Test void aBorderlineNameMustStandOutFromOtherPeopleHeardInTheSameVisit() {
         var first = vector(.58,.75);
         first.set(2,Math.sqrt(1-.58*.58-.75*.75));

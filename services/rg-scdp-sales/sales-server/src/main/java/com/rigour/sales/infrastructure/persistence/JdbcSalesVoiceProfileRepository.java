@@ -47,7 +47,7 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
             SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,c.model,
                 (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id) registry_version
             FROM sales_visit_speaker_context c
-            WHERE c.version>0 AND (c.speaker_match_revision<2 OR c.voice_registry_version IS NULL OR c.voice_registry_version<>
+            WHERE c.version>0 AND (c.speaker_match_revision<3 OR c.voice_registry_version IS NULL OR c.voice_registry_version<>
                 (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id))
             """;
 
@@ -85,7 +85,7 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
             }
             // Registration/deletion during inference cannot commit names from an obsolete registry.
             jdbc.update("""
-                    UPDATE sales_visit_speaker_context c SET c.speaker_match_revision=2,c.speaker_names_json=?,c.voice_registry_version=?
+                    UPDATE sales_visit_speaker_context c SET c.speaker_match_revision=3,c.speaker_names_json=?,c.voice_registry_version=?
                     WHERE c.tenant_id=? AND c.visit_id=? AND c.version=? AND
                     (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id)=?
                     """,json.writeValueAsString(labels),row.get("registry_version"),row.get("tenant_id"),row.get("visit_id"),row.get("version"),row.get("registry_version"));

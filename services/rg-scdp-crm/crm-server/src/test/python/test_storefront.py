@@ -16,6 +16,27 @@ class StorefrontNameTest(unittest.TestCase):
         self.assertNotEqual(decide(name, sign + [("西湖店", .99, 30)])[0], "MATCH")
         self.assertNotEqual(decide(name, [("张三台球俱乐部（西湖店）", .99, 100)])[0], "MATCH")
 
+    def test_exact_brand_with_billiard_suffix_or_separate_welcome_notice(self):
+        def result(name, sign, *others):
+            return decide(name, [(sign, .99, 100), *others])[0]
+        self.assertEqual(result("一杆清台球", "一杆清台球俱乐部", ("欢迎光临", .99, 96)), "MATCH")
+        self.assertEqual(result("酷点桌球", "酷点桌球", (">>>>", .99, 116)), "MATCH")
+        self.assertNotEqual(result("酷点桌球", "酷点桌球", ("7", .99, 116)), "MATCH")
+        for sign in ("一杆青台球厅", "一杆清7台球厅", "一杆清棋牌", "一杆清台球（西湖店）"):
+            self.assertNotEqual(result("一杆清台球", sign), "MATCH")
+        self.assertNotEqual(result("一杆清台球（东门店）", "一杆清台球厅"), "MATCH")
+        self.assertNotEqual(result("一杆清台球", "一杆清台球厅", ("别家台球", .99, 90)), "MATCH")
+
+    def test_partial_fascia_read_requires_independent_full_and_short_names(self):
+        name = "金力台球俱乐部"
+        full = (name, .99, 20)
+        short = ("金力台球", .99, 28)
+        main = ("金力台球便乐售", .71, 100)
+        self.assertEqual(decide(name, [main, full, short])[0], "MATCH")
+        for lines in ([main, full], [main, short], [("金力台球欢乐店", .82, 100), full, short],
+                      [main, full, short, ("其他门店", .98, 90)]):
+            self.assertNotEqual(decide(name, lines)[0], "MATCH")
+
     def test_unclear_or_generic_signs_return_actionable_messages(self):
         for lines in [[], [("张三台球俱乐部", .83, 90)],
                       [("张三台球俱乐部", .99, 100), ("李四台球俱乐部", .99, 88)]]:

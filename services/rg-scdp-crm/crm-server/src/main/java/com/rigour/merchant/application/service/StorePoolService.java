@@ -277,7 +277,7 @@ public class StorePoolService {
                 var origin=nearbyOrigin(access,new NearbyModels.Query(lng,lat,"WGS84",null));lng=origin.gcjLongitude();lat=origin.gcjLatitude();
             }
             int radius=q.radiusMeters()==null?3000:q.radiusMeters();
-            if(radius<100||radius>5000)throw new RequestValidationException("搜索半径须在100至5000米内");
+            if(radius<100||radius>20000)throw new RequestValidationException("搜索半径须在100至20000米内");
             found=pois.around(access.access().tenantId(),keyword,lng,lat,radius);
         } else {
             required(keyword,100,"门店名称");searchArea(access,q.areaCode());
