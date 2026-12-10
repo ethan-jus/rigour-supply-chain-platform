@@ -37,6 +37,8 @@ public class FieldworkReportService {
         this.clock = clock;
     }
 
+    public enum VisitType { FIRST, RETURN }
+
     public enum VisitResult { NONE, NO_EFFECTIVE, EFFECTIVE }
 
     public record Filters(
@@ -616,6 +618,13 @@ public class FieldworkReportService {
     public Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
             boolean descendants, String keyword, String assessment, String origin, UUID visitId,
             String employeeCode, int page, int size, String sort, Boolean ascending) {
+        return ledger(from, to, person, city, department, descendants, keyword, assessment, origin,
+                visitId, employeeCode, page, size, sort, ascending, null);
+    }
+
+    public Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
+            boolean descendants, String keyword, String assessment, String origin, UUID visitId,
+            String employeeCode, int page, int size, String sort, Boolean ascending, VisitType visitType) {
         boolean byStore = "store".equals(sort);
         var order = byStore ? ledgerOrder("date", false) : ledgerOrder(sort, ascending);
         var storeGroups = new TreeMap<String, List<Visit>>();
@@ -634,6 +643,13 @@ public class FieldworkReportService {
         var cities = new TreeSet<String>();
         var visibleDepartments = new HashSet<String>();
         var people = new LinkedHashMap<String, String>();
+        var typeCounts = new HashMap<UUID, StoreVisitCounts>();
+        if (visitType != null) {
+            for (int start = 0; start < rows.size(); start += 200) {
+                var batch = rows.subList(start, Math.min(rows.size(), start + 200));
+                typeCounts.putAll(facts.storeVisitCounts(tenant, scope, batch.stream().map(v -> v.visit().id()).toList()));
+            }
+        }
         var byDay = group(rows, v -> v.visit().date());
         var result = new ArrayList<Visit>();
         var stores = new HashSet<String>();
@@ -662,6 +678,11 @@ public class FieldworkReportService {
                         || visitId != null && !visitId.equals(raw.id())) continue;
                 if ("PLANNED".equals(origin) && raw.planId() == null
                         || "UNPLANNED".equals(origin) && raw.planId() != null) continue;
+                if (visitType != null) {
+                    var count = typeCounts.get(raw.id());
+                    if (count == null || (visitType == VisitType.FIRST
+                            ? count.salespersonVisits() != 1 : count.salespersonVisits() <= 1)) continue;
+                }
                 var v = visit(fact, o, sources);
                 String storeName = blank(v.store()) ? v.customer() : v.store();
                 if (!term.isEmpty() && !Objects.toString(storeName, "").toLowerCase(Locale.ROOT).contains(term))
@@ -712,7 +733,8 @@ public class FieldworkReportService {
                                         .thenComparing(Option::id))
                         .toList(),
                 Map.copyOf(assessmentCounts),
-                facts.storeVisitCounts(tenant, scope, items.stream().map(Visit::id).toList()),
+                visitType == null ? facts.storeVisitCounts(tenant, scope, items.stream().map(Visit::id).toList())
+                        : items.stream().collect(Collectors.toMap(Visit::id, v -> typeCounts.get(v.id()))),
                 storeRegions(tenant, rows, items));
     }
 

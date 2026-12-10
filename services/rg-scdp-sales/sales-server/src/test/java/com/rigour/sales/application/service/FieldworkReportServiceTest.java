@@ -472,6 +472,22 @@ class FieldworkReportServiceTest {
         }
     }
 
+    @Test void ledgerFiltersPersonalVisitHistoryBeforeCountingAndPaging() {
+        var first = visit(a, "A", 1, "同一门店", null, 0, 0, 0);
+        var again = visit(a, "A", 2, "同一门店", null, 0, 0, 0);
+        var unknown = visit(b, "B", 1, "无门店关联", null, 0, 0, 0);
+        when(facts.visits(tenant, day, day, access, null)).thenReturn(List.of(first, again, unknown));
+        when(facts.storeVisitCounts(eq(tenant), eq(access), anyList())).thenReturn(Map.of(
+                first.visit().id(), new StoreVisitCounts(4, 1), again.visit().id(), new StoreVisitCounts(5, 2)));
+        for (var type : FieldworkReportService.VisitType.values()) {
+            var page = service.ledger(day, day, null, null, null, false, "", "", null, null, null,
+                    1, 1, "date", false, type);
+            assertThat(page.total()).isOne();
+            assertThat(page.items()).extracting(Visit::id).containsExactly(
+                    type == FieldworkReportService.VisitType.FIRST ? first.visit().id() : again.visit().id());
+        }
+    }
+
     @Test void ledgerSortsWholeResultBeforePagingAndUsesChineseNameOrder() {
         var first = service.ledger(day, day, null, null, null, false, "", "", null, null, null,
                 1, 1, "person", null);
