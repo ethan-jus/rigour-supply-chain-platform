@@ -50,7 +50,7 @@ class StoreIntakeServiceTest {
     @Test void adminWithoutEmployeeCanCreateButCannotClaim() {
         var c=manual("330105","POI_080113","WGS84");
         service.submit(c);
-        verify(store).submit(any(),eq(c),isNull(),eq(StorefrontRecognition.Result.missingPhoto()));
+        verify(store).submit(any(),eq(c),isNull(),eq(StorefrontRecognition.Result.missingPhoto()),eq(LeadMapCheck.missing()));
         when(references.access("crm:pool:claim")).thenReturn(access("crm:pool:claim",null));
         assertThatThrownBy(()->service.claim("123",new Claim(UUID.randomUUID().toString(),1))).isInstanceOf(RequestValidationException.class).hasMessageContaining("员工");
         verify(store,never()).claim(any(),any(),any());
@@ -59,11 +59,21 @@ class StoreIntakeServiceTest {
     @Test void providerDetailIsVerifiedAndItsCanonicalFieldsAreUsed() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
         when(pois.detail("T",poi.id())).thenReturn(poi);
-        when(store.admit(any(),eq(c),eq(poi),eq("POI_080113"))).thenReturn(new Admission("123",poi.name()));
+        when(pois.around("T","",120.15,30.28,100)).thenReturn(List.of(poi));
+        when(store.admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> poi.equals(map.match())))).thenReturn(new Admission("123",poi.name()));
         assertThat(service.admit(c)).isEqualTo(new Admission("123",poi.name()));
-        verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"));
+        verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> poi.equals(map.match())));
         verify(store,never()).claim(any(),any(),any());
-        verify(store,never()).submit(any(),any(),any(),any());
+        verify(store,never()).submit(any(),any(),any(),any(),any());
+    }
+    @Test void newAmapStoreCannotBypassAnotherShopAtTheSameAddressOnTheNextPage() {
+        var c = new AmapAdmission(UUID.randomUUID().toString(),poi.id());
+        when(pois.detail("T",poi.id())).thenReturn(poi);
+        when(pois.around("T","",120.15,30.28,100)).thenReturn(Collections.nCopies(20,poi));
+        var other = new Poi("B002","邻店",poi.address(),null,poi.typeCode(),poi.areaCode(),poi.longitude(),poi.latitude());
+        when(pois.around("T","",120.15,30.28,100,2)).thenReturn(List.of(other));
+        service.admit(c);
+        verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> map.match()==null && map.conflict()));
     }
     @Test void providerFailureOrMissingFieldsCannotBeAdmitted() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),"B001");

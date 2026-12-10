@@ -57,7 +57,9 @@ public class StorePoolService {
     public Context maintenanceContext(String id){id(id);return scopeForStore("crm:store:manage",id).context();}
     public List<Event> events(String id,String view){id(id);listView(view);store.detail(scope(action(view)),id);return store.events(scope("crm:store:history-read"),id);}
     public void update(String id,Update c){
-        id(id);request(c.requestId());required(c.name(),200,"门店名称");required(c.address(),500,"门店地址");required(c.reason(),500,"修改原因");
+        id(id);request(c.requestId());
+        if (c.amapPoiId()!=null && !c.amapPoiId().matches("[A-Za-z0-9]{1,64}")) throw new RequestValidationException("高德门店编码无效");
+        required(c.name(),200,"门店名称");required(c.address(),500,"门店地址");required(c.reason(),500,"修改原因");
         if(c.publicPhone()!=null&&c.publicPhone().length()>50)throw new RequestValidationException("电话过长");
         if(c.storeTypeCode()!=null&&!c.storeTypeCode().isBlank()&&!c.storeTypeCode().matches("[A-Z][A-Z0-9_]{0,31}"))throw new RequestValidationException("门店类型编码无效");
         var access=scope("crm:store:manage");
@@ -240,8 +242,20 @@ public class StorePoolService {
 
     private Lead withDuplicateOwner(StoreScope reader, Lead lead) {
         // Only return the current name after a fresh store-read grant check. Never store it on the proposal.
-        if (!"STORE_AUTO_REVIEW".equals(lead.reviewerUserId()) || !"REJECTED".equals(lead.status())
-                || lead.reviewReason()==null || !lead.reviewReason().contains("其他业务员认领")) return lead;
+        if (!"STORE_AUTO_REVIEW".equals(lead.reviewerUserId()) || !"REJECTED".equals(lead.status())) return lead;
+        String duplicate = store.duplicateStoreForSubmitter(reader,lead.id());
+        if (duplicate != null) {
+            for (String view : List.of("PUBLIC","MINE")) {
+                String action = action(view);
+                if (!reader.access().permissions().contains(action)) continue;
+                try {
+                    var row = store.detail(scope(action),duplicate);
+                    if ("ACTIVE".equals(row.recordStatus()) && Set.of("UNKNOWN","OPEN").contains(row.businessStatus()))
+                        return lead.withExistingStore(duplicate,view);
+                } catch (AuthorizationDeniedException hidden) { /* Check the next permitted pool. */ }
+            }
+        }
+        if (lead.reviewReason()==null || !lead.reviewReason().contains("其他业务员认领")) return lead;
         try {
             for (String action : List.of("crm:pool:team-read","crm:store:library-read")) {
                 if (!reader.access().permissions().contains(action)) continue;
@@ -289,7 +303,7 @@ public class StorePoolService {
                 .limit(20).toList();
         return new IntakeResult(store.intakeCandidates(access,candidates).stream().map(c->new IntakeCandidate(c.poi(),c.state(),c.storeId(),located?distance(centerLng,centerLat,c.poi().longitude().doubleValue(),c.poi().latitude().doubleValue()):null)).toList(),"GCJ02");
     }
-    private static double distance(double lng,double lat,double toLng,double toLat) {
+    static double distance(double lng,double lat,double toLng,double toLat) {
         double a=Math.sin(Math.toRadians(lat-toLat)/2),b=Math.sin(Math.toRadians(lng-toLng)/2);
         return 12742017.6*Math.asin(Math.min(1,Math.sqrt(a*a+Math.cos(Math.toRadians(lat))*Math.cos(Math.toRadians(toLat))*b*b)));
     }
@@ -306,10 +320,14 @@ public class StorePoolService {
                 .map(String::strip).map(c1->"POI_"+c1).filter(codes::contains).findFirst().orElse(null);
         if(type==null)throw new RequestValidationException("高德分类暂不能映射门店字典，请手动提报核验");
         if(poi.publicPhone()!=null&&poi.publicPhone().length()>50)throw new RequestValidationException("高德电话需整理，请手动提报核验");
-        return store.admit(access,c,poi,type);
+        var proposal = new LeadCommand(c.requestId(),poi.name(),poi.address(),poi.areaCode(),poi.longitude(),poi.latitude(),
+                poi.publicPhone(),type,"GCJ02",poi.id());
+        return store.admit(access,c,poi,type,checkMap(access,proposal));
     }
     private StoreScope validateLead(LeadCommand c) {
-        request(c.requestId());required(c.name(),200,"门店名称");required(c.address(),500,"门店地址");
+        request(c.requestId());
+        if (c.amapPoiId()!=null && !c.amapPoiId().matches("[A-Za-z0-9]{1,64}")) throw new RequestValidationException("高德门店编码无效");
+        required(c.name(),200,"门店名称");required(c.address(),500,"门店地址");
         if(c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90
                 ||!Set.of("GCJ02","WGS84").contains(Objects.toString(c.coordinateSystem(),"")))
             throw new RequestValidationException("请定位门店并选择正确的坐标系");
@@ -322,24 +340,46 @@ public class StorePoolService {
         id(recordId);
         return store.storefrontPhoto(scope(review ? "crm:lead:review" : "crm:lead:read"), recordId);
     }
+    private LeadMapCheck checkMap(StoreScope scope, LeadCommand c) {
+        String tenant = scope.access().tenantId();
+        double lng = c.longitude().doubleValue(), lat = c.latitude().doubleValue();
+        try {
+            if ("WGS84".equals(c.coordinateSystem())) {
+                var origin = nearbyOrigin(scope, new NearbyModels.Query(lng,lat,"WGS84",null));
+                lng = origin.gcjLongitude(); lat = origin.gcjLatitude();
+            }
+            var batch = pois.around(tenant,"",lng,lat,100);
+            var nearby = new ArrayList<>(batch);
+            for (int page = 2; batch.size()==20 && page<=3; page++) {
+                batch = pois.around(tenant,"",lng,lat,100,page);
+                nearby.addAll(batch);
+            }
+            if (batch.size()==20) return new LeadMapCheck(null,"附近候选过多，无法确认唯一门店",true);
+            return LeadMapCheck.evaluate(c,lng,lat,nearby);
+        } catch (com.rigour.shared.core.exception.BusinessException unavailable) {
+            if (unavailable.getErrorCode() != com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE) throw unavailable;
+            return new LeadMapCheck(null,"高德服务暂不可用，待核验",true);
+        }
+    }
+
     public Lead submit(LeadCommand command, byte[] image) {
         var scope = validateLead(command);
         var photo = StorefrontPhoto.fromUpload(image);
-        return withDuplicateOwner(scope,store.submit(scope, command, photo, storefronts.recognize(command.name(), photo)));
+        return withDuplicateOwner(scope,store.submit(scope, command, photo, storefronts.recognize(command.name(), photo),checkMap(scope,command)));
     }
-    public Lead submit(LeadCommand c) {return store.submit(validateLead(c),c,null,StorefrontRecognition.Result.missingPhoto());}
+    public Lead submit(LeadCommand c) {return store.submit(validateLead(c),c,null,StorefrontRecognition.Result.missingPhoto(),LeadMapCheck.missing());}
     public Lead resubmit(String id,Resubmit c) {
         var scope = validateResubmission(id,c);
         var retained = store.storefrontPhoto(scope,id);
-        return withDuplicateOwner(scope,store.resubmit(scope,id,c,null,false,retained == null ? StorefrontRecognition.Result.missingPhoto() : storefronts.recognize(c.proposal().name(),retained)));
+        return withDuplicateOwner(scope,store.resubmit(scope,id,c,null,false,retained == null ? StorefrontRecognition.Result.missingPhoto() : storefronts.recognize(c.proposal().name(),retained),checkMap(scope,c.proposal())));
     }
     public Lead resubmit(String id, Resubmit command, byte[] image) {
         var scope = validateResubmission(id,command);
         var photo = StorefrontPhoto.fromUpload(image);
-        return withDuplicateOwner(scope,store.resubmit(scope,id,command,photo,false,storefronts.recognize(command.proposal().name(),photo)));
+        return withDuplicateOwner(scope,store.resubmit(scope,id,command,photo,false,storefronts.recognize(command.proposal().name(),photo),checkMap(scope,command.proposal())));
     }
     public Lead resubmitWithoutPhoto(String id, Resubmit command) {
-        return store.resubmit(validateResubmission(id,command),id,command,null,true,StorefrontRecognition.Result.missingPhoto());
+        return store.resubmit(validateResubmission(id,command),id,command,null,true,StorefrontRecognition.Result.missingPhoto(),LeadMapCheck.missing());
     }
     private StoreScope validateResubmission(String id, Resubmit c) {
         id(id);if(c.revision()<1||c.proposal()==null)throw new RequestValidationException("提报版本无效");
