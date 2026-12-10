@@ -59,7 +59,7 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                     JOIN sales_recording_clip ec ON ec.tenant_id=earlier.tenant_id AND ec.id=earlier.clip_id
                     WHERE earlier.tenant_id=a.tenant_id AND earlier.visit_id=a.visit_id
                     AND earlier.status IN ('PENDING','PROCESSING') AND ec.clip_index<c.clip_index)
-                ORDER BY a.next_attempt_at,a.created_at,c.clip_index LIMIT 1
+                ORDER BY a.next_attempt_at,a.created_at,c.clip_index LIMIT 1 FOR UPDATE OF a SKIP LOCKED
                 """, (r,n) -> new Job(uuid(r.getBytes(1)),uuid(r.getBytes(2)),uuid(r.getBytes(3)),leaseId,
                 r.getString(4),r.getInt(5),0,List.of()),ts(now),ts(now));
         if (jobs.isEmpty()) return Optional.empty();
