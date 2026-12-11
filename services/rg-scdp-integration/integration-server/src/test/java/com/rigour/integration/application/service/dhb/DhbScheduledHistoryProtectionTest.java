@@ -161,6 +161,7 @@ class DhbScheduledHistoryProtectionTest {
         assertThat(result).isEqualTo(switch (state) {
             case "SYNCED", "MANUAL_PROTECTED", "ORDER_CANCELLED" -> DhbOrderSyncService.ProjectionOutcome.ACCEPTED;
             case "STALE" -> DhbOrderSyncService.ProjectionOutcome.DUPLICATE;
+            case "SOURCE_CHANGED_REVIEW" -> DhbOrderSyncService.ProjectionOutcome.MANUAL_RECEIPT_REVIEW;
             default -> DhbOrderSyncService.ProjectionOutcome.REJECTED;
         });
         verify(projection).syncHistoricalReceiptStatus(any(), argThat(c -> "CONFIRMED".equals(c.status())

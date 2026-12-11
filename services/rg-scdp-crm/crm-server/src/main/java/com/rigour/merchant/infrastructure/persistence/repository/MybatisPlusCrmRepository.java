@@ -651,7 +651,7 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
             markSeen(binding, runId, snapshot, now);
             if (type == CrmMasterDataObjectType.CUSTOMER) {
                 refreshCustomerProfile(tenantId, runId, binding.targetId, snapshot, now);
-                responsibilities.fillMissingRegionFromOwnerDepartment(tenantId.toString(), binding.targetId);
+                fillMissingCustomerRegion(tenantId, connectorId, binding.targetId, snapshot);
             }
             if (type == CrmMasterDataObjectType.ADDRESS) refreshAddressCustomer(tenantId, binding.targetId);
             return ImportResult.duplicateOne();
@@ -1009,8 +1009,15 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         upsertContactAddress(tenantId, partyId, f, now, sourceChanged);
         upsertAssignments(tenantId, connectorId, partyId, f, now, sourceChanged);
         upsertInternalCustomer(tenantId, partyId, record, f, typeId, now, sourceChanged, matched);
-        responsibilities.fillMissingRegionFromOwnerDepartment(tenantId.toString(), bytes(partyId));
+        fillMissingCustomerRegion(tenantId, connectorId, bytes(partyId), record);
         return Target.resolved("PARTY", partyId);
+    }
+
+    private void fillMissingCustomerRegion(UUID tenantId, UUID connectorId, byte[] partyId, SourceRecord record) {
+        responsibilities.fillMissingRegion(tenantId.toString(), partyId, value(record.sourceFields(), "clientAreaName"),
+                () -> customerAreaCode(tenantId,
+                sourceTarget(tenantId, connectorId, CrmMasterDataObjectType.CUSTOMER_AREA,
+                        value(record.sourceFields(), "clientArea"))));
     }
 
     private void upsertInternalCustomer(
