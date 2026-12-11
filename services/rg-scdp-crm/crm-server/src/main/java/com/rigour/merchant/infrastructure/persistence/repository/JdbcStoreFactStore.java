@@ -36,7 +36,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
     public void acceptEvidence(Evidence e,Instant now) {
         queryCache.changed(e.tenantId());
         lock(e.tenantId(),e.storeId());
-        var rows=jdbc.query("SELECT v.*,o.deadline_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
+        var rows=jdbc.query("SELECT v.*,o.deadline_at,o.ended_at AS ownership_ended_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
             var row=new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(rs,n);
             row.put("checkin_accepted_at",rs.getTimestamp("checkin_accepted_at"));
             row.put("deadline_at",rs.getTimestamp("deadline_at"));
@@ -98,7 +98,12 @@ public class JdbcStoreFactStore implements StoreFactStore {
             return;
         }
         var anomalies=VisitEvidenceAssessment.anomalies(policy,e);
-        boolean late=v.get("submitted_at")==null && !e.submittedAt().isBefore(instant(v.get("deadline_at")));
+        var deadline=instant(v.get("deadline_at"));
+        boolean onSiteAtDeadline=v.get("ownership_ended_at")==null && e.checkedInAt().isBefore(deadline)
+                && (e.checkedOutAt()==null || !e.checkedOutAt().isBefore(deadline));
+        boolean late=v.get("submitted_at")==null
+                ? !e.submittedAt().isBefore(deadline) && !onSiteAtDeadline
+                : "SUBMISSION_AFTER_DEADLINE".equals(v.get("review_reason"));
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);
         String status="PASSED".equals(verification)?"EFFECTIVE":"SUBMITTED";
         String reason=late?"SUBMISSION_AFTER_DEADLINE":anomalies.isEmpty()?"AUTO_EVIDENCE_COMPLETE":String.join(",",anomalies);

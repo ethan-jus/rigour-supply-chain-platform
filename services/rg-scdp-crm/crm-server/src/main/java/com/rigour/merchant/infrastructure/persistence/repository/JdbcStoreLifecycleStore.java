@@ -74,9 +74,25 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
         jdbc.update("UPDATE crm_store_ownership SET phase=?,deadline_at=?,last_valid_visit_id=?,last_valid_visit_at=?,last_valid_order_id=?,last_valid_order_at=?,revision=revision+1,updated_at=?,updated_by='CRM_LIFECYCLE',next_check_at=? WHERE tenant_id=? AND id=?",window.phase(),ts(window.deadline()),visitId,ts(visit),order==null?null:order.orderId(),ts(order==null?null:order.effectiveAt()),ts(now),ts(now.plusSeconds(60)),c.tenant(),c.id());
         jdbc.update("UPDATE crm_store_summary SET phase=?,deadline_at=?,ownership_revision=?,updated_at=? WHERE tenant_id=? AND store_id=?",window.phase(),ts(window.deadline()),c.revision()+1,ts(now),c.tenant(),c.storeId());
         if(window.expired(now)) {
+            // A capture heartbeat confirms the visit is still on site. Only a terminal event or checkout ends it.
+            boolean onSite=jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM crm_visit WHERE tenant_id=? AND ownership_id=?
+                        AND capture_ref IS NOT NULL AND checkin_accepted_at<? AND checked_out_at IS NULL
+                        AND status_code='IN_PROGRESS')
+                    """,Boolean.class,c.tenant(),c.id(),ts(window.deadline()));
+            if(onSite){
+                // Recording the hold alone must not invalidate the store revision of the open visit form.
+                before.put("hold_reason","VISIT_IN_PROGRESS");
+                return finish(c,before,setHold(c,now,"VISIT_IN_PROGRESS"));
+            }
             boolean pendingCapture=jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND ownership_id=? AND capture_ref IS NOT NULL AND status_code='IN_PROGRESS' AND (capture_synced_at IS NULL OR capture_synced_at<?)",Long.class,c.tenant(),c.id(),ts(window.deadline()))>0;
             if(pendingCapture)return finish(c,before,setHold(c,now,"SOURCE_UNAVAILABLE"));
-            boolean pendingVisit=jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit v WHERE v.tenant_id=? AND v.ownership_id=? AND v.status_code='SUBMITTED' AND v.checked_out_at IS NULL AND v.checkin_accepted_at<? AND v.submitted_at<?",Long.class,c.tenant(),c.id(),ts(window.deadline()),ts(window.deadline()))>0;
+            boolean pendingVisit=jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM crm_visit WHERE tenant_id=? AND ownership_id=?
+                        AND status_code='SUBMITTED' AND checked_out_at IS NULL AND checkin_accepted_at<?
+                        AND submitted_at IS NOT NULL AND (submitted_at<? OR
+                            (capture_ref IS NOT NULL AND review_source='AUTOMATIC' AND verification_state='PROCESSING')))
+                    """,Boolean.class,c.tenant(),c.id(),ts(window.deadline()),ts(window.deadline()));
             if(pendingVisit||facts.pendingAuthorization())return finish(c,before,setHold(c,now,pendingVisit?"PENDING_REVIEW":"PENDING_ORDER"));
             jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason=?,cooldown_until=?,hold_reason=NULL,hold_until=NULL WHERE tenant_id=? AND id=?",ts(now),window.expiryReason(),ts(now.plusSeconds(c.policy().cooldownHours()*3600L)),c.tenant(),c.id());
             jdbc.update("UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,ownership_revision=NULL,phase=NULL,deadline_at=NULL WHERE tenant_id=? AND store_id=? AND current_ownership_id=?",c.tenant(),c.storeId(),c.id());

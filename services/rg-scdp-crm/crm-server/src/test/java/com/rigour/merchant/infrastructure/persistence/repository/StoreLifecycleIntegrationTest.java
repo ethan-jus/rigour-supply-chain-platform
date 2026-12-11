@@ -45,7 +45,7 @@ class StoreLifecycleIntegrationTest {
         pool=new JdbcStorePoolStore(db);lifecycle=new JdbcStoreLifecycleStore(db,pool);visits=new JdbcStoreVisitStore(db,pool,lifecycle);tenant=UUID.randomUUID().toString();var s=scope("crm:store:manage","1");
         transaction(()->{pool.publishPolicy(s,new com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish(0,UUID.randomUUID().toString(),24,7,60,48,60,24,"测试初始规则"));return null;});
         var lead=transaction(()->pool.submit(s,new LeadCommand(UUID.randomUUID().toString(),"测试门店","测试地址","330102",new BigDecimal("120.1"),new BigDecimal("30.1"),null),JdbcStorePoolStoreTest.SIGN_PHOTO,JdbcStorePoolStoreTest.MATCHED,new com.rigour.merchant.application.service.LeadMapCheck(null,"多个高德候选待人工核实",true)));
-        store=transaction(()->pool.review(s,lead.id(),new Review(UUID.randomUUID().toString(),1,true,"测试核实"))).resultStoreId();
+        store=transaction(()->pool.review(scope("crm:lead:review","2"),lead.id(),new Review(UUID.randomUUID().toString(),1,true,"测试核实"))).resultStoreId();
         transaction(()->{pool.claim(s,store,new Claim(UUID.randomUUID().toString(),1));return null;});ownership=lifecycle.current(tenant,store).id();t=Instant.now().minusSeconds(100*86400L).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         db.update("UPDATE crm_store_ownership SET started_at=?,deadline_at=? WHERE tenant_id=? AND id=?",Timestamp.from(t),Timestamp.from(t.plusSeconds(86400)),tenant,ownership);
         db.update("UPDATE crm_store_summary SET deadline_at=? WHERE tenant_id=? AND store_id=?",Timestamp.from(t.plusSeconds(86400)),tenant,store);
@@ -262,13 +262,54 @@ class StoreLifecycleIntegrationTest {
         assertThat(detail.cooperationStatus()).isEqualTo("COOPERATED");
         assertThat(detail.poolType()).isEqualTo("PUBLIC");
     }
-    @Test void unconfirmedCaptureHoldsOnlyItsOwnCycleAndLateMissingEvidenceAllowsExpiry(){
-        String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
-        var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
-        assertThat(refresh(t.plusSeconds(86400),facts(t,false)).holdReason()).isEqualTo("SOURCE_UNAVAILABLE");
-        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",1,t.plusSeconds(86401),v.visitedAt(),null,null,null,null,0,null,null,null,null,false);
-        transaction(()->{source().acceptEvidence(evidence,t.plusSeconds(86401));return null;});
-        assertThat(refresh(t.plusSeconds(86402),facts(t,false)).outcome()).isEqualTo("RELEASED");
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"COMPLETE","CANCEL","WORK_DAY_CUTOFF"})
+    void onSiteVisitCrossingTheDeadlineKeepsItsFormUntilItEnds(String ending){
+        var deadline=lifecycle.current(tenant,store).deadline();
+        var arrival=deadline.minusSeconds(420);
+        var owner=scope("crm:store:visit-write","1");
+        String capture=UUID.randomUUID().toString();
+        var v=transaction(()->visits.checkIn(owner,store,new CheckIn(UUID.randomUUID().toString(),ownership,
+                new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),
+                new Policy("fixture",500),arrival));
+        var formRevision=pool.detail(owner,store).revision();
+        assertThat(refresh(deadline,facts(deadline,false)).holdReason()).isEqualTo("VISIT_IN_PROGRESS");
+        var heartbeat=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,
+                v.id(),capture,"E1","fixture",1,deadline.plusSeconds(1),arrival,null,null,null,null,0,null,null,null,null,false);
+        transaction(()->{source().acceptEvidence(heartbeat,deadline.plusSeconds(1));return null;});
+        assertThat(refresh(deadline.plusSeconds(2),facts(deadline,false)).holdReason()).isEqualTo("VISIT_IN_PROGRESS");
+        assertThat(pool.detail(owner,store).revision()).isEqualTo(formRevision);
+        assertThat(pool.detail(owner,store).currentOwnershipId()).isEqualTo(ownership);
+
+        var end=deadline.plusSeconds(540);
+        boolean complete="COMPLETE".equals(ending),cancel="CANCEL".equals(ending);
+        var result=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,
+                v.id(),capture,"E1","fixture",2,end,arrival,complete?end:null,complete?end:null,
+                complete?"CONTACTED":null,complete?"现场沟通":null,1,null,null,null,null,false,
+                null,cancel?end:null,cancel?"取消":null,null,"WORK_DAY_CUTOFF".equals(ending)?ending:null);
+        transaction(()->{source().acceptEvidence(result,end);return null;});
+        if(complete){
+            assertThat(visits.visits(owner,store).getFirst().status()).isEqualTo("EFFECTIVE");
+            assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(arrival.plus(Duration.ofDays(7)));
+        }else{
+            assertThat(lifecycle.current(tenant,store)).isNull();
+            var publicStore=pool.detail(scope("crm:pool:public-read","1"),store);
+            assertThat(publicStore.poolType()).isEqualTo("PUBLIC");
+            assertThat(publicStore.cooldownUntil()).isEqualTo(end.plus(Duration.ofHours(48)));
+        }
+    }
+    @Test void checkedOutCaptureWithoutSubmissionDoesNotHoldTheStoreAfterFreshEvidence(){
+        var deadline=lifecycle.current(tenant,store).deadline();
+        String capture=UUID.randomUUID().toString();
+        var owner=scope("crm:store:visit-write","1");
+        var v=transaction(()->visits.checkIn(owner,store,new CheckIn(UUID.randomUUID().toString(),ownership,
+                new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),
+                new Policy("fixture",500),deadline.minusSeconds(1800)));
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,
+                v.id(),capture,"E1","fixture",1,deadline,v.visitedAt(),deadline.minusSeconds(600),null,null,null,
+                0,null,null,null,null,false);
+        transaction(()->{source().acceptEvidence(evidence,deadline);return null;});
+        assertThat(refresh(deadline.plusSeconds(1),facts(deadline,false)).outcome()).isEqualTo("RELEASED");
     }
     @Test void wrongCaptureIdentityCannotChangeStoredVisit(){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
@@ -291,15 +332,17 @@ class StoreLifecycleIntegrationTest {
         assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(deadline);
     }
 
-    @Test void submittedResultWithoutCheckoutStillHoldsRecoveryUntilEvidenceArrives(){
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(longs={1200,86401})
+    void submittedResultWithoutCheckoutStillHoldsRecoveryUntilEvidenceArrives(long submitSecond){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
         var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
         var source=source();
-        var pending=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",1,t.plusSeconds(86401),v.visitedAt(),null,t.plusSeconds(1200),"CONTACTED","已填写，等待离店",1,null,null,null,null,false);
+        var pending=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",1,t.plusSeconds(86401),v.visitedAt(),null,t.plusSeconds(submitSecond),"CONTACTED","已填写，等待离店",1,null,null,null,null,false);
         transaction(()->{source.acceptEvidence(pending,t.plusSeconds(86401));return null;});
         assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("SUBMITTED");
         assertThat(refresh(t.plusSeconds(86402),facts(t,false)).holdReason()).isEqualTo("PENDING_REVIEW");
-        var complete=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",2,t.plusSeconds(86403),v.visitedAt(),t.plusSeconds(1500),t.plusSeconds(1200),"CONTACTED","证据完整",1,null,null,null,null,false);
+        var complete=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",2,t.plusSeconds(86403),v.visitedAt(),t.plusSeconds(Math.max(1500,submitSecond+1)),t.plusSeconds(submitSecond),"CONTACTED","证据完整",1,null,null,null,null,false);
         transaction(()->{source.acceptEvidence(complete,t.plusSeconds(86403));return null;});
         assertThat(visits.visits(s,store).getFirst().status()).isEqualTo("EFFECTIVE");
         assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(v.visitedAt().plusSeconds(7*86400));
