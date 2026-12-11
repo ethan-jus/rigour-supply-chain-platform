@@ -28,7 +28,7 @@ class SalesShipmentSnapshotPersistenceTest {
         jdbc.execute(
                 "CREATE TABLE order_sales_shipment_sync_guard(tenant_id VARCHAR(64) PRIMARY KEY)");
         jdbc.execute(
-                "CREATE TABLE order_sales_shipment(id BIGINT AUTO_INCREMENT PRIMARY KEY,tenant_id"
+                "CREATE TABLE order_sales_shipment(id BIGINT AUTO_INCREMENT PRIMARY KEY,sales_order_id BIGINT,customer_id BIGINT,tenant_id"
                     + " VARCHAR(64),shipment_no VARCHAR(50),connector_id"
                     + " VARCHAR(36),source_system_code VARCHAR(64),source_document_no"
                     + " VARCHAR(128),sales_order_no_snapshot VARCHAR(50),customer_code_snapshot"
@@ -81,6 +81,29 @@ class SalesShipmentSnapshotPersistenceTest {
                                 status,
                                 "express_num",
                                 tracking)));
+    }
+
+    @Test
+    void onlyAnActiveOneToOneHistoricalOrderCanSupplyTheShipmentReference() {
+        jdbc.execute("CREATE TABLE order_sync_source(tenant_id VARCHAR, connector_id VARCHAR,source_no VARCHAR,state VARCHAR,group_id VARCHAR,customer_id BIGINT)");
+        jdbc.execute("CREATE TABLE order_history_group(tenant_id VARCHAR,id VARCHAR,customer_id BIGINT)");
+        jdbc.execute("CREATE TABLE order_history_member(tenant_id VARCHAR,group_id VARCHAR,order_id BIGINT)");
+        jdbc.execute("CREATE TABLE order_sales_order(tenant_id VARCHAR,id BIGINT,customer_id BIGINT,deleted INT,order_status_code VARCHAR)");
+        jdbc.update("INSERT INTO order_sync_source VALUES('T',?,'DH1','BOUND','G',9)",connector.toString());
+        jdbc.update("INSERT INTO order_history_group VALUES('T','G',9)");
+        jdbc.update("INSERT INTO order_history_member VALUES('T','G',77)");
+        jdbc.update("INSERT INTO order_sales_order VALUES('T',77,9,0,'COMPLETED')");
+        store.save("T", command("SIGNED","SF1",Instant.now()));
+        assertThat(store.historicalOrder("T",connector,"FH1","DH1")).isEqualTo(77L);
+        var revision=jdbc.queryForObject("SELECT revision FROM order_sales_shipment",Integer.class);
+        assertThat(store.historicalOrder("T",connector,"FH1","DH1")).isEqualTo(77L);
+        assertThat(jdbc.queryForObject("SELECT revision FROM order_sales_shipment",Integer.class)).isEqualTo(revision);
+        assertThat(store.historicalOrder("T",UUID.randomUUID(),"FH1","DH1")).isNull();
+        jdbc.update("INSERT INTO order_history_member VALUES('T','G',78)");
+        assertThat(store.historicalOrder("T",connector,"FH1","DH1")).isNull();
+        jdbc.update("DELETE FROM order_history_member WHERE order_id=78");
+        jdbc.update("UPDATE order_sync_source SET state='CANCELLED'");
+        assertThat(store.historicalOrder("T",connector,"FH1","DH1")).isNull();
     }
 
     @Test

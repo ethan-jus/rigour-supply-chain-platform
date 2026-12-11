@@ -130,6 +130,37 @@ public class JdbcSalesShipmentSnapshotStore implements SalesShipmentSnapshotStor
         return id;
     }
 
+    @Override
+    @Transactional
+    public Long historicalOrder(String tenant, UUID connector, String shipmentNo, String sourceOrderNo) {
+        // 财务已核定的一对一历史组只用于发货归属，不能授权重写销售订单或补扣库存。
+        var rows = jdbc.queryForList("""
+                SELECT d.id,d.sales_order_id,m.order_id FROM order_sales_shipment d
+                JOIN order_sync_source s ON s.source_no=? AND s.tenant_id=? AND s.connector_id=? AND s.state='BOUND'
+                JOIN order_history_group g ON g.tenant_id=s.tenant_id AND g.id=s.group_id AND g.customer_id=s.customer_id
+                JOIN order_history_member m ON m.tenant_id=g.tenant_id AND m.group_id=g.id
+                JOIN order_sales_order o ON o.tenant_id=? AND o.id=m.order_id AND o.customer_id=s.customer_id
+                WHERE d.tenant_id=? AND d.connector_id=? AND d.source_system_code='DINGHUOBAO'
+                  AND d.source_document_no=? AND d.sales_order_no_snapshot=? AND d.deleted=0
+                  AND d.shipment_status_code IN ('SHIPPED','SIGNED') AND o.deleted=0
+                  AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND (d.customer_id IS NULL OR d.customer_id=o.customer_id)
+                  AND (d.sales_order_id IS NULL OR d.sales_order_id=o.id)
+                  AND NOT EXISTS (SELECT 1 FROM order_history_member n WHERE n.tenant_id=g.tenant_id AND n.group_id=g.id AND n.order_id<>o.id)
+                  AND NOT EXISTS (SELECT 1 FROM order_sync_source n WHERE n.tenant_id=g.tenant_id AND n.group_id=g.id
+                    AND (n.connector_id<>s.connector_id OR n.source_no<>s.source_no)) FOR UPDATE
+                """, sourceOrderNo, tenant, connector.toString(), tenant, tenant, connector.toString(), shipmentNo, sourceOrderNo);
+        if (rows.size() != 1) return null;
+        var row = rows.getFirst();
+        long orderId = ((Number) row.get("order_id")).longValue();
+        if (row.get("sales_order_id") == null) {
+            jdbc.update("UPDATE order_sales_shipment SET sales_order_id=?,revision=revision+1,"
+                    + "updated_time=CURRENT_TIMESTAMP,updated_by='SYSTEM' WHERE tenant_id=? AND id=? AND sales_order_id IS NULL",
+                    orderId, tenant, row.get("id"));
+            cache.changed(tenant);
+        }
+        return orderId;
+    }
+
     private static Timestamp ts(Instant v) {
         return v == null ? null : Timestamp.from(v);
     }

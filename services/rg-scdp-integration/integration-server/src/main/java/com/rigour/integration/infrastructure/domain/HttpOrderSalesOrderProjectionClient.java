@@ -676,6 +676,21 @@ public final class HttpOrderSalesOrderProjectionClient implements OrderSalesOrde
     }
 
     @Override
+    public Long historicalShipmentOrder(CallerIdentity caller, UUID connector, String shipmentNo, String sourceOrderNo) {
+        requireCaller(caller);
+        URI uri = UriComponentsBuilder.fromUri(baseUri).path("/api/v1/orders/sales-shipment-source-snapshots/historical-order")
+                .queryParam("connectorId",connector).queryParam("shipmentNo",shipmentNo)
+                .queryParam("sourceOrderNo",sourceOrderNo).build().encode().toUri();
+        ApiResponse<Long> response = restClient.post().uri(uri)
+                .headers(headers -> signedHeaders("POST", uri, caller).forEach(headers::set))
+                .header(RequestHeaders.REQUEST_ID, requestId())
+                .exchange((request, result) -> SignedDomainRequest.readResponse(result,
+                        new TypeReference<ApiResponse<Long>>() {}, "Order历史发货归属"));
+        if (response == null || !"OK".equals(response.code())) throw new IllegalStateException("历史发货归属查询失败");
+        return response.data();
+    }
+
+    @Override
     public Long saveShipmentSnapshot(
             CallerIdentity caller,
             com.rigour.order.api.v1.model.SalesShipmentSnapshotCommand command) {

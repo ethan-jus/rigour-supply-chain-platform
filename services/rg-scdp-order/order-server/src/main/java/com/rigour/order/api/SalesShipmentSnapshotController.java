@@ -14,6 +14,12 @@ public class SalesShipmentSnapshotController {
         this.service = service;
     }
 
+    @PostMapping("/api/v1/orders/sales-shipment-source-snapshots/historical-order")
+    public ApiResponse<Long> historicalOrder(@RequestParam java.util.UUID connectorId,
+            @RequestParam String shipmentNo, @RequestParam String sourceOrderNo) {
+        return ApiResponse.success(service.historicalOrder(connectorId, shipmentNo, sourceOrderNo));
+    }
+
     @PostMapping("/api/v1/orders/sales-shipment-source-snapshots")
     public ApiResponse<Long> save(@RequestBody SalesShipmentSnapshotCommand command) {
         return ApiResponse.success(service.save(command));
