@@ -2527,15 +2527,22 @@ public final class DhbOrderSyncService {
                         Map.of("required", "OrdersNum"),
                         Map.of("sourceShipmentNo", sourceShipmentNo));
             }
-            ensureSalesOrderMapping(
-                    caller, task, runId, sourceOrderNo, employeeCache, sourceOrderLocks);
-            var salesMapping =
-                    store.findActiveMapping(
-                            caller.tenantId(),
-                            task.connectorId(),
-                            SOURCE_OBJECT_SALES_ORDER,
-                            sourceOrderNo);
-            if (salesMapping == null || salesMapping.internalObjectId() == null) {
+            verifyDependencyMayAutoSync(caller.tenantId(), task.connectorId(),
+                    List.of(SOURCE_OBJECT_SALES_ORDER), List.of(sourceOrderNo), sourceOrderNo);
+            var salesMapping = store.findActiveMapping(
+                    caller.tenantId(), task.connectorId(), SOURCE_OBJECT_SALES_ORDER, sourceOrderNo);
+            Long historicalOrderId = salesMapping == null || salesMapping.internalObjectId() == null
+                    ? orderProjectionClient.historicalShipmentOrder(
+                            orderServiceCaller(caller.tenantId()), task.connectorId(), sourceShipmentNo, sourceOrderNo)
+                    : null;
+            Long salesOrderId = historicalOrderId;
+            if (salesOrderId == null) {
+                ensureSalesOrderMapping(caller, task, runId, sourceOrderNo, employeeCache, sourceOrderLocks);
+                salesMapping = store.findActiveMapping(
+                        caller.tenantId(), task.connectorId(), SOURCE_OBJECT_SALES_ORDER, sourceOrderNo);
+                salesOrderId = salesMapping == null ? null : salesMapping.internalObjectId();
+            }
+            if (salesOrderId == null) {
                 throw new ProjectionRejected(
                         "DHB_SHIPMENT_ORDER_MAPPING_MISSING",
                         "订货宝发货单找不到对应销售订单映射，需先同步订单",
@@ -2548,7 +2555,7 @@ public final class DhbOrderSyncService {
                 salesOrder =
                         orderProjectionClient.salesOrder(
                                 orderServiceCaller(caller.tenantId()),
-                                salesMapping.internalObjectId());
+                                salesOrderId);
             } catch (RestClientResponseException error) {
                 // 已删除的映射目标需要复核，不能作为临时故障无限重试或重新创建订单。
                 if (error.getStatusCode().value() != 404) throw error;
@@ -2620,7 +2627,7 @@ public final class DhbOrderSyncService {
                             detail,
                             payload,
                             salesOrder,
-                            shipping.warehouseId());
+                            shipping.warehouseId(), historicalOrderId != null);
             ProjectedStockOut projectedStockOut =
                     projectExternalStockOut(
                             caller,
@@ -3652,12 +3659,6 @@ public final class DhbOrderSyncService {
             UUID runId,
             String sourceOrderNo,
             Map<String, EmployeeProjection> employeeCache) {
-        verifyDependencyMayAutoSync(
-                caller.tenantId(),
-                task.connectorId(),
-                List.of(SOURCE_OBJECT_SALES_ORDER),
-                List.of(sourceOrderNo),
-                sourceOrderNo);
         ExternalObjectMapping existing =
                 store.findActiveMapping(
                         caller.tenantId(),
@@ -4862,7 +4863,7 @@ public final class DhbOrderSyncService {
             ShipmentDetail detail,
             Map<String, Object> payload,
             SalesOrderDetailView salesOrder,
-            Long warehouseId) {
+            Long warehouseId, boolean historicalOrder) {
         Map<String, Object> list = map(payload == null ? null : mapObject(payload.get("list")));
         Map<String, Object> content =
                 map(payload == null ? null : mapObject(payload.get("detail")));
@@ -4901,7 +4902,7 @@ public final class DhbOrderSyncService {
                             keys));
         }
         List<SalesShipmentLineCommand> lines =
-                shipmentLines(tenantId, connectorId, sourceShipmentNo, content, salesOrder);
+                shipmentLines(tenantId, connectorId, sourceShipmentNo, content, salesOrder, historicalOrder);
         SalesShipmentCommand command =
                 new SalesShipmentCommand(
                         connectorId,
@@ -6381,7 +6382,7 @@ public final class DhbOrderSyncService {
             UUID connectorId,
             String sourceShipmentNo,
             Map<String, Object> content,
-            SalesOrderDetailView salesOrder) {
+            SalesOrderDetailView salesOrder, boolean historicalOrder) {
         List<Map<String, Object>> rows =
                 rows(
                         content,
@@ -6402,6 +6403,7 @@ public final class DhbOrderSyncService {
                     Map.of("sourceShipmentNo", sourceShipmentNo));
         }
         Map<String, SalesShipmentLineAccumulator> merged = new LinkedHashMap<>();
+        Set<String> historicalLineIds = new LinkedHashSet<>();
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             Map<String, Object> row = rows.get(rowIndex);
             List<String> productSourceIds =
@@ -6532,6 +6534,14 @@ public final class DhbOrderSyncService {
                             "product_name");
             String sourceSpecification = sourceSpecificationName(row);
             SalesOrderLineView orderLine = salesOrderLine(salesOrder, productId, variantId);
+            if (historicalOrder && (!matchesHistoricalShipmentLine(row, orderLine, quantity)
+                    || !historicalLineIds.add(orderLine.sourceLineId()))) {
+                throw new ProjectionRejected(
+                        "DHB_HISTORICAL_SHIPMENT_LINE_MISMATCH",
+                        "历史发货明细与已核定销售行的行号、规格、单位或发货量不一致",
+                        "DETAIL", Map.of("sourceShipmentNo", sourceShipmentNo),
+                        Map.of("sourceLineId", Objects.toString(first(row, "orders_list_id"), "")));
+            }
             if (orderLine == null) {
                 orderLine =
                         salesOrderLineByProductNameAndSpecification(
@@ -6595,6 +6605,28 @@ public final class DhbOrderSyncService {
                                     : current.merge(line));
         }
         return merged.values().stream().map(SalesShipmentLineAccumulator::toCommand).toList();
+    }
+
+    private static boolean matchesHistoricalShipmentLine(
+            Map<String, Object> row, SalesOrderLineView line, BigDecimal quantity) {
+        if (line == null || blank(line.sourceLineId()) || line.quantity() == null) return false;
+        var info = map(mapObject(row.get("orders_list_info")));
+        String soldUnit = first(info, "order_units_name");
+        String shipUnit = first(row, "ships_units_name");
+        BigDecimal sourceShipped = decimal(info.get("shiped_number"));
+        if (!line.sourceLineId().equals(first(row, "orders_list_id"))
+                || !line.sourceLineId().equals(first(info, "orders_list_id"))
+                || blank(soldUnit) || blank(shipUnit) || blank(line.unitCode())
+                || !line.unitCode().equals(optionalUnitCode(soldUnit))
+                || sourceShipped == null || quantity.compareTo(sourceShipped) > 0) return false;
+        BigDecimal limit = line.quantity();
+        if (!shipUnit.equals(soldUnit)) {
+            BigDecimal conversion = decimal(info.get("conversion_number"));
+            if (!shipUnit.equals(first(info, "base_units_name"))
+                    || conversion == null || conversion.signum() <= 0) return false;
+            limit = limit.multiply(conversion);
+        }
+        return quantity.compareTo(limit) <= 0;
     }
 
     private static SalesOrderLineView salesOrderLine(

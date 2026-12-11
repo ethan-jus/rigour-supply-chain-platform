@@ -1276,10 +1276,10 @@ class DhbOrderSyncServiceLineMappingTest {
             Map<String, Object> content, SalesOrderDetailView salesOrder) {
         try {
             Method method = DhbOrderSyncService.class.getDeclaredMethod("shipmentLines",
-                    UUID.class, UUID.class, String.class, Map.class, SalesOrderDetailView.class);
+                    UUID.class, UUID.class, String.class, Map.class, SalesOrderDetailView.class, boolean.class);
             method.setAccessible(true);
             return (List<SalesShipmentLineCommand>) method.invoke(service, tenantId, connectorId,
-                    "DHB-SHIPMENT-TEST", content, salesOrder);
+                    "DHB-SHIPMENT-TEST", content, salesOrder, false);
         } catch (InvocationTargetException exception) {
             if (exception.getCause() instanceof RuntimeException runtimeException) {
                 throw runtimeException;
