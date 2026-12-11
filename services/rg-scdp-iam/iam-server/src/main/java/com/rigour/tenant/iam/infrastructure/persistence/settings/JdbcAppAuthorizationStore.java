@@ -24,16 +24,20 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
     private final JdbcAppSettingsStore settings;
     private final JdbcAppRoleStore roles;
     private final AppEmployeeClient employees;
+    private final AppReferenceClient references;
+    private static final Set<String> TEAM_READ = Set.of("sales:fieldwork:read", "sales:visit-record:read",
+            "sales:recording:sensitive:play", "sales:evidence:sensitive:read", "sales:location:sensitive:read");
 
     public JdbcAppAuthorizationStore(
             JdbcTemplate jdbc,
             JdbcAppSettingsStore settings,
             JdbcAppRoleStore roles,
-            AppEmployeeClient employees) {
+            AppEmployeeClient employees, AppReferenceClient references) {
         this.jdbc = jdbc;
         this.settings = settings;
         this.roles = roles;
         this.employees = employees;
+        this.references = references;
     }
 
     @org.springframework.transaction.annotation.Transactional(readOnly = true)
@@ -226,6 +230,12 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                 clauses.add(new Clause(administratorRole, object, "ALL", all, all, all, true));
         } else if (context.permissions().contains(action)) {
             var actionNodes = settings.enabledActionNodes(actor, action);
+            boolean review = "crm:lead:review".equals(action);
+            var centralNodes = review && context.permissions().contains("crm:lead:review-all")
+                    ? settings.enabledActionNodes(actor, "crm:lead:review-all") : Set.<UUID>of();
+            var managed = employee == null || !employee.usable() ? List.<String>of()
+                    : employee.managedDepartmentIds().stream().map(String::valueOf).toList();
+            List<String> managedTree = null;
             for (var role : facts.roles()) {
                 if (!"ACTIVE".equals(role.status())) continue;
                 boolean grantsAction = actionNodes.stream().anyMatch(role.menuNodeIds()::contains);
@@ -235,9 +245,28 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                         com.rigour.tenant.iam.domain.model.settings.AppScopeRules.objectType(
                                 action);
                 if (scope == null || object == null) continue;
+                if (review && Collections.disjoint(centralNodes, role.menuNodeIds())) {
+                    if (managed.isEmpty()) continue;
+                    var allowed = managed;
+                    boolean recursive = true;
+                    if ("CUSTOM".equals(scope.mode())) {
+                        if (managedTree == null) managedTree = AppReferenceClient.activeDepartmentsUnder(
+                                managed, references.references(actor.tenantId(), "DEPARTMENT"));
+                        allowed = managedTree.stream().filter(scope.departmentIds()::contains).toList();
+                        recursive = false;
+                    } else if (!Set.of("SELF", "DEPARTMENT", "ALL").contains(scope.mode())) continue;
+                    if (!allowed.isEmpty()) clauses.add(new Clause(role.id(), object, "DEPARTMENT",
+                            new Limit("SPECIFIED", allowed), all, all, recursive));
+                    continue;
+                }
+                if (TEAM_READ.contains(action) && managed.isEmpty() && "DEPARTMENT".equals(scope.mode())
+                        && Set.of("CITY_MANAGER", "CITY_MANGER").contains(role.code())) continue;
+                if (TEAM_READ.contains(action) && !managed.isEmpty() && Set.of("SELF", "DEPARTMENT").contains(scope.mode())) {
+                    clauses.add(new Clause(role.id(), object, "DEPARTMENT", new Limit("SPECIFIED", managed), all, all, true));
+                    if ("DEPARTMENT".equals(scope.mode())) continue;
+                }
                 if ("analytics:dashboard:read".equals(action) && "DEPARTMENT".equals(scope.mode())
                         && employee != null && employee.usable() && !employee.managedDepartmentIds().isEmpty()) {
-                    var managed = employee.managedDepartmentIds().stream().map(String::valueOf).toList();
                     clauses.add(new Clause(role.id(), object, "DEPARTMENT",
                             new Limit("SPECIFIED", managed), all, all, true));
                     if (employee.departmentAncestorIds().stream().anyMatch(employee.managedDepartmentIds()::contains))

@@ -81,6 +81,11 @@ public class SalesFieldworkService {
         var scope=scopes.resolve(caller,action);
         if(!scope.all()&&!scope.allows(repository.profileEmployeeCode(caller.tenantId(),profile).orElse(null))) throw new AuthorizationDeniedException(action);
     }
+    boolean isManagedCityVisit(com.rigour.shared.context.CallerIdentity caller, UUID visit) {
+        if (visit == null || Collections.disjoint(caller.roles(), Set.of("CITY_MANAGER", "CITY_MANGER"))) return false;
+        return scopes.cityManagerMayReadVisit(caller, repository.visitEmployeeCode(caller.tenantId(), visit).orElse(null));
+    }
+
     public void requireVisit(UUID visit,String action) {
         var caller=SalesWorkContextService.requireTenantCaller();AuthorizationContext.requirePermission(action);
         var scope=scopes.resolve(caller,action);

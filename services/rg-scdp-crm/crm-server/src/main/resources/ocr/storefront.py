@@ -354,6 +354,13 @@ def main():
         return None
 
     decision, reason = decide(sys.stdin.read(), lines, layout)
+    if decision == "UNREADABLE":
+        # Quality feedback never substitutes for the submitted name or location.
+        low, high = photo.convert("L").resize((128, 128)).getextrema()
+        if high - low < 45:
+            reason = "门头照片明暗对比过低，请避开逆光或反光，点按招牌对焦后在原单补拍。"
+        elif words and max(word.height for word in words) < photo.height * .025:
+            reason = "照片中招牌文字过小，请靠近正面拍摄，保留完整店名和分店名，在原单补拍。"
     with open(output, "w", encoding="utf-8") as target:
         json.dump({"decision": decision, "reason": reason}, target, ensure_ascii=False)
 

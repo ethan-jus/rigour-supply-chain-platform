@@ -472,6 +472,35 @@ class FieldworkReportServiceTest {
         }
     }
 
+    @Test void includeDescendantsAddsChildStaffAndTheirVisitsOnBothPages() {
+        when(directory.organization(eq(tenant), any(), anyList())).thenReturn(List.of(
+                new HrFieldworkOrganization("A", "甲", "西安", 12L, "西安战区", Map.of(12L, "西安战区")),
+                new HrFieldworkOrganization("B", "乙", "乌鲁木齐", 41L, "乌鲁木齐市",
+                        Map.of(12L, "西安战区", 41L, "乌鲁木齐市"))));
+        for (boolean include : List.of(false, true)) {
+            var roster = service.report(day, new FieldworkReportService.Filters(
+                    null, "12", include, null, null, false, "created", 1, 20));
+            var ledger = service.ledger(day, day, null, null, "12", include, "", "", null, null, null, 1, 20);
+            assertThat(roster.total()).isEqualTo(include ? 2 : 1);
+            assertThat(ledger.items().stream().anyMatch(v -> b.equals(v.profileId()))).isEqualTo(include);
+        }
+    }
+
+    @Test void departmentChoicesFollowAuthorizedTreeEvenWithNoActivity() {
+        for (boolean descendants : List.of(false, true)) {
+            var restricted = new SalesManagementDirectory.Access(false, Set.of(), Map.of("1", descendants));
+            when(scope.resolve(any(), eq("sales:fieldwork:read"))).thenReturn(restricted);
+            when(scope.resolve(any(), eq("sales:visit-record:read"))).thenReturn(restricted);
+            var roster = service.report(day, new FieldworkReportService.Filters(null, "1", true, null, null, false, "risk", 1, 20));
+            var ledger = service.ledger(day, day, null, null, "1", true, "", "", null, null, null, 1, 20);
+            var expected = descendants ? List.of("2", "1") : List.of("1");
+            assertThat(roster.departments()).extracting(DepartmentOption::id).isEqualTo(expected);
+            assertThat(ledger.departments()).isEqualTo(roster.departments());
+            assertThat(roster.total()).isZero();
+            assertThat(ledger.total()).isZero();
+        }
+    }
+
     @Test void ledgerFiltersPersonalVisitHistoryBeforeCountingAndPaging() {
         var first = visit(a, "A", 1, "同一门店", null, 0, 0, 0);
         var again = visit(a, "A", 2, "同一门店", null, 0, 0, 0);

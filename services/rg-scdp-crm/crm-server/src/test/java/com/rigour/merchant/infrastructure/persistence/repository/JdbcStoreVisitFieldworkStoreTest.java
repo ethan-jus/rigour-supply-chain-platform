@@ -40,17 +40,17 @@ class JdbcStoreVisitFieldworkStoreTest {
                 new ObjectMapper().writeValueAsString(snapshot), f.tenant, visit.id());
         var accepted = new Accepted(draft("OPEN"), "account-2", "2", Map.of(), List.of());
         var ended = visit.visitedAt().plusSeconds(1_320);
-        record Sample(long revision, long audioMs, String status, String reason) {}
-        for (var sample : List.of(new Sample(1, 599_000, "INVALID", "RECORDING_TOO_SHORT"),
-                                  new Sample(2, 600_000, "EFFECTIVE", "AUTO_EVIDENCE_COMPLETE"))) {
+        record Sample(long revision, long audioMs, String status, String verification, String reason) {}
+        for (var sample : List.of(new Sample(1, 599_000, "SUBMITTED", "FAILED", "RECORDING_TOO_SHORT"),
+                                  new Sample(2, 600_000, "EFFECTIVE", "PASSED", "AUTO_EVIDENCE_COMPLETE"))) {
             var received = ended.plusSeconds(sample.revision());
             var evidence = new Evidence(f.tenant, store, visit.ownershipId(), visit.id(), capture, "E2",
                     policy, sample.revision(), received, visit.visitedAt(), ended, ended, "CONTACTED", "已沟通",
                     1, sample.audioMs(), "TECHNICALLY_VERIFIED", null, null, false, accepted);
             f.inTx(() -> { facts.acceptEvidence(evidence, received); return null; });
-            var row = f.jdbc.queryForMap("SELECT status_code, review_reason FROM crm_visit WHERE tenant_id=? AND id=?",
+            var row = f.jdbc.queryForMap("SELECT status_code, verification_state, review_reason FROM crm_visit WHERE tenant_id=? AND id=?",
                     f.tenant, visit.id());
-            assertThat(row).containsEntry("status_code", sample.status()).containsEntry("review_reason", sample.reason());
+            assertThat(row).containsEntry("status_code", sample.status()).containsEntry("verification_state", sample.verification()).containsEntry("review_reason", sample.reason());
         }
         assertThat(f.jdbc.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",
                 Integer.class, f.tenant, store)).isEqualTo(1);

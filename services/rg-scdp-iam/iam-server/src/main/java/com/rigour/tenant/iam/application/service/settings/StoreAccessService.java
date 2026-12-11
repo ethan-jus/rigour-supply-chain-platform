@@ -37,10 +37,13 @@ public class StoreAccessService {
             List<String> areaDepartments = departmentIds;
             if (!national && c.includeDescendants() && !"SELF".equals(c.scopeMode()) && !departmentIds.isEmpty()) {
                 if (departmentCatalog == null) departmentCatalog = references.references(p.tenantId(), "DEPARTMENT");
-                areaDepartments = descendants(departmentIds, departmentCatalog);
+                areaDepartments = AppReferenceClient.activeDepartmentsUnder(departmentIds, departmentCatalog);
             }
             var areas = national ? List.<StoreAccessSnapshot.Area>of() : territories.departments(tenant, areaDepartments);
-            grants.add(new StoreAccessSnapshot.Grant(c.scopeMode(), departmentIds, c.includeDescendants(), national, areas));
+            // Review records store their submission department, including after an employee transfers.
+            boolean review = "crm:lead:review".equals(action) && "DEPARTMENT".equals(c.scopeMode());
+            grants.add(new StoreAccessSnapshot.Grant(c.scopeMode(), review ? areaDepartments : departmentIds,
+                    !review && c.includeDescendants(), national, areas));
         }
         var ceiling = territories.personal(tenant, p.userId().toString());
         return new StoreAccessSnapshot(tenant, p.userId().toString(), action, p.applicationVersion(),
@@ -48,18 +51,5 @@ public class StoreAccessService {
                 p.employeeCode(), employee == null ? null : employee.employeeName(),
                 employee == null || employee.departmentId() == null ? null : employee.departmentId().toString(),
                 p.permissions(), grants, ceiling.enabled(), ceiling.areas());
-    }
-
-    private static List<String> descendants(List<String> roots, List<AppReferenceClient.Reference> catalog) {
-        var result = new LinkedHashSet<>(roots);
-        boolean changed;
-        do {
-            changed = false;
-            for (var department : catalog) {
-                if ("ACTIVE".equals(department.status()) && result.contains(department.parentKey()))
-                    changed |= result.add(department.key());
-            }
-        } while (changed);
-        return List.copyOf(result);
     }
 }

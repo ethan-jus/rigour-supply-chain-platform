@@ -29,6 +29,14 @@ public class SalesRecordingAnalysisConfiguration {
     }
 
     @Bean
+    @ConditionalOnExpression(SalesRecordingActivityWorker.ENABLED)
+    ThreadPoolTaskScheduler salesRecordingActivityScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setThreadNamePrefix("sales-recording-activity-");
+        return scheduler;
+    }
+
+    @Bean
     @ConditionalOnExpression("${rigour.sales.fieldwork.asr-enabled:false} or " + SalesRecordingActivityWorker.ENABLED)
     ThreadPoolTaskScheduler salesRecordingAnalysisScheduler() {
         var scheduler=new ThreadPoolTaskScheduler();

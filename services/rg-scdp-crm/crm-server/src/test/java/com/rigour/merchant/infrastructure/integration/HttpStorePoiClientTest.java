@@ -50,6 +50,18 @@ class HttpStorePoiClientTest {
         status=500;body="private upstream secret";
         assertThatThrownBy(()->client.detail(UUID.randomUUID().toString(),"B001")).isInstanceOf(BusinessException.class).hasMessageNotContaining("secret");
     }
+    @Test void intakeVerificationSendsOnlyNameDistrictAndPage() {
+        status=200;body="""
+          {"code":"OK","data":{"items":[{"poiId":"B001","name":"瑞盖成都分公司","adcode":"510108","longitude":104.1,"latitude":30.6}],"total":21}}
+          """;
+        var page=client.searchPage(UUID.randomUUID().toString(),"瑞盖成都分公司","510108",2);
+        assertThat(page.total()).isEqualTo(21);
+        assertThat(page.items()).singleElement().satisfies(p->assertThat(p.areaCode()).isEqualTo("510108"));
+        assertThat(request.getRequestURI()).isEqualTo("/internal/v1/integration/amap/pois");
+        assertThat(java.net.URLDecoder.decode(request.getQueryString(),StandardCharsets.UTF_8))
+                .isEqualTo("keyword=瑞盖成都分公司&city=510108&page=2&size=20");
+        assertThat(signer.verify(request)).isTrue();
+    }
     @Test void nearbyContractMapsProviderIdentifiersAndKeepsSignedRadiusQuery() {
         status=200;body="""
           {"code":"OK","data":{"items":[{"poiId":"B001","name":"球馆","address":"地址","publicPhone":null,"typeCode":"080113","adcode":"330105","longitude":120.1,"latitude":30.2}],"total":1}}

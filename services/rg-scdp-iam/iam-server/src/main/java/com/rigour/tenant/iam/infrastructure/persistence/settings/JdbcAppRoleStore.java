@@ -115,10 +115,10 @@ public class JdbcAppRoleStore implements AppRoleStore {
     }
 
     private List<AppAuthorizationRole> loadAuthorizationRoles(Actor actor) {
-        record Definition(UUID id, String status, RoleDataScope scope) {}
+        record Definition(UUID id, String code, String status, RoleDataScope scope) {}
         // Collect rows before loading grants; never borrow a second connection inside a RowMapper.
         var definitions = jdbc.query("""
-                SELECT mr.role_id,r.status,r.data_scope_mode,r.data_scope_departments
+                SELECT mr.role_id,r.role_code,r.status,r.data_scope_mode,r.data_scope_departments
                   FROM iam_app_member_role mr LEFT JOIN iam_app_role r
                     ON r.tenant_id=mr.tenant_id AND r.application_id=mr.application_id
                    AND r.id=mr.role_id AND r.deleted_at IS NULL
@@ -130,7 +130,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                     tools.jackson.databind.json.JsonMapper.builder().build().readValue(
                             departments == null ? "[]" : departments,
                             new tools.jackson.core.type.TypeReference<List<String>>() {}));
-            return new Definition(UuidBinaryCodec.decode(rs.getBytes("role_id")), rs.getString("status"), scope);
+            return new Definition(UuidBinaryCodec.decode(rs.getBytes("role_id")), rs.getString("role_code"), rs.getString("status"), scope);
         }, tenant(actor), app(), bin(actor.principalId()));
         var grants = new HashMap<UUID, Set<UUID>>();
         jdbc.query("""
@@ -141,7 +141,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                 grants.computeIfAbsent(UuidBinaryCodec.decode(rs.getBytes("role_id")), ignored -> new HashSet<>())
                         .add(UuidBinaryCodec.decode(rs.getBytes("menu_node_id"))),
                 tenant(actor), app(), bin(actor.principalId()));
-        return definitions.stream().map(role -> new AppAuthorizationRole(role.id(), role.status(),
+        return definitions.stream().map(role -> new AppAuthorizationRole(role.id(), role.code(), role.status(),
                 grants.getOrDefault(role.id(), Set.of()), role.scope())).toList();
     }
 

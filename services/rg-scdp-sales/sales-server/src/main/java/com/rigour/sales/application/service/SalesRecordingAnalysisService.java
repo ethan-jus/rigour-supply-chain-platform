@@ -35,6 +35,10 @@ public class SalesRecordingAnalysisService {
         this.audit=audit;this.clock=clock;this.enabled=enabled;
     }
 
+    public Progress progress(UUID visitId) {
+        return repository.progress(authorize(visitId,false,false).tenantId(),visitId);
+    }
+
     public Visit read(UUID visitId, boolean management) {
         var caller=authorize(visitId,management,false);
         if (management) audit(caller,visitId,"SALES_TRANSCRIPT_REVIEW_READ",Map.of());
@@ -53,7 +57,7 @@ public class SalesRecordingAnalysisService {
     private CallerIdentity authorize(UUID visitId, boolean management, boolean write) {
         var caller=SalesWorkContextService.requireTenantCaller();
         if (management) {
-            fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
+            if (write || !fieldwork.isManagedCityVisit(caller, visitId)) fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
             if (write) fieldwork.requireVisit(visitId,"sales:visit:review");
             if (visits.findTargetSnapshot(caller.tenantId(),visitId).isEmpty())
                 throw new BusinessException(ErrorCode.SALES_VISIT_NOT_FOUND);
@@ -69,7 +73,7 @@ public class SalesRecordingAnalysisService {
     private Visit result(CallerIdentity caller, UUID visitId) {
         return new Visit(visitId,enabled,repository.list(caller.tenantId(),visitId).stream().map(row ->
                 new Clip(row.clipId(),row.clipIndex(),row.status(),row.transcript(),
-                        row.segments().stream().map(s->new Segment(s.startMs(),s.endMs(),s.text(),s.speakerId())).toList(),
+                        row.segments().stream().map(s->new Segment(s.startMs(),s.endMs(),s.text(),s.speakerId(),s.localSpeakerId())).toList(),
                         row.summaryStatus(),row.summary(),row.summaryModel(),row.errorCode(),row.updatedAt())).toList(),repository.speakers(caller.tenantId(),visitId));
     }
 

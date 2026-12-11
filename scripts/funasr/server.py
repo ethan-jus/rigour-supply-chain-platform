@@ -36,6 +36,9 @@ def inference_app(role, file_limit):
         service.state.slot = threading.Lock()
         service.state.speakers = SpeakerDiarizer(directory / "speaker")
         if role == "transcription":
+            # Each model instance has its own native inference state.
+            service.state.activity_slot = threading.Lock()
+            service.state.activity_model = SpeakerDiarizer(directory / "speaker")
             from funasr_onnx import Paraformer, CT_Transformer
             service.state.asr = Paraformer(str(directory / "asr"), quantize=True,
                                            batch_size=1, intra_op_num_threads=2)
@@ -143,7 +146,8 @@ def transcribe_bytes(payload: bytes, profiles):
     started = time.perf_counter()
     waveform = decode_audio(payload)
     duration_ms = round(len(waveform) / 16)
-    spans, updated_profiles = app.state.speakers.segments(waveform, profiles)
+    clip_turns = []
+    spans, updated_profiles = app.state.speakers.segments(waveform, profiles, clip_turns)
     no_speech = no_speech_ranges(spans, duration_ms)
     words = []
     for begin, finish, left, right in speech_windows(spans, duration_ms):
@@ -163,13 +167,19 @@ def transcribe_bytes(payload: bytes, profiles):
         for index, turn in enumerate(phrase):
             start, end = turn[0][0], turn[-1][1]
             speaker = phrase_speaker(waveform, start, end, spans, updated_profiles)
+            local = None if speaker is not None else next((int(label) for left, right, label in clip_turns
+                    if label is not None and label >= 0 and left <= start and end <= right), None)
             text = join_words([w[2] for w in turn])
             if (segments and (speaker is not None or index > 0) and segments[-1]["speakerId"] == speaker
+                    and segments[-1].get("localSpeakerId") == local
                     and start-segments[-1]["endMs"] < 500 and end-segments[-1]["startMs"] <= 15000):
                 segments[-1]["endMs"] = end
                 segments[-1]["text"] = join_words([segments[-1]["text"], text])
             else:
-                segments.append({"startMs": start, "endMs": end, "text": text, "speakerId": speaker})
+                segment = {"startMs": start, "endMs": end, "text": text, "speakerId": speaker}
+                if local is not None:
+                    segment["localSpeakerId"] = local
+                segments.append(segment)
     return {"requestId": str(uuid.uuid4()), "model": MODEL_NAME,
             "transcript": "\n".join(item["text"] for item in segments),
             "segments": segments, "durationMs": duration_ms, "noSpeechRanges": no_speech,
@@ -186,7 +196,8 @@ def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), a
         profiles = validate_profiles(json.loads(speaker_context))
     except (ValueError, TypeError, AttributeError):
         raise HTTPException(422, "SPEAKER_CONTEXT_INVALID")
-    if not app.state.slot.acquire(blocking=False):
+    slot = app.state.activity_slot if activity_only is True else app.state.slot
+    if not slot.acquire(blocking=False):
         raise HTTPException(429, "ASR_BUSY")
     try:
         payload = file.file.read(MAX_BYTES + 1)
@@ -195,12 +206,12 @@ def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), a
         if activity_only is True:
             waveform = decode_audio(payload)
             duration_ms = round(len(waveform) / 16)
-            spans = app.state.speakers.speech_turns(waveform)
+            spans = app.state.activity_model.speech_turns(waveform)
             return {"durationMs": duration_ms, "noSpeechRanges": no_speech_ranges(spans, duration_ms)}
         return transcribe_bytes(payload, profiles)
     finally:
         file.file.close()
-        app.state.slot.release()
+        slot.release()
 
 
 def enrollment(waveform):

@@ -87,7 +87,8 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
     @Override
     @Transactional
     public Optional<Job> claimHistoricalActivity(Instant now, UUID leaseId, Instant leaseUntil) {
-        var candidate = activityCandidate(now, leaseId, true).or(() -> activityCandidate(now, leaseId, false));
+        var candidate = activityCandidate(now, leaseId, "verification").or(() -> activityCandidate(now, leaseId, "recording"))
+                .or(() -> activityCandidate(now, leaseId, "history"));
         if (candidate.isEmpty()) return Optional.empty();
         var job = candidate.get();
         jdbc.update("UPDATE sales_recording_clip SET voice_scan_lease=?,voice_scan_after=? WHERE tenant_id=? AND id=?",
@@ -95,21 +96,29 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
         return Optional.of(job);
     }
 
-    private Optional<Job> activityCandidate(Instant now, UUID leaseId, boolean awaitingVerification) {
+    private Optional<Job> activityCandidate(Instant now, UUID leaseId, String stage) {
         // Prioritize visits that need VAD now. Each scan can use the clip creation index without sorting the archive.
-        String policyFilter = awaitingVerification ? """
+        String policyFilter = switch(stage) {
+            case "verification" -> """
+                AND v.status='CHECKED_OUT'
                 AND v.recording_no_speech_limit<100 AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
                 AND s.verified_total_duration_ms>=p.minimum_recording_seconds*1000
                 ORDER BY c.created_at,c.id
-                """ : """
-                AND (a.status IS NULL OR a.status IN ('SUCCEEDED','FAILED'))
+                """;
+            case "recording" -> """
+                AND v.status='CHECKED_IN' AND v.recording_no_speech_limit<100 AND p.recording_enabled
                 ORDER BY c.created_at DESC,c.id DESC
                 """;
+            default -> """
+                AND v.status='CHECKED_OUT' AND (a.status IS NULL OR a.status IN ('SUCCEEDED','FAILED'))
+                ORDER BY c.created_at DESC,c.id DESC
+                """;
+        };
         return jdbc.query("""
                 SELECT c.tenant_id,s.visit_id,c.id,c.object_key,c.voice_scan_attempts
                 FROM sales_recording_clip c JOIN sales_recording_session s
                   ON s.tenant_id=c.tenant_id AND s.id=c.recording_session_id
-                JOIN sales_visit v ON v.tenant_id=s.tenant_id AND v.id=s.visit_id AND v.status='CHECKED_OUT'
+                JOIN sales_visit v ON v.tenant_id=s.tenant_id AND v.id=s.visit_id
                 JOIN sales_visit_policy_version p ON p.tenant_id=v.tenant_id AND p.id=v.visit_policy_version_id
                 LEFT JOIN sales_recording_analysis a ON a.tenant_id=c.tenant_id AND a.clip_id=c.id
                 WHERE c.upload_status='RECEIVED' AND c.no_speech_ms IS NULL
@@ -129,7 +138,9 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                 WHERE tenant_id=? AND id=? AND voice_scan_lease=? AND no_speech_ms IS NULL
                 """, result.durationMs(),noSpeechMs,json.writeValueAsString(result.noSpeechRanges()),
                 bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
-        if (saved == 1) evidence.enqueue(job.tenantId(),job.visitId());
+        if (saved == 1 && "CHECKED_OUT".equals(jdbc.queryForObject(
+                "SELECT status FROM sales_visit WHERE tenant_id=? AND id=? FOR UPDATE",String.class,bin(job.tenantId()),bin(job.visitId()))))
+            evidence.enqueue(job.tenantId(),job.visitId());
     }
 
     @Override
@@ -172,13 +183,23 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
     @Override
     @Transactional
     public void deferred(Job job, String errorCode, boolean terminal, Instant now) {
-        boolean failed=terminal;
+        boolean busy="ASR_BUSY".equals(errorCode);
+        boolean failed=terminal || (!busy && job.attempts()>=7);
         int changed=jdbc.update("""
-                UPDATE sales_recording_analysis SET status=?,error_code=?,attempts=LEAST(attempts+1,30),
+                UPDATE sales_recording_analysis SET status=?,error_code=?,attempts=LEAST(attempts+?,30),
                 lease_id=NULL,lease_until=NULL,next_attempt_at=?,updated_at=?
-                """+OWN_LEASE,failed?"FAILED":"PENDING",errorCode,
-                ts(now.plusSeconds(Math.min(1800,30L<<Math.min(job.attempts(),5)))),ts(now),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
+                """+OWN_LEASE,failed?"FAILED":"PENDING",errorCode,busy?0:1,
+                ts(now.plusSeconds(busy?5:Math.min(1800,30L<<Math.min(job.attempts(),5)))),ts(now),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
         if(changed==1 && failed)evidence.enqueue(job.tenantId(),job.visitId());
+    }
+
+    @Override
+    public com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Progress progress(UUID tenantId,UUID visitId) {
+        return jdbc.queryForObject("""
+                SELECT COUNT(*),COUNT(CASE WHEN status='SUCCEEDED' THEN 1 END),COUNT(CASE WHEN status='FAILED' THEN 1 END)
+                FROM sales_recording_analysis WHERE tenant_id=? AND visit_id=? AND status<>'CANCELLED'
+                """,(r,i)->new com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Progress(r.getInt(1),r.getInt(2),r.getInt(3)),
+                bin(tenantId),bin(visitId));
     }
 
     @Override
@@ -219,7 +240,7 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
             var name=names.get(Integer.toString(id));boolean matched=name!=null&&!name.isNull();
             var possible=names.get("possible:"+id);
             result.add(new com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker(id,
-                    matched ? name.asText() : possible != null ? "疑似" + possible.asText() : "说话人" + (id+1),
+                    matched ? name.asText() : "说话人" + (id+1),
                     matched ? "SALESPERSON" : possible != null ? "POSSIBLE_SALESPERSON" : "UNKNOWN"));
         }
         return List.copyOf(result);

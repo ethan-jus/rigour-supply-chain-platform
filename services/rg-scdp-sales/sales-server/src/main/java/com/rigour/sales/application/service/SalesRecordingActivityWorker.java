@@ -24,16 +24,20 @@ public class SalesRecordingActivityWorker {
         this.clock = clock;
     }
 
-    @Scheduled(fixedDelay = 15000, initialDelay = 15000, scheduler = "salesRecordingAnalysisScheduler")
+    @Scheduled(fixedDelay = 5000, initialDelay = 5000, scheduler = "salesRecordingActivityScheduler")
     public void process() {
-        var now = clock.instant();
-        jobs.claimHistoricalActivity(now, UUID.randomUUID(), now.plus(Duration.ofMinutes(8))).ifPresent(job -> {
+        for (int i=0; i<4; i++) {
+            var now = clock.instant();
+            var candidate=jobs.claimHistoricalActivity(now, UUID.randomUUID(), now.plus(Duration.ofMinutes(8)));
+            if (candidate.isEmpty()) return;
+            var job=candidate.get();
             try {
                 var activity = speech.measureActivity(job.tenantId(), job.objectKey());
                 jobs.saveHistoricalActivity(job, activity, clock.instant());
             } catch (RuntimeException error) {
                 jobs.deferHistoricalActivity(job, clock.instant());
+                return;
             }
-        });
+        }
     }
 }

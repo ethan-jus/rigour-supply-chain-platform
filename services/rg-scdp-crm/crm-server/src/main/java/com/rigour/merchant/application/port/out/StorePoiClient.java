@@ -11,6 +11,8 @@ public interface StorePoiClient {
     default List<Poi> around(String tenant, String keyword, double longitude, double latitude, int radiusMeters) {
         return around(tenant,keyword,longitude,latitude,radiusMeters,1);
     }
+    record PoiPage(List<Poi> items, long total) {}
+    PoiPage searchPage(String tenant, String keyword, String areaCode, int page);
     List<Poi> around(String tenant, String keyword, double longitude, double latitude, int radiusMeters,int page);
     com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation resolve(String tenant, double longitude, double latitude, String system);
     Poi detail(String tenant, String poiId);

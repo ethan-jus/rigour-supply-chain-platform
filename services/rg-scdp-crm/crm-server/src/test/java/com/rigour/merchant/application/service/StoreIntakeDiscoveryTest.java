@@ -50,6 +50,21 @@ class StoreIntakeDiscoveryTest {
         assertThat(service.discover(new IntakeQuery("台球","110101",null,null,null,null)).items()).hasSize(1);
         assertThatThrownBy(()->service.discover(new IntakeQuery("台球","110102",null,null,null,null))).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
     }
+    @Test void regionalAndRadiusSearchExcludeCategorySuggestionsButKeepNameAndAddressHits() {
+        String term="ST 九弦";
+        var point=poi("110101");
+        var byName=new Poi("N","ＳＴ九弦（东城店）","别处",null,"080113",point.areaCode(),point.longitude(),point.latitude());
+        var byAddress=new Poi("A","棋牌馆","st九弦广场8号",null,"080113",point.areaCode(),point.longitude(),point.latitude());
+        var suggestions=List.of(point,byName,byAddress);
+        when(pois.search("t",term,"110101")).thenReturn(suggestions);
+        when(pois.around("t",term,116.4,39.9,3000)).thenReturn(suggestions);
+        for (var q:List.of(new IntakeQuery(term,"110101",null,null,null,null),
+                new IntakeQuery(term,"110101",116.4,39.9,"GCJ02",3000))) {
+            assertThat(service.discover(q,true).items()).extracting(c -> c.poi().id()).containsExactly("N","A");
+        }
+        when(pois.search("t","云杉九弦台球馆","110101")).thenReturn(suggestions);
+        assertThat(service.discover(new IntakeQuery("云杉九弦台球馆","110101",null,null,null,null),true).items()).isEmpty();
+    }
     @Test void rejectsPartialOrInvalidLocationRatherThanFallingBackToText() {
         for(var q:List.of(new IntakeQuery("台球","110101",116.4,null,"WGS84",3000),new IntakeQuery("",null,Double.NaN,39.0,"GCJ02",3000),new IntakeQuery("",null,116.4,39.9,"GCJ02",99999)))
             assertThatThrownBy(()->service.discover(q)).isInstanceOf(RequestValidationException.class);

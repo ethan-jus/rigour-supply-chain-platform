@@ -8,6 +8,7 @@ import static org.mockito.Mockito.*;
 
 import com.rigour.shared.context.CallerIdentity;
 import com.rigour.tenant.iam.application.port.out.AppEmployeeClient;
+import com.rigour.tenant.iam.application.port.out.AppReferenceClient;
 import com.rigour.tenant.iam.application.service.management.ManagementModels.Actor;
 import com.rigour.tenant.iam.application.service.settings.AppAccessModels.*;
 import com.rigour.tenant.iam.application.model.settings.AppAuthorizationRole;
@@ -67,11 +68,11 @@ class BatchAppAuthorizationTest {
         when(roles.authorizationRoles(actor)).thenReturn(List.of(definition(self), definition(department)));
         store =
                 new JdbcAppAuthorizationStore(
-                        jdbc, settings, roles, mock(AppEmployeeClient.class));
+                        jdbc, settings, roles, mock(AppEmployeeClient.class), mock(AppReferenceClient.class));
         clearInvocations(jdbc);
     }
 
-    AppAuthorizationRole definition(Role role) { return new AppAuthorizationRole(role.id(), role.status(), role.menuNodeIds(), role.dataScope()); }
+    AppAuthorizationRole definition(Role role) { return new AppAuthorizationRole(role.id(), role.code(), role.status(), role.menuNodeIds(), role.dataScope()); }
 
     Role role(String scope, Set<UUID> nodes) {
         return new Role(
@@ -192,6 +193,43 @@ class BatchAppAuthorizationTest {
             assertThat(c.objectType()).isEqualTo("EMPLOYEE");
             assertThat(c.scopeMode()).isEqualTo("SELF");
         });
+    }
+
+    @Test
+    void fieldworkAndAudioUseEveryManagedRootAndDescendantsOnlyForGrantedActions() {
+        String read="sales:fieldwork:read", visit="sales:visit-record:read", audio="sales:recording:sensitive:play", review="crm:lead:review";
+        contexts.put(actor,new Context(true,false,"ACTIVE",11,Set.of(read,visit,audio,review)));
+        for (String action : List.of(read,visit,audio,review)) when(settings.enabledActionNodes(actor,action)).thenReturn(Set.of(dashboardNode));
+        when(settings.authorizationEmployee(actor,"E1")).thenReturn(new AppEmployeeClient.Employee(1,"E1","负责人","ACTIVE",
+                42L,"办公室","STAFF","员工",List.of(1L,42L),9,5,1,true,null,List.of(77L,88L)));
+        var policies=store.authorizations(caller(actor),List.of(read,visit,audio,review));
+        assertThat(policies).allSatisfy(policy -> assertThat(policy.clauses()).singleElement().satisfies(clause -> {
+            assertThat(clause.departments().references()).containsExactly("77","88");
+            assertThat(clause.includeDescendants()).isTrue();
+        }));
+    }
+    @Test
+    void globalBusinessScopeDoesNotGrantCentralReviewWithoutAnExplicitGrantOnTheSameRole() {
+        String review = "crm:lead:review", central = "crm:lead:review-all";
+        contexts.put(actor, new Context(true, false, "ACTIVE", 11, Set.of(review, central)));
+        when(settings.enabledActionNodes(actor, review)).thenReturn(Set.of(dashboardNode));
+        when(settings.enabledActionNodes(actor, central)).thenReturn(Set.of(expenseNode));
+        when(roles.authorizationRoles(actor)).thenReturn(List.of(definition(role("ALL", Set.of(dashboardNode))),
+                definition(role("ALL", Set.of(expenseNode)))));
+        assertThat(store.authorization(caller(actor), review).clauses()).isEmpty();
+        when(roles.authorizationRoles(actor)).thenReturn(List.of(definition(role("ALL", Set.of(dashboardNode, expenseNode)))));
+        assertThat(store.authorization(caller(actor), review).clauses()).singleElement()
+                .satisfies(c -> assertThat(c.scopeMode()).isEqualTo("ALL"));
+    }
+
+    @Test
+    void cityManagerWithNoCurrentLeadershipDoesNotInheritTheHomeOfficesPeers() {
+        String action = "sales:recording:sensitive:play";
+        contexts.put(actor, new Context(true, false, "ACTIVE", 11, Set.of(action)));
+        when(settings.enabledActionNodes(actor, action)).thenReturn(Set.of(dashboardNode));
+        var city = new AppAuthorizationRole(department.id(), "CITY_MANGER", "ACTIVE", Set.of(dashboardNode), department.dataScope());
+        when(roles.authorizationRoles(actor)).thenReturn(List.of(city));
+        assertThat(store.authorization(caller(actor), action).clauses()).isEmpty();
     }
 
     @Test

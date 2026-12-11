@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.rigour.tenant.iam.application.port.out.AppEmployeeClient;
+import com.rigour.tenant.iam.application.port.out.AppReferenceClient;
 import com.rigour.tenant.iam.application.service.management.ManagementModels.Actor;
 import java.util.UUID;
 import com.rigour.tenant.iam.IamTestMigrations;
@@ -41,7 +42,7 @@ class ScdpAdministratorAuthorizationTest {
         jdbc = new JdbcTemplate(ds);
         var employee = mock(AppEmployeeClient.class);
         settings = new JdbcAppSettingsStore(jdbc, new DataSourceTransactionManager(ds), employee);
-        authorization = new JdbcAppAuthorizationStore(jdbc, settings, mock(JdbcAppRoleStore.class), employee);
+        authorization = new JdbcAppAuthorizationStore(jdbc, settings, mock(JdbcAppRoleStore.class), employee, mock(AppReferenceClient.class));
         app = settings.applicationId();
         UUID tenant = tenant();
         admin = new Actor("TENANT", user(tenant, "admin", true), tenant);
@@ -224,7 +225,7 @@ class ScdpAdministratorAuthorizationTest {
         settings = new JdbcAppSettingsStore(jdbc, manager, employee);
         var roleStore = new JdbcAppRoleStore(jdbc, settings, manager,
                 mock(AppReferenceValidator.class), employee);
-        authorization = new JdbcAppAuthorizationStore(jdbc, settings, roleStore, employee);
+        authorization = new JdbcAppAuthorizationStore(jdbc, settings, roleStore, employee, mock(AppReferenceClient.class));
         byte[] tenant = bin(ordinary.tenantId()), user = bin(ordinary.principalId());
         jdbc.update("UPDATE iam_app_member SET member_kind='BUSINESS' WHERE tenant_id=? AND user_id=?", tenant, user);
         jdbc.update("INSERT INTO iam_app_employee_binding(tenant_id,application_id,user_id,employee_code,hr_revision,hr_access_version) VALUES(?,?,?,'CITY-EMPLOYEE',0,0)", tenant, bin(app), user);

@@ -126,9 +126,7 @@ public class SalesWorkManagementService {
 
     public ManagementRecordingSessionView reviewRecordings(UUID visitId) {
         CallerIdentity caller = SalesWorkContextService.requireTenantCaller();
-        AuthorizationContext.requirePermission("sales:recording:sensitive:play");
-        fieldwork.requireVisit(visitId, "sales:recording:sensitive:play");
-        requireReviewTarget(caller, visitId);
+        requireReviewTarget(caller, visitId, "sales:recording:sensitive:play");
         var session = recordingRepository.findSession(caller.tenantId(), visitId);
         if (session.isEmpty()) {
             return new ManagementRecordingSessionView(visitId, 0, 0L, List.of(), null, null);
@@ -147,9 +145,7 @@ public class SalesWorkManagementService {
     @org.springframework.beans.factory.annotation.Autowired private SalesRecordingPlaybackService playback;
     private CallerIdentity requirePlayback(UUID visitId) {
         var caller=SalesWorkContextService.requireTenantCaller();
-        AuthorizationContext.requirePermission("sales:recording:sensitive:play");
-        fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
-        requireReviewTarget(caller,visitId);
+        requireReviewTarget(caller, visitId, "sales:recording:sensitive:play");
         return caller;
     }
     public com.rigour.sales.api.v1.model.VisitRecordingPlayback preparePlayback(UUID visitId) {
@@ -172,9 +168,7 @@ public class SalesWorkManagementService {
 
     public RecordingContent reviewRecordingClip(UUID visitId, UUID clipId) {
         CallerIdentity caller = SalesWorkContextService.requireTenantCaller();
-        AuthorizationContext.requirePermission("sales:recording:sensitive:play");
-        fieldwork.requireVisit(visitId, "sales:recording:sensitive:play");
-        requireReviewTarget(caller, visitId);
+        requireReviewTarget(caller, visitId, "sales:recording:sensitive:play");
         if (clipId == null) throw invalid("录音片段不能为空");
         var session = recordingRepository.findSession(caller.tenantId(), visitId)
                 .orElseThrow(() -> invalid("拜访没有可播放的录音"));
@@ -200,9 +194,7 @@ public class SalesWorkManagementService {
 
     public ManagementVisitEvidenceView reviewEvidence(UUID visitId) {
         CallerIdentity caller = SalesWorkContextService.requireTenantCaller();
-        AuthorizationContext.requirePermission("sales:evidence:sensitive:read");
-        fieldwork.requireVisit(visitId, "sales:evidence:sensitive:read");
-        requireReviewTarget(caller, visitId);
+        requireReviewTarget(caller, visitId, "sales:evidence:sensitive:read");
         var assessment = repository.findVisitAssessment(caller.tenantId(), visitId)
                 .orElseThrow(() -> invalid("拜访证据规则不存在"));
         var photos = evidenceRepository.findStorefrontPhotos(caller.tenantId(), visitId).stream()
@@ -216,9 +208,7 @@ public class SalesWorkManagementService {
 
     public EvidenceContent reviewEvidencePhoto(UUID visitId, UUID evidenceId) {
         CallerIdentity caller = SalesWorkContextService.requireTenantCaller();
-        AuthorizationContext.requirePermission("sales:evidence:sensitive:read");
-        fieldwork.requireVisit(visitId, "sales:evidence:sensitive:read");
-        requireReviewTarget(caller, visitId);
+        requireReviewTarget(caller, visitId, "sales:evidence:sensitive:read");
         if (evidenceId == null) throw invalid("照片证据不能为空");
         var photo = evidenceRepository.findStorefrontPhotos(caller.tenantId(), visitId).stream()
                 .filter(item -> evidenceId.equals(item.id()))
@@ -291,8 +281,11 @@ public class SalesWorkManagementService {
         }
     }
 
-    private void requireReviewTarget(CallerIdentity caller, UUID visitId) {
-        if (visitId != null) captures.requireEvidenceAccess(caller.tenantId(), visitId);
+    private void requireReviewTarget(CallerIdentity caller, UUID visitId, String action) {
+        if (!fieldwork.isManagedCityVisit(caller, visitId)) {
+            fieldwork.requireVisit(visitId, action);
+            if (visitId != null) captures.requireEvidenceAccess(caller.tenantId(), visitId);
+        }
         if (visitId == null || repository.findReviewTarget(caller.tenantId(), visitId, false).isEmpty()) {
             throw invalid("可复核拜访不存在");
         }

@@ -14,7 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class StoreAccessServiceTest {
     @ParameterizedTest
-    @ValueSource(strings={"crm:pool:team-read","crm:store:status-write"})
+    @ValueSource(strings={"crm:pool:team-read","crm:store:status-write","crm:lead:review"})
     void includesChildDepartmentTerritoriesOnlyWhenExplicitlyAuthorized(String action) {
         var authorization = mock(AppAuthorizationService.class);
         var employees = mock(AppEmployeeClient.class);
@@ -36,7 +36,10 @@ class StoreAccessServiceTest {
         when(territories.departments(tenant.toString(), List.of("2"))).thenReturn(List.of(new Area("V1", "330100")));
         when(territories.personal(tenant.toString(), user.toString())).thenReturn(new StoreTerritoryStore.Ceiling(false, List.of()));
         var result = new StoreAccessService(authorization, employees, territories, references).access(caller, action);
-        assertThat(result.grants().getFirst().departmentIds()).containsExactly("1");
+        if ("crm:lead:review".equals(action)) {
+            assertThat(result.grants().getFirst().departmentIds()).containsExactly("1", "2", "3");
+            assertThat(result.grants().getFirst().descendants()).isFalse();
+        } else assertThat(result.grants().getFirst().departmentIds()).containsExactly("1");
         assertThat(result.grants().getFirst().areas()).extracting(Area::code).containsExactly("330100", "320100");
         assertThat(result.grants().get(1).areas()).extracting(Area::code).containsExactly("330100");
         verify(territories, times(2)).departments(eq(tenant.toString()), anyList());

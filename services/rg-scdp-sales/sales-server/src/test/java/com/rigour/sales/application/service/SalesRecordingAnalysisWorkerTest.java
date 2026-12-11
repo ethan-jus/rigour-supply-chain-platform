@@ -55,7 +55,7 @@ class SalesRecordingAnalysisWorkerTest {
     @Test void acousticMeasurementDoesNotWaitForTranscriptQueueToDrain() {
         var transcript = next();
         var scan = new Job(transcript.tenantId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "private/scan", 0, 0, List.of());
-        when(repository.claimHistoricalActivity(any(),any(),any())).thenReturn(Optional.of(scan));
+        when(repository.claimHistoricalActivity(any(),any(),any())).thenReturn(Optional.of(scan),Optional.empty());
         var activity = new SalesSpeechTranscriber.Activity(300000,List.of());
         when(speech.measureActivity(scan.tenantId(),scan.objectKey())).thenReturn(activity);
         new SalesRecordingActivityWorker(repository,speech,Clock.fixed(now,ZoneOffset.UTC)).process();

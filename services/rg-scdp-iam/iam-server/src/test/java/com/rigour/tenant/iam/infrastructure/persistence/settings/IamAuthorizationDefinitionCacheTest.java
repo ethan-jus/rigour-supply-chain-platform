@@ -26,12 +26,12 @@ class IamAuthorizationDefinitionCacheTest {
         jdbc = spy(new JdbcTemplate(ds)); transactions = new DataSourceTransactionManager(ds);
         jdbc.execute("CREATE TABLE iam_application(id BINARY(16), app_code VARCHAR(40), status VARCHAR(20), deleted_at TIMESTAMP)");
         jdbc.execute("CREATE TABLE iam_app_settings(tenant_id BINARY(16), application_id BINARY(16), version BIGINT)");
-        jdbc.execute("CREATE TABLE iam_app_role(tenant_id BINARY(16), application_id BINARY(16), id BINARY(16), status VARCHAR(20), deleted_at TIMESTAMP, data_scope_mode VARCHAR(20), data_scope_departments VARCHAR(1000))");
+        jdbc.execute("CREATE TABLE iam_app_role(tenant_id BINARY(16), application_id BINARY(16), id BINARY(16), role_code VARCHAR(50), status VARCHAR(20), deleted_at TIMESTAMP, data_scope_mode VARCHAR(20), data_scope_departments VARCHAR(1000))");
         jdbc.execute("CREATE TABLE iam_app_member_role(tenant_id BINARY(16), application_id BINARY(16), user_id BINARY(16), role_id BINARY(16))");
         jdbc.execute("CREATE TABLE iam_app_role_grant(tenant_id BINARY(16), application_id BINARY(16), role_id BINARY(16), menu_node_id BINARY(16))");
         jdbc.update("INSERT INTO iam_application VALUES(?,'SUPPLY_CHAIN','ACTIVE',NULL)", bin(app));
         jdbc.update("INSERT INTO iam_app_settings VALUES(?,?,1)", bin(tenant), bin(app));
-        jdbc.update("INSERT INTO iam_app_role VALUES(?,?,?,'ACTIVE',NULL,'SELF','[]')", bin(tenant), bin(app), bin(role));
+        jdbc.update("INSERT INTO iam_app_role VALUES(?,?,?,'TEST_ROLE','ACTIVE',NULL,'SELF','[]')", bin(tenant), bin(app), bin(role));
         jdbc.update("INSERT INTO iam_app_member_role VALUES(?,?,?,?)", bin(tenant), bin(app), bin(user), bin(role));
         jdbc.update("INSERT INTO iam_app_role_grant VALUES(?,?,?,?)", bin(tenant), bin(app), bin(role), bin(node));
         settings = new JdbcAppSettingsStore(jdbc, transactions, mock(AppEmployeeClient.class));
@@ -40,7 +40,7 @@ class IamAuthorizationDefinitionCacheTest {
     }
 
     @Test void warmAuthorizationReadsOnlyVersionsAndOnlyUsesAssignedRoles() {
-        jdbc.update("INSERT INTO iam_app_role VALUES(?,?,?,'ACTIVE',NULL,'ALL','[]')", bin(tenant), bin(app), bin(UUID.randomUUID()));
+        jdbc.update("INSERT INTO iam_app_role VALUES(?,?,?,'TEST_ROLE','ACTIVE',NULL,'ALL','[]')", bin(tenant), bin(app), bin(UUID.randomUUID()));
         var cold = settings.authorizationRead(() -> roles.authorizationRoles(actor));
         assertThat(cold).singleElement().satisfies(r -> {
             assertThat(r.id()).isEqualTo(role); assertThat(r.menuNodeIds()).containsExactly(node); assertThat(r.dataScope().mode()).isEqualTo("SELF");

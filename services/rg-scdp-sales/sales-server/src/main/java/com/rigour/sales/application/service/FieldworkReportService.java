@@ -298,13 +298,32 @@ public class FieldworkReportService {
                                             sum.pendingPeople());
                                 })
                         .toList(),
-                departmentOptions(tenant, visibleDepartments, scope.all() && blank(f.city()) && !riskQueue),
+                departmentOptions(tenant, visibleDepartments, scope, blank(f.city()) && !riskQueue),
                 people);
     }
 
-    private List<DepartmentOption> departmentOptions(UUID tenant, Set<String> visible, boolean all) {
-        var rows = directory.salesDepartments(tenant).stream()
-                .filter(row -> all || visible.contains(row.id()))
+    private List<DepartmentOption> departmentOptions(UUID tenant, Set<String> visible, Access scope, boolean includeCatalog) {
+        var catalog = directory.salesDepartments(tenant);
+        var allowed = new HashSet<>(visible);
+        if (includeCatalog && !scope.departmentRoots().isEmpty()) {
+            // Include granted departments even when no staff or visits match the selected date.
+            allowed.addAll(scope.departmentRoots().keySet());
+            var children = new HashMap<String, List<String>>();
+            for (var row : catalog)
+                children.computeIfAbsent(row.parentId(), key -> new ArrayList<>()).add(row.id());
+            var pending = new ArrayDeque<String>();
+            scope.departmentRoots().forEach((id, recursive) -> { if (recursive) pending.add(id); });
+            var expanded = new HashSet<String>();
+            while (!pending.isEmpty()) {
+                String parent = pending.remove();
+                if (!expanded.add(parent)) continue;
+                var nested = children.getOrDefault(parent, List.of());
+                allowed.addAll(nested);
+                pending.addAll(nested);
+            }
+        }
+        var rows = catalog.stream()
+                .filter(row -> (includeCatalog && scope.all()) || allowed.contains(row.id()))
                 .toList();
         var ids = rows.stream().map(HrFieldworkOrganization.Department::id).collect(Collectors.toSet());
         return rows.stream()
@@ -723,7 +742,7 @@ public class FieldworkReportService {
                 done,
                 pending,
                 List.copyOf(cities),
-                departmentOptions(tenant, visibleDepartments, scope.all()),
+                departmentOptions(tenant, visibleDepartments, scope, scope.all() || blank(city)),
                 people.entrySet().stream()
                         .map(x -> new Option(x.getKey(), x.getValue()))
                         .sorted(

@@ -23,8 +23,13 @@ public class StorePoolController {
     public ApiResponse<List<Poi>> intakeCandidates(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.intakeCandidates(keyword,areaCode));}
     @GetMapping("/intake/location")
     public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem));}
+    @GetMapping("/intake/company-search")
+    public ApiResponse<List<SearchMatch>> companySearch(@RequestParam String keyword, @RequestParam(defaultValue="") String areaCode,
+            @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="PUBLIC") String view) {
+        return ApiResponse.success(service.companySearch(keyword, areaCode, page, view));
+    }
     @GetMapping("/intake/discover")
-    public ApiResponse<IntakeResult> discover(@ModelAttribute IntakeQuery query){return ApiResponse.success(service.discover(query));}
+    public ApiResponse<IntakeResult> discover(@ModelAttribute IntakeQuery query,@RequestParam(defaultValue="false") boolean ownership){return ApiResponse.success(service.discover(query,ownership));}
     @GetMapping("/intake/types")
     public ApiResponse<List<com.rigour.settings.api.v1.model.DictItemView>> intakeTypes(){return ApiResponse.success(service.intakeTypes());}
     @GetMapping("/leads/{id}")

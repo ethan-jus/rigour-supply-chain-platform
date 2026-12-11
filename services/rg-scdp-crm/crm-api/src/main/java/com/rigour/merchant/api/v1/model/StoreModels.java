@@ -74,7 +74,14 @@ public final class StoreModels {
     }
     public record IntakeLocation(String status,String formattedAddress,String adcode,Double amapLongitude,Double amapLatitude) {}
     public record IntakeQuery(String keyword, String areaCode, Double longitude, Double latitude, String coordinateSystem, Integer radiusMeters) {}
-    public record IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters) {}
+    public record PrivateOwnership(String ownerCode, String ownerName, Instant deadlineAt, String holdReason) {}
+    public record IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters, PrivateOwnership ownership) {
+        public IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters) {
+            this(poi,state,storeId,distanceMeters,null);
+        }
+    }
+    /** Public business identity only. A detail id is returned only for a permitted public or personal archive. */
+    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership) {}
     public record IntakeResult(List<IntakeCandidate> items, String coordinateSystem) {}
     public record AmapAdmission(String requestId, String poiId) {}
     public record Admission(String storeId, String name) {}

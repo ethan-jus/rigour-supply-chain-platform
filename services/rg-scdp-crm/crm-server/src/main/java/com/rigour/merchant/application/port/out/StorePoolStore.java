@@ -14,6 +14,7 @@ public interface StorePoolStore {
     List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> policyHistory(String tenant);
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy publishPolicy(StoreScope scope, com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command);
     List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode);
+    List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page);
     List<IntakeCandidate> intakeCandidates(StoreScope scope, List<Poi> pois);
     StorefrontPhoto storefrontPhoto(StoreScope scope, String id);
     String duplicateStoreForSubmitter(StoreScope scope,String leadId);

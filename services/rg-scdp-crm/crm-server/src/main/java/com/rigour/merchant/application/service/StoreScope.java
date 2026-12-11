@@ -38,6 +38,10 @@ public final class StoreScope {
         return access.grants().stream().anyMatch(g->g.national() || inside(code,g.areas()))
                 && (!access.personalLimitEnabled() || inside(code,access.personalAreas()));
     }
+    public boolean permitsReviewArea(String code) {
+        // Team authority follows the submitter, including work away from the department's territory.
+        return nodes.containsKey(code) && (!access.personalLimitEnabled() || inside(code,access.personalAreas()));
+    }
     public StoreModels.Context context() {
         var allowed=catalog.nodes().stream().filter(n->permitsArea(n.code())).toList();
         var visible=new LinkedHashSet<String>();

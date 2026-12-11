@@ -53,7 +53,9 @@ public interface SalesAudioAiClient {
         }
     }
 
-    record TranscriptSegment(long startMs, long endMs, String text, Integer speakerId) {}
+    record TranscriptSegment(long startMs, long endMs, String text, Integer speakerId, Integer localSpeakerId) {
+        public TranscriptSegment(long startMs,long endMs,String text,Integer speakerId) { this(startMs,endMs,text,speakerId,null); }
+    }
 
     /** 摘要结果及供追溯使用的模型和请求编号。 */
     record SummaryResult(String summary, String model, String requestId) {

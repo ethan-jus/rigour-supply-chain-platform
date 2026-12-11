@@ -1,3 +1,4 @@
+import io
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -36,6 +37,19 @@ class SpeechWindowTest(unittest.TestCase):
         spans = [(200,950,None), (950,1900,-1), (2200,5000,0)]
         self.assertEqual(server.no_speech_ranges(spans,5200), [
             {"startMs":0,"endMs":200}, {"startMs":1900,"endMs":2200}, {"startMs":5000,"endMs":5200}])
+
+    def test_anonymous_local_turn_stays_clip_scoped(self):
+        speakers = unittest.mock.Mock()
+        def turns(waveform, profiles, clip_turns):
+            clip_turns.extend([(0, 2000, 1)])
+            return [(0, 2000, None)], []
+        speakers.segments.side_effect = turns
+        with patch.object(server.app.state, "speakers", speakers, create=True), \
+                patch.object(server.app.state, "asr", lambda chunk: [{"preds": "您好", "timestamp": [[400, 900]]}], create=True), \
+                patch("server.decode_audio", return_value=np.zeros(32000)):
+            row = server.transcribe_bytes(b"fixture", [])["segments"][0]
+        self.assertIsNone(row["speakerId"])
+        self.assertEqual(row["localSpeakerId"], 1)
 
     def test_no_identities_skips_per_phrase_embedding(self):
         with patch.object(server.app.state, "speakers", create=True) as speakers:
@@ -147,7 +161,7 @@ class InferenceIsolationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/v1/voice-profile", {r.path for r in server.app.routes})
         self.assertEqual({r.path for r in server.enrollment_app.routes}, {"/health", "/v1/voice-profile"})
         with patch.dict("os.environ", {"RIGOUR_ASR_MODELS": "/fixtures", "RIGOUR_ASR_TOKEN": "a"*32}), \
-                patch("server.SpeakerDiarizer", side_effect=[object(), object()]), \
+                patch("server.SpeakerDiarizer", side_effect=[object(), object(), object()]), \
                 patch("funasr_onnx.Paraformer") as asr, patch("funasr_onnx.CT_Transformer") as punctuation:
             async with server.enrollment_app.router.lifespan_context(server.enrollment_app):
                 asr.assert_not_called()
@@ -156,6 +170,12 @@ class InferenceIsolationTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIsNot(server.app.state.speakers, server.enrollment_app.state.speakers)
                     with server.app.state.slot:
                         self.assertFalse(server.enrollment_app.state.slot.locked())
+                        activity = unittest.mock.Mock()
+                        activity.speech_turns.return_value = [(0, 1000, None)]
+                        with patch.object(server.app.state, "activity_model", activity), \
+                                patch("server.decode_audio", return_value=np.zeros(16000)):
+                            response = server.transcribe(server.UploadFile(io.BytesIO(b"audio")), "[]", True)
+                        self.assertEqual(response, {"durationMs": 1000, "noSpeechRanges": []})
                         with self.assertRaises(server.HTTPException) as busy:
                             server.transcribe(None, "[]")
                         self.assertEqual((busy.exception.status_code, busy.exception.detail), (429, "ASR_BUSY"))

@@ -43,13 +43,22 @@ public class HttpStorePoiClient implements StorePoiClient {
         return get(tenant,uri,new ParameterizedTypeReference<ApiResponse<NearbyModels.Coordinates>>(){});
     }
     private record ProviderPoi(String poiId,String name,String address,String publicPhone,String typeCode,String adcode,java.math.BigDecimal longitude,java.math.BigDecimal latitude) {}
-    private record ProviderPage(List<ProviderPoi> items) {}
+    private record ProviderPage(List<ProviderPoi> items, long total) {}
+    public PoiPage searchPage(String tenant,String keyword,String areaCode,int page) {
+        URI uri=UriComponentsBuilder.fromUriString(base).path("/internal/v1/integration/amap/pois")
+                .queryParam("keyword",keyword).queryParam("city",areaCode)
+                .queryParam("page",page).queryParam("size",20).build().encode().toUri();
+        return poiPage(tenant,uri);
+    }
     public List<Poi> around(String tenant,String keyword,double longitude,double latitude,int radiusMeters,int page) {
         URI uri=UriComponentsBuilder.fromUriString(base).path("/internal/v1/integration/amap/pois/around")
                 .queryParam("keyword",keyword).queryParam("longitude",longitude).queryParam("latitude",latitude)
                 .queryParam("radius",radiusMeters).queryParam("page",page).queryParam("size",20).build().encode().toUri();
+        return poiPage(tenant,uri).items();
+    }
+    private PoiPage poiPage(String tenant,URI uri) {
         var result=get(tenant,uri,new ParameterizedTypeReference<ApiResponse<ProviderPage>>(){});
-        return result.items().stream().map(p->new Poi(p.poiId(),p.name(),p.address(),p.publicPhone(),p.typeCode(),p.adcode(),p.longitude(),p.latitude())).toList();
+        return new PoiPage(result.items().stream().map(p->new Poi(p.poiId(),p.name(),p.address(),p.publicPhone(),p.typeCode(),p.adcode(),p.longitude(),p.latitude())).toList(), result.total());
     }
     public com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation resolve(String tenant,double longitude,double latitude,String system) {
         URI uri=UriComponentsBuilder.fromUriString(base).path("/internal/v1/integration/amap/reverse-geocode"+("GCJ02".equals(system)?"/gcj02":""))

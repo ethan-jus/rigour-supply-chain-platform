@@ -125,7 +125,7 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
             }
             long previous=0;
             for(var segment:result.segments()) {
-                if(segment.startMs()<previous || segment.endMs()<=segment.startMs()
+                if((segment.localSpeakerId()!=null && (segment.localSpeakerId()<0 || segment.localSpeakerId()>10000)) || segment.startMs()<previous || segment.endMs()<=segment.startMs()
                         || segment.endMs()>result.durationMs() || (segment.speakerId()!=null && (segment.speakerId()<0 || segment.speakerId()>=result.speakerProfiles().size())) || segment.text()==null || segment.text().length()>20_000)
                     throw new AiClientException("ASR_RESPONSE_INVALID");
                 previous=segment.endMs();

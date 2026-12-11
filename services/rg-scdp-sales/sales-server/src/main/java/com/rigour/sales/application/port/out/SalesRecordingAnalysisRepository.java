@@ -16,6 +16,7 @@ public interface SalesRecordingAnalysisRepository {
     void transcribed(Job job, SalesSpeechTranscriber.Result result, Instant now);
     void deferred(Job job, String errorCode, boolean terminal, Instant now);
     List<com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Speaker> speakers(UUID tenantId,UUID visitId);
+    com.rigour.sales.api.v1.model.SalesRecordingAnalysisModels.Progress progress(UUID tenantId,UUID visitId);
     List<Analysis> list(UUID tenantId, UUID visitId);
     int retry(UUID tenantId, UUID visitId, UUID clipId, Instant now);
 
