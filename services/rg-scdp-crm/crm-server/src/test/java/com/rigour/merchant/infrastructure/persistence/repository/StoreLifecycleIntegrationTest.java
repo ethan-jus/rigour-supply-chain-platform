@@ -298,6 +298,32 @@ class StoreLifecycleIntegrationTest {
             assertThat(publicStore.cooldownUntil()).isEqualTo(end.plus(Duration.ofHours(48)));
         }
     }
+    @Test void completedShortVisitAndOnTimeRevisitEachRenewFollowupProtection(){
+        var owner=scope("crm:store:visit-write","1");
+        var policy=new Policy("fixture",500,0,1,true,600,30,false,false,false,null);
+        var firstArrival=t.plusSeconds(12);
+        var previousDeadline=firstArrival.plus(Duration.ofDays(7));
+        var revisitArrival=previousDeadline.minusSeconds(415);
+        for(var arrival:List.of(firstArrival,revisitArrival)){
+            boolean revisit=arrival.equals(revisitArrival);
+            String capture=UUID.randomUUID().toString();
+            var checkIn=new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),
+                    new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture);
+            var visit=transaction(()->visits.checkIn(owner,store,checkIn,policy,arrival));
+            if(revisit){
+                assertThat(refresh(previousDeadline,facts(previousDeadline,false)).holdReason()).isEqualTo("VISIT_IN_PROGRESS");
+                assertThat(pool.detail(owner,store).currentOwnershipId()).isEqualTo(ownership);
+            }
+            var end=arrival.plusSeconds(revisit?986:60);
+            var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,
+                    visit.id(),capture,"E1","fixture",1,end,arrival,end,end,"CONTACTED","现场沟通",1,
+                    revisit?985688L:59000L,"TECHNICALLY_VERIFIED",null,null,false);
+            transaction(()->{source().acceptEvidence(evidence,end);return null;});
+            assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(arrival.plus(Duration.ofDays(7)));
+            assertThat(db.queryForObject("SELECT verification_state FROM crm_visit WHERE tenant_id=? AND id=?",
+                    String.class,tenant,visit.id())).isEqualTo(revisit?"PASSED":"FAILED");
+        }
+    }
     @Test void checkedOutCaptureWithoutSubmissionDoesNotHoldTheStoreAfterFreshEvidence(){
         var deadline=lifecycle.current(tenant,store).deadline();
         String capture=UUID.randomUUID().toString();
