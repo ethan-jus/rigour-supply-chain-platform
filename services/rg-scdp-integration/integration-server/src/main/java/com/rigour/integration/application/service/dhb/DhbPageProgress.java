@@ -26,7 +26,7 @@ final class DhbPageProgress {
         completed++;
         switch (outcome) {
             case DUPLICATE -> duplicates++;
-            case REJECTED, REVIEW -> pending++;
+            case REJECTED, REVIEW, MANUAL_RECEIPT_REVIEW -> pending++;
             default -> changed++;
         }
         if (completed == size || System.nanoTime() - lastPublished >= 2_000_000_000L) emit();

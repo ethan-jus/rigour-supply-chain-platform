@@ -293,7 +293,7 @@ public final class DhbOrderSyncService {
     private DhbShipmentRecoveryReview shipmentRecoveryReview;
 
     private static final InheritableThreadLocal<DhbShipmentDependencyRepair.Session>
-            SHIPMENT_DEPENDENCIES = new InheritableThreadLocal<>();
+            DOCUMENT_DEPENDENCIES = new InheritableThreadLocal<>();
 
     private static final InheritableThreadLocal<Set<String>> MANUAL_SHIPMENT_IDS =
             new InheritableThreadLocal<>();
@@ -505,13 +505,11 @@ public final class DhbOrderSyncService {
             MAPPING_LOOKUP_CACHE.set(new ConcurrentHashMap<>());
             UNIT_DICTIONARY_SYNC_CACHE.set(ConcurrentHashMap.newKeySet());
             if (shipmentDependencyRepair != null
-                    && ("SHIPMENT".equals(selectedScope)
-                            || replayTarget != null
-                                    && Set.of(
-                                                    SOURCE_OBJECT_SALES_SHIPMENT,
-                                                    SOURCE_OBJECT_ERP_STOCK_OUT)
-                                            .contains(replayTarget.sourceObjectType())))
-                SHIPMENT_DEPENDENCIES.set(
+                    && (replayTarget == null
+                            ? selectedScope == null || "SALES_ORDER".equals(selectedScope) || "SHIPMENT".equals(selectedScope)
+                            : Set.of(SOURCE_OBJECT_SALES_ORDER, SOURCE_OBJECT_SALES_SHIPMENT, SOURCE_OBJECT_ERP_STOCK_OUT)
+                                    .contains(replayTarget.sourceObjectType())))
+                DOCUMENT_DEPENDENCIES.set(
                         shipmentDependencyRepair.session(
                                 caller.tenantId(), task.connectorId(), pageLimit));
             MANUAL_SHIPMENT_IDS.set(ConcurrentHashMap.newKeySet());
@@ -844,7 +842,7 @@ public final class DhbOrderSyncService {
             shutdownDetailExecutor(detailExecutor);
             MAPPING_LOOKUP_CACHE.remove();
             UNIT_DICTIONARY_SYNC_CACHE.remove();
-            SHIPMENT_DEPENDENCIES.remove();
+            DOCUMENT_DEPENDENCIES.remove();
             MANUAL_SHIPMENT_IDS.remove();
         }
     }
@@ -925,10 +923,10 @@ public final class DhbOrderSyncService {
             DhbIncrementalWorkStore.Item item,
             java.util.function.Supplier<ProjectionOutcome> apply) {
         var result = apply.get();
-        if (incrementalWork != null
-                && "SHIPMENT".equals(type)
-                && MANUAL_SHIPMENT_IDS.get() != null
-                && MANUAL_SHIPMENT_IDS.get().contains(item.id())) {
+        boolean waitForReview = result == ProjectionOutcome.MANUAL_RECEIPT_REVIEW
+                || ("SHIPMENT".equals(type) && MANUAL_SHIPMENT_IDS.get() != null
+                        && MANUAL_SHIPMENT_IDS.get().contains(item.id()));
+        if (incrementalWork != null && waitForReview) {
             incrementalWork.waitForManual(
                     caller.tenantId(), task.connectorId(), type, item, Instant.now());
         } else if (incrementalWork != null)
@@ -3054,7 +3052,8 @@ public final class DhbOrderSyncService {
                     rejected.checkType(),
                     rejected.expected(),
                     rejected.actual());
-            return ProjectionOutcome.REJECTED;
+            return "DHB_RECEIPT_SOURCE_CHANGED_REVIEW".equals(rejected.code())
+                    ? ProjectionOutcome.MANUAL_RECEIPT_REVIEW : ProjectionOutcome.REJECTED;
         } catch (RuntimeException error) {
             recordPaymentRejected(
                     caller,
@@ -7119,13 +7118,13 @@ public final class DhbOrderSyncService {
             List<String> sourceIds,
             String sourceOrderNo,
             String label) {
-        if (SHIPMENT_DEPENDENCIES.get() != null)
+        if (DOCUMENT_DEPENDENCIES.get() != null)
             verifyDependencyMayAutoSync(
                     tenantId, connectorId, objectTypes, sourceIds, sourceOrderNo);
         ExternalObjectMapping mapping =
                 optionalMappingAny(tenantId, connectorId, objectTypes, sourceIds);
         if (mapping != null) return mapping;
-        var dependencies = SHIPMENT_DEPENDENCIES.get();
+        var dependencies = DOCUMENT_DEPENDENCIES.get();
         String advice = "请到对应档案同步或核对来源关联";
         if (dependencies != null && sourceIds != null && !sourceIds.isEmpty()) {
             var refreshed = dependencies.refresh(objectTypes);
@@ -9333,6 +9332,7 @@ public final class DhbOrderSyncService {
         DUPLICATE,
         REVIEW,
         LOGISTICS_PRESERVED,
+        MANUAL_RECEIPT_REVIEW,
         REJECTED
     }
 
@@ -9367,7 +9367,7 @@ public final class DhbOrderSyncService {
                     accepted++;
                 }
                 case DUPLICATE -> duplicate++;
-                case REVIEW -> review++;
+                case REVIEW, MANUAL_RECEIPT_REVIEW -> review++;
                 case LOGISTICS_PRESERVED -> {
                     logisticsPreserved++;
                     rejected++;

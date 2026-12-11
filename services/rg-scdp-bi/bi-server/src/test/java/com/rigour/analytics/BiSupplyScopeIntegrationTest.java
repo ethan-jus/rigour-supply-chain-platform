@@ -254,6 +254,30 @@ class BiSupplyScopeIntegrationTest {
     }
 
     @Test
+    void orderRefreshPublishesTheOperatingDepartmentBeforeTheNextRefreshStep() {
+        TestAuthorizationContext.clear();
+        department(1, null, "SALES", "销售部");
+        department(10, 1L, "DEPT-SZ", "深圳战区");
+        productionMapper.refreshCityDimension(tenant);
+        fact(1, "A", "CUSTOMER-AREA", 10, 11, 5940);
+        jdbc.update("""
+                INSERT INTO bi_source_order_order_sales_order
+                    (tenant_id,id,order_no,region_code,order_date,order_status_code,payment_status_code,
+                     total_quantity,payable_amount,paid_amount,unpaid_amount,deleted,created_time,updated_time)
+                VALUES (?,1,'DHB-1','CUSTOMER-AREA','2026-12-08','SUBMITTED','UNPAID',
+                        1,5940,0,5940,0,'2026-12-08','2026-12-08')
+                """, tenant);
+        var from = java.time.Instant.parse("2026-12-01T00:00:00Z");
+        var to = java.time.Instant.parse("2026-12-11T00:00:00Z");
+        for (int replay = 0; replay < 2; replay++) {
+            dashboardStore.refreshSalesOrderFact(tenant, from, to, to);
+            assertThat(jdbc.queryForObject(
+                    "SELECT region_code FROM bi_sales_order_fact WHERE tenant_id=? AND order_id=1",
+                    String.class, tenant)).isEqualTo("DEPT-SZ");
+        }
+    }
+
+    @Test
     void inactiveSourceOrdersAndUnchangedPaymentsAreExcludedFromBiFacts() {
         var from = java.time.LocalDateTime.parse("2026-11-01T00:00:00");
         var to = java.time.LocalDateTime.parse("2026-11-05T00:00:00");

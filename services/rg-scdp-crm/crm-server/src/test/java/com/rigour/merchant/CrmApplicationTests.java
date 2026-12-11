@@ -130,6 +130,29 @@ class CrmApplicationTests {
     }
 
     @Test
+    void combinedDepartmentUsesBoundSourceCityWhenCustomerRegionIsMissing() {
+        UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
+        var city = seedHistoricalArea(tenant, connector, actor, "44095", "深圳市");
+        org.mockito.Mockito.when(employeeClient.owner(tenant.toString(), "EMP-PRIMARY"))
+                .thenReturn(new com.rigour.merchant.application.port.out.CrmEmployeeClient.Owner(
+                        "EMP-PRIMARY", "本系统员工", true, null, 1, 36L, "中山/珠海", List.of(), 1, 1));
+        var base = customerRecordWithTypeArea("TYPE-1", "44095");
+        var fields = new LinkedHashMap<>(base.sourceFields());
+        fields.put("clientAreaName", "深圳市");
+        var record = new SourceRecord(base.sourceId(), base.sourceCode(), base.sourceName(),
+                base.sourceStatus(), base.sourceCreatedAt(), base.sourceUpdatedAt(), fields);
+        var type = CrmMasterDataObjectType.CUSTOMER;
+        for (int replay = 0; replay < 2; replay++) {
+            var run = start(tenant, connector, actor, type);
+            finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, record));
+            assertThat(jdbcTemplate.queryForObject("SELECT region_code FROM crm_customer WHERE tenant_id=?",
+                    String.class, tenant.toString())).isEqualTo(city.code());
+        }
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM crm_customer_responsibility_history"
+                + " WHERE tenant_id=? AND new_region_code=?", Integer.class, tenant.toString(), city.code())).isOne();
+    }
+
+    @Test
     void importedAreaAtRevisionZeroCanMoveWithoutChangingCustomerReferences() {
         UUID tenant = UUID.randomUUID(), actor = UUID.randomUUID(), connector = UUID.randomUUID();
         queryStore.createCustomerArea(tenant, "HEBEI", new CrmCustomerAreaCommand("河北省", null, "ACTIVE", 0, 1), actor);
