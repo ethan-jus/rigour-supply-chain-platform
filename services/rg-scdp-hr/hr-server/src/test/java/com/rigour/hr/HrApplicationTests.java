@@ -2237,6 +2237,28 @@ class HrApplicationTests {
     }
 
     @org.junit.jupiter.api.Test
+    void teamRosterUsesBusinessDatesAndTenantPositionNames() {
+        var query = new com.rigour.hr.infrastructure.persistence.repository.FieldworkOrganizationQuery(
+                new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbcTemplate));
+        String tenant = java.util.UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee(tenant_id,employee_code,employee_name,employment_status,
+                primary_position_name_snapshot,entry_date,leave_date)
+                VALUES (?,'EXIT','甲','LEFT','业务员','2026-11-01','2026-11-15'),
+                       (?,'NEW','乙','ACTIVE','业务员','2026-11-15',NULL),
+                       (?,'MANAGER','丙','ACTIVE','城市总','2026-11-01',NULL)
+                """,tenant,tenant,tenant);
+        var before = java.time.Instant.parse("2026-11-14T15:59:59Z");
+        var after = before.plusSeconds(1);
+        assertThat(query.salesMembers(tenant,before,List.of("业务员")))
+                .extracting(com.rigour.hr.api.v1.model.HrFieldworkOrganization.Member::code).containsExactly("EXIT");
+        assertThat(query.salesMembers(tenant,after,List.of("业务员")))
+                .extracting(com.rigour.hr.api.v1.model.HrFieldworkOrganization.Member::code).containsExactly("NEW");
+        assertThat(query.salesMembers(tenant,after,List.of("城市总"))).hasSize(1);
+        assertThat(query.salesMembers("other",after,List.of("业务员"))).isEmpty();
+    }
+
+    @org.junit.jupiter.api.Test
     void fieldworkKeepsCityAsOfTheWorkDayAndSeparatesTenants() {
         var query=new com.rigour.hr.infrastructure.persistence.repository.FieldworkOrganizationQuery(
                 new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbcTemplate));

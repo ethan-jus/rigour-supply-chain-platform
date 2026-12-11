@@ -14,7 +14,10 @@ public final class FieldworkSources {
 
     public record Contacts(String status, Instant observedAt, List<Contact> additions) {}
 
-    public record Visit(String state, String reason, String ruleVersion, Integer minimumMinutes, String recordingRiskReview) {
+    public record Visit(String state, String reason, String ruleVersion, Integer minimumMinutes, String recordingRiskReview, boolean voiceOnlyFailure, boolean automaticPass) {
+        public Visit(String state, String reason, String ruleVersion, Integer minimumMinutes, String recordingRiskReview) {
+            this(state,reason,ruleVersion,minimumMinutes,recordingRiskReview,false,false);
+        }
         public Visit(String state, String reason, String ruleVersion, Integer minimumMinutes) {
             this(state, reason, ruleVersion, minimumMinutes, null);
         }

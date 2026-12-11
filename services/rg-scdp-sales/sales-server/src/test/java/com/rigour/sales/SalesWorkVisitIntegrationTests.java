@@ -281,6 +281,47 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void zeroVoiceLimitSkipsLiveAndHistoricalScansWhileKeepingTranscription() {
+        jdbc.update("""
+                UPDATE sales_visit_policy_version SET capture_rules_json=JSON_OBJECT('requireLocationOnOpen',false,
+                  'automaticRecording',true,'allowPhotoImport',false,'allowRecordingImport',false,'maximumNoSpeechPercent',0)
+                WHERE tenant_id=? AND id=?
+                """,bin(tenantId),bin(visitPolicyVersionId));
+        var now = Instant.now();
+        var day = attendanceService.checkIn(new CheckInCommand("voice-off-day","client",now,location("120.1","30.2"),null,"ONLINE"));
+        var visit = visitService.createVisit(new CreateVisitCommand("voice-off-visit",day.id(),null,"MY_STORE",storeId,null,
+                location("120.1","30.2"),now,"voice-off-device"));
+        var session = recordingRows.ensureSession(UUID.randomUUID(),tenantId,visit.id(),now);
+        var clip = UUID.randomUUID();
+        recordingRows.insertClip(clip,tenantId,session,"clip",1,tenantId+"/clip.aac","audio/aac",10,"a".repeat(64),null,
+                30000L,30000L,"VERIFIED",now.minusSeconds(30),now,now);
+        // Other visits can also have backfill work. At this point only this test clip is newly eligible.
+        var until = now.plusSeconds(600);
+        assertThat(recordingRows.findSession(tenantId,visit.id()).orElseThrow().voiceActivityEnabled()).isFalse();
+        assertThat(analysisRows.claimHistoricalActivity(now,UUID.randomUUID(),until)
+                .map(job -> job.clipId()).orElse(null)).isNotEqualTo(clip);
+        jdbc.update("UPDATE sales_visit SET status='CHECKED_OUT',checked_out_at=? WHERE id=?",timestamp(now),bin(visit.id()));
+        jdbc.update("UPDATE sales_recording_session SET evidence_status='TECHNICALLY_VERIFIED', verified_total_duration_ms=10000000 WHERE id=?",bin(session));
+        assertThat(analysisRows.claimHistoricalActivity(now,UUID.randomUUID(),until)
+                .map(job -> job.clipId()).orElse(null)).isNotEqualTo(clip);
+        analysisRows.enqueue(tenantId,visit.id(),clip,now);
+        var job = analysisRows.claim(now.plusSeconds(1),UUID.randomUUID(),until).orElseThrow();
+        assertThat(job.clipId()).isEqualTo(clip);
+        assertThat(job.measureVoiceActivity()).isFalse();
+        var ranges = List.of(new com.rigour.sales.application.port.out.RecordingMediaVerifier.SilentRange(0,15000));
+        var result = new com.rigour.sales.application.port.out.SalesSpeechTranscriber.Result("您好",List.of(),
+                "test","request","test-speaker",List.of(),30000L,ranges);
+        analysisRows.transcribed(job,result,now.plusSeconds(2));
+        assertThat(analysisRows.list(tenantId,visit.id()).getFirst().transcript()).isEqualTo("您好");
+        assertThat(jdbc.queryForObject("SELECT no_speech_ms FROM sales_recording_clip WHERE id=?",Long.class,bin(clip))).isNull();
+        assertThat(analysisRows.claimHistoricalActivity(now.plusSeconds(3),UUID.randomUUID(),until)
+                .map(candidate -> candidate.clipId()).orElse(null)).isNotEqualTo(clip);
+        // A measurement saved by an older service must not reappear in the visit detail.
+        jdbc.update("UPDATE sales_recording_clip SET voice_measured_ms=30000,no_speech_ms=30000,no_speech_ranges=JSON_ARRAY() WHERE id=?",bin(clip));
+        assertThat(recordingRows.voiceActivity(tenantId,visit.id())).isNull();
+    }
+
+    @Test
     void recordingAnalysisKeepsOneJobPerClipAndRejectsExpiredLeaseResults() {
         var now=Instant.now();
         var day=attendanceService.checkIn(new CheckInCommand("asr-day","client",now,location("120.1000000","30.2000000"),null,"ONLINE"));

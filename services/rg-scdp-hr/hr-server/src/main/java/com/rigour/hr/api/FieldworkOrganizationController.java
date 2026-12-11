@@ -30,6 +30,14 @@ public class FieldworkOrganizationController {
         return ApiResponse.success(organizations.find(caller.tenantId().toString(), at, codes));
     }
 
+    @org.springframework.beans.factory.annotation.Value("${rigour.hr.fieldwork.position-names:业务员}")
+    private List<String> fieldworkPositions;
+
+    @PostMapping("/internal/v1/hr/fieldwork/organization/sales-members")
+    public ApiResponse<List<HrFieldworkOrganization.Member>> salesMembers(@RequestParam Instant at) {
+        return ApiResponse.success(organizations.salesMembers(authorizedCaller().tenantId().toString(), at, fieldworkPositions));
+    }
+
     @PostMapping("/internal/v1/hr/fieldwork/organization/sales-departments")
     public ApiResponse<java.util.Map<String, String>> salesDepartments() {
         var names = new java.util.LinkedHashMap<String, String>();

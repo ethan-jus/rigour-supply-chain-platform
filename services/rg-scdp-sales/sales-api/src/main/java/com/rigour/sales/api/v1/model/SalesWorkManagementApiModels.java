@@ -97,7 +97,7 @@ public final class SalesWorkManagementApiModels {
 
     public record ManagementRecordingSessionView(
             UUID visitId, int clipCount, long uploadedTotalDurationMs,
-            List<ManagementRecordingClipView> clips, RecordingSilence silence, RecordingVoiceActivity voiceActivity) {
+            List<ManagementRecordingClipView> clips, RecordingSilence silence, RecordingVoiceActivity voiceActivity, Boolean voiceActivityEnabled) {
         public ManagementRecordingSessionView {
             clips = clips == null ? List.of() : List.copyOf(clips);
         }

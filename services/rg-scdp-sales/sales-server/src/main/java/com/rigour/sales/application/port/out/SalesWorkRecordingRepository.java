@@ -69,7 +69,7 @@ public interface SalesWorkRecordingRepository {
 
     record RecordingSessionRow(
             UUID id, UUID visitId, String status, String evidenceStatus,
-            int clipCount, long verifiedTotalDurationMs) {
+            int clipCount, long verifiedTotalDurationMs, boolean voiceActivityEnabled) {
     }
 
     record RecordingClipRow(

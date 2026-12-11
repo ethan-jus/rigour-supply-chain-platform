@@ -41,6 +41,11 @@ public class HttpFieldworkDirectory implements FieldworkDirectory {
         this.crm = URI.create(crm.replaceAll("/+$", "") + "/internal/v1/crm/fieldwork/sources");
     }
 
+    public List<HrFieldworkOrganization.Member> salesMembers(UUID tenant, Instant at) {
+        var uri = UriComponentsBuilder.fromUri(org).path("/sales-members").queryParam("at",at.toString()).build().toUri();
+        return post(tenant, uri, "hr:employee:identity-read", List.of(), new ParameterizedTypeReference<>() {});
+    }
+
     public List<HrFieldworkOrganization> organization(
             UUID tenant, Instant instant, List<String> codes) {
         URI uri =

@@ -9,5 +9,6 @@ public record HrFieldworkOrganization(
         Long departmentId,
         String departmentName,
         Map<Long, String> departmentAncestors) {
+    public record Member(String id, String code, String name, String position) {}
     public record Department(String id, String parentId, String name) {}
 }

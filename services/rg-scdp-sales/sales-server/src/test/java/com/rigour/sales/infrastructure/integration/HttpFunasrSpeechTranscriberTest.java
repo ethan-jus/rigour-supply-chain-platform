@@ -58,6 +58,13 @@ class HttpFunasrSpeechTranscriberTest {
         assertThat(new String(payload,StandardCharsets.UTF_8)).contains("name=\"file\"", "audio-bytes", "speaker_context");
         verify(files).open(tenant.toString(),"tenant/clip");
     }
+    @Test void requestsTranscriptWithoutVoiceRatioAndIgnoresLegacyRanges() {
+        body = body.replaceFirst("\\{", "{\"noSpeechRanges\":[{\"startMs\":1000,\"endMs\":2000}],");
+        var result = client.transcribe(tenant,"tenant/clip",java.util.List.of(),false);
+        assertThat(result.transcript()).isNotEmpty();
+        assertThat(result.noSpeechRanges()).isNull();
+        assertThat(new String(payload,StandardCharsets.UTF_8)).contains("name=\"include_voice_activity\"","\r\n\r\nfalse\r\n");
+    }
     @Test void keepsNoSpeechAsSuccessfulEmptyTranscript(){
         body="{\"transcript\":\"\",\"segments\":[],\"model\":\"paraformer-int8\",\"requestId\":\"empty\",\"durationMs\":1000,\"speakerModel\":\"speaker-test\",\"speakerProfiles\":[]}";
         assertThat(client.transcribe(tenant,"tenant/clip",java.util.List.of()).transcript()).isEmpty();

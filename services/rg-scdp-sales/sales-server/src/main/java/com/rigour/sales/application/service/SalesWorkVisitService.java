@@ -214,7 +214,9 @@ public class SalesWorkVisitService {
         try {
             visitRepository.insertVisit(visitId, caller.tenantId(), workDay.id(), command.visitPlanId(),
                     identity.profile().id(),
-                    target.targetType(), target.customerId(), target.storeId(), policy.id(), receivedAt);
+                    target.targetType(), target.customerId(), target.storeId(), policy.id(),
+                    policy.captureRules() == null ? null : policy.captureRules().maximumNoSpeechPercent(),
+                    policy.captureRules() == null ? null : policy.captureRules().enforceNoSpeechLimit(), receivedAt);
             if (command.visitPlanId() != null && planRepository.markInProgress(
                     caller.tenantId(), identity.profile().id(), command.visitPlanId(), receivedAt) != 1) {
                 throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE,

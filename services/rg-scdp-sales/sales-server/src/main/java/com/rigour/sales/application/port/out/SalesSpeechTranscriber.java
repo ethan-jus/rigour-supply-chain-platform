@@ -7,7 +7,10 @@ import com.rigour.sales.domain.VoiceIdentity;
 
 /** Speech recognition only; no business recommendation or invented confidence score. */
 public interface SalesSpeechTranscriber {
-    Result transcribe(UUID tenantId, String objectKey, List<SpeakerProfile> speakers);
+    default Result transcribe(UUID tenantId, String objectKey, List<SpeakerProfile> speakers) {
+        return transcribe(tenantId, objectKey, speakers, true);
+    }
+    Result transcribe(UUID tenantId, String objectKey, List<SpeakerProfile> speakers, boolean measureVoiceActivity);
     record Activity(long durationMs, List<RecordingMediaVerifier.SilentRange> noSpeechRanges) {}
     Activity measureActivity(UUID tenantId, String objectKey);
     record SpeakerProfile(int id, List<Double> embedding, List<List<Double>> samples) implements VoiceIdentity.Observation {

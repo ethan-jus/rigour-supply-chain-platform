@@ -26,14 +26,16 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
     public RecordingVoiceActivity voiceActivity(UUID tenantId, UUID visitId) {
         return jdbc.query("""
                 SELECT c.id, c.voice_measured_ms, c.no_speech_ms, c.no_speech_ranges,
-                       CASE WHEN v.checked_out_at IS NOT NULL AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
+                       CASE WHEN v.recording_voice_gate IS FALSE THEN NULL
+                            WHEN v.checked_out_at IS NOT NULL AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
                                AND s.verified_total_duration_ms >= p.minimum_recording_seconds*1000
                             THEN v.recording_no_speech_limit END AS voice_limit
                 FROM sales_recording_session s JOIN sales_recording_clip c
                   ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
                 JOIN sales_visit v ON v.id=s.visit_id AND v.tenant_id=s.tenant_id
                 JOIN sales_visit_policy_version p ON p.id=v.visit_policy_version_id AND p.tenant_id=v.tenant_id
-                WHERE s.tenant_id=? AND s.visit_id=? ORDER BY c.clip_index
+                WHERE s.tenant_id=? AND s.visit_id=? AND (v.recording_voice_gate IS NOT NULL OR v.recording_no_speech_limit IS NULL OR v.recording_no_speech_limit <> 0)
+                ORDER BY c.clip_index
                 """, rs -> {
             long total = 0, noSpeech = 0;
             Integer limit = null;
@@ -64,14 +66,15 @@ public class JdbcSalesWorkRecordingRepository implements SalesWorkRecordingRepos
     @Override
     public Optional<RecordingSessionRow> findSession(UUID tenantId, UUID visitId) {
         List<RecordingSessionRow> rows = jdbc.query("""
-                SELECT id, visit_id, status, evidence_status, clip_count, verified_total_duration_ms
-                  FROM sales_recording_session
-                 WHERE tenant_id=? AND visit_id=?
+                SELECT s.id, s.visit_id, s.status, s.evidence_status, s.clip_count, s.verified_total_duration_ms,
+                       (v.recording_voice_gate IS NOT NULL OR v.recording_no_speech_limit IS NULL OR v.recording_no_speech_limit <> 0) AS voice_activity_enabled
+                  FROM sales_recording_session s JOIN sales_visit v ON v.tenant_id=s.tenant_id AND v.id=s.visit_id
+                 WHERE s.tenant_id=? AND s.visit_id=?
                  LIMIT 1
                 """, (rs, row) -> new RecordingSessionRow(
                         SalesUuidCodec.decode(rs.getBytes("id")), SalesUuidCodec.decode(rs.getBytes("visit_id")),
                         rs.getString("status"), rs.getString("evidence_status"), rs.getInt("clip_count"),
-                        rs.getLong("verified_total_duration_ms")),
+                        rs.getLong("verified_total_duration_ms"),rs.getBoolean("voice_activity_enabled")),
                 bin(tenantId), bin(visitId));
         return rows.stream().findFirst();
     }

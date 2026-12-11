@@ -29,7 +29,7 @@ public class SalesRecordingAnalysisWorker {
         if (candidate.isEmpty()) return;
         var job=candidate.get();
         try {
-            var result=speech.transcribe(job.tenantId(),job.objectKey(),job.speakers());
+            var result=speech.transcribe(job.tenantId(),job.objectKey(),job.speakers(),job.measureVoiceActivity());
             jobs.transcribed(job,result,clock.instant());
         } catch(AiClientException error) {
             String code=error.code()!=null&&error.code().matches("[A-Z0-9_]{1,64}")?error.code():"ASR_REQUEST_FAILED";

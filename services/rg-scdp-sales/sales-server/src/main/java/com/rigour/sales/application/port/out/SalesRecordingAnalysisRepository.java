@@ -21,7 +21,8 @@ public interface SalesRecordingAnalysisRepository {
     int retry(UUID tenantId, UUID visitId, UUID clipId, Instant now);
 
     record Job(UUID tenantId, UUID visitId, UUID clipId, UUID leaseId, String objectKey,
-               int attempts, long speakerVersion, List<SalesSpeechTranscriber.SpeakerProfile> speakers) {}
+               int attempts, long speakerVersion, List<SalesSpeechTranscriber.SpeakerProfile> speakers,
+               boolean measureVoiceActivity) {}
     record Analysis(UUID clipId, int clipIndex, String status, String transcript,
                     List<TranscriptSegment> segments, String summaryStatus, String summary,
                     String summaryModel, String errorCode, Instant updatedAt) {}

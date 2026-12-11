@@ -8,6 +8,7 @@ import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.sql.*;
 import java.time.Instant;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -60,6 +61,39 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,object_type,object_id,event_type,actor_user_id,actor_employee_id,occurred_at,request_id,event_seq,reason) VALUES(?,?,?,'VISIT',?,'VISIT_APPEALED',?,?,?,?,1,?)",
                 IdWorker.getId(),s.access().tenantId(),store,visit,s.access().userId(),owner,Timestamp.from(now),c.requestId(),c.reason().strip());
         return read(s,store,visit);
+    }
+    @Override @Transactional public void startVoiceReview(StoreScope s, UUID capture, Instant now) {
+        var tenant = s.access().tenantId();
+        var scope = StoreScopeSql.compile(s);
+        var args = new ArrayList<Object>(List.of(tenant, capture.toString()));
+        args.addAll(scope.args());
+        var stores = jdbc.queryForList("SELECT q.store_id FROM crm_visit v JOIN crm_store_summary q"
+                + " ON q.tenant_id=v.tenant_id AND q.store_id=v.store_id WHERE v.tenant_id=? AND v.capture_ref=? AND ("
+                + scope.sql() + ")", String.class,args.toArray());
+        if (stores.size()!=1) throw new StateConflictException("当前范围内未找到这笔拜访");
+        String store = stores.getFirst();
+        jdbc.queryForList("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? FOR UPDATE",tenant,store);
+        var rows = jdbc.queryForList("SELECT id,salesperson_id,review_reason FROM crm_visit WHERE tenant_id=? AND store_id=?"
+                + " AND capture_ref=? AND review_source='AUTOMATIC' AND verification_state='FAILED'"
+                + " AND review_reason='NO_SPEECH_LIMIT_EXCEEDED' FOR UPDATE",tenant,store,capture.toString());
+        if (rows.size()!=1) throw new StateConflictException("拜访核验结果已更新，请刷新");
+        var row=rows.getFirst();
+        var visit=row.get("id");
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",
+                Long.class,tenant,visit)>0) return;
+        jdbc.update("""
+                INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,
+                original_state,original_reason,submitted_at,recording_review_required)
+                VALUES(?,?,?,?,?,?,?,'FAILED',?,?,1)
+                """, IdWorker.getId(),tenant,store,visit,row.get("salesperson_id"),"VOICE_REVIEW_"+visit,
+                "风控主动复核：原判仅因无人声超限未通过",row.get("review_reason"),Timestamp.from(now));
+        jdbc.update("UPDATE crm_visit SET revision=revision+1,updated_at=? WHERE tenant_id=? AND id=?",Timestamp.from(now),tenant,visit);
+        jdbc.update("""
+                INSERT INTO crm_store_event(id,tenant_id,store_id,object_type,object_id,event_type,actor_user_id,
+                actor_employee_id,occurred_at,request_id,event_seq,reason) VALUES(?,?,?,'VISIT',?,'VISIT_VOICE_REVIEW_OPENED',?,?,?,?,1,?)
+                """,IdWorker.getId(),tenant,store,visit,s.access().userId(),s.access().employeeId(),Timestamp.from(now),
+                "VOICE_REVIEW_"+visit,"风控主动复核无人声判定");
+        cache.changed(tenant);
     }
     @Override public Queue queue(StoreScope s,String status,int page,int size){
         var scope=StoreScopeSql.compile(s);

@@ -19,6 +19,10 @@ public class StoreVisitVerificationService {
             throw new RequestValidationException("请填写申诉原因，最多 2000 字");
         return store.appeal(pools.scope("crm:store:visit-write"),id,visit,c,clock.instant());
     }
+    public void startVoiceReview(java.util.UUID capture) {
+        com.rigour.shared.context.AuthorizationContext.requirePermission("sales:risk:read");
+        store.startVoiceReview(pools.scope("crm:store:visit-review"), capture, clock.instant());
+    }
     public Queue queue(String status,int page,int size){
         if(!java.util.Set.of("PENDING","RESOLVED").contains(status)||page<1||size<1||size>100)throw new RequestValidationException("申诉查询参数无效");
         return store.queue(pools.scope("crm:store:visit-review"),status,page,size);

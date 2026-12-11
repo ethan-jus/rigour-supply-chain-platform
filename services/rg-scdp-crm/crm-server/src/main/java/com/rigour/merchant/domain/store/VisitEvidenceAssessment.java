@@ -16,9 +16,15 @@ public final class VisitEvidenceAssessment {
         if(reasons.contains("VOICE_ANALYSIS_PENDING")||reasons.contains("RECORDING_PENDING")||reasons.contains("STOREFRONT_PHOTO_MISSING")||reasons.contains("RESULT_MISSING"))return "PROCESSING";
         return "INSUFFICIENT";
     }
+    private static boolean checksVoiceRatio(Policy policy) {
+        Integer limit = policy.captureRules().maximumNoSpeechPercent();
+        return policy.recordingEnabled() && limit != null && limit < 100
+                && (policy.captureRules().enforceNoSpeechLimit() == null ? limit > 0 : policy.captureRules().enforceNoSpeechLimit());
+    }
+
     public static boolean exceedsVoiceLimit(Policy policy, Evidence facts) {
         Integer limit = policy.captureRules().maximumNoSpeechPercent();
-        return policy.recordingEnabled() && limit != null && facts.checkedOutAt() != null
+        return checksVoiceRatio(policy) && facts.checkedOutAt() != null
                 && "TECHNICALLY_VERIFIED".equals(facts.recordingEvidenceStatus())
                 && facts.verifiedRecordingDurationMs() != null && facts.verifiedRecordingDurationMs() >= policy.minimumRecordingSeconds()*1000L
                 && facts.voiceMeasuredMs() != null && facts.voiceMeasuredMs() > 0 && facts.noSpeechMs() != null
@@ -40,7 +46,7 @@ public final class VisitEvidenceAssessment {
                 reasons.add("REVIEW_REQUIRED".equals(facts.recordingEvidenceStatus())?"RECORDING_UNVERIFIED":"RECORDING_PENDING");
             else if(facts.verifiedRecordingDurationMs()<policy.minimumRecordingSeconds()*1000L)
                 reasons.add("RECORDING_TOO_SHORT");
-            else if (policy.captureRules().maximumNoSpeechPercent() != null && policy.captureRules().maximumNoSpeechPercent() < 100) {
+            else if (checksVoiceRatio(policy)) {
                 if (facts.voiceMeasuredMs() == null || facts.noSpeechMs() == null || facts.voiceMeasuredMs() <= 0)
                     reasons.add("VOICE_ANALYSIS_PENDING");
                 else if (exceedsVoiceLimit(policy, facts))

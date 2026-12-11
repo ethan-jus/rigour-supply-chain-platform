@@ -23,8 +23,27 @@ class VisitEvidenceAssessmentTest {
         assertThat(VisitEvidenceAssessment.state(quality(600000L,null,null,50))).isEqualTo("PROCESSING");
         assertThat(quality(600000L,null,null,100)).isEmpty();
     }
+    @Test void zeroDisablesOnlyTheVoiceRatioCheck() {
+        assertThat(VisitEvidenceAssessment.state(quality(600000L,null,null,0))).isEqualTo("PASSED");
+        assertThat(quality(600000L,600000L,600000L,0)).isEmpty();
+        assertThat(quality(599999L,null,null,0)).containsExactly("RECORDING_TOO_SHORT");
+        var rules = new CaptureRules(false,null,false,false,false,false,null,null,0);
+        var configured = new Policy("policy",500,10,1,true,600,30,true,true,true,null,rules);
+        assertThat(VisitEvidenceAssessment.anomalies(configured,
+                evidence(1200,0,600000L,"TECHNICALLY_VERIFIED",null,null,false))).containsExactly("STOREFRONT_PHOTO_MISSING");
+        assertThat(VisitEvidenceAssessment.anomalies(configured,
+                evidence(1200,1,null,"PENDING",null,null,false))).containsExactly("RECORDING_PENDING");
+    }
     private java.util.List<String> quality(long verified, Long measured, Long noSpeech, int limit) {
-        var rules = new CaptureRules(false,null,false,false,false,false,null,null,limit);
+        return quality(verified, measured, noSpeech, limit, null);
+    }
+    @Test void explicitSwitchSeparatesStrictZeroFromDisabled() {
+        assertThat(quality(600000L, null, null, 30, false)).isEmpty();
+        assertThat(quality(600000L, 600000L, 1L, 0, true)).containsExactly("NO_SPEECH_LIMIT_EXCEEDED");
+        assertThat(quality(600000L, 600000L, 0L, 0, true)).isEmpty();
+    }
+    private java.util.List<String> quality(long verified, Long measured, Long noSpeech, int limit, Boolean enabled) {
+        var rules = new CaptureRules(false,null,false,false,false,false,null,null,limit,enabled);
         var configured = new Policy("policy",500,10,1,true,600,30,true,true,true,null,rules);
         var e = new Evidence("tenant","1","2","3","capture","EMP","policy",1,at,at,at.plusSeconds(1200),at.plusSeconds(1200),
                 "CONTACTED","已沟通",1,verified,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,null,null,null,measured,noSpeech);

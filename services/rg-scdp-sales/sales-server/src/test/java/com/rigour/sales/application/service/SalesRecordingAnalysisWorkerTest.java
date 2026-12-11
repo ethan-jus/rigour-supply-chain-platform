@@ -15,26 +15,26 @@ class SalesRecordingAnalysisWorkerTest {
     private final SalesSpeechTranscriber speech=mock(SalesSpeechTranscriber.class);
     private final SalesRecordingAnalysisWorker worker=new SalesRecordingAnalysisWorker(repository,speech,Clock.fixed(now,ZoneOffset.UTC));
     private Job next(){
-        var job=new Job(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),"private/audio",0,0,List.of());
+        var job=new Job(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),"private/audio",0,0,List.of(),false);
         when(repository.claim(any(),any(),any())).thenReturn(Optional.of(job));return job;
     }
     @Test void savesOriginalTranscriptOffsetsAndModel(){
         var job=next();
         var lines=List.of(new TranscriptSegment(2400,5100,"客户询问台呢规格",null));
-        when(speech.transcribe(job.tenantId(),job.objectKey(),job.speakers())).thenReturn(new SalesSpeechTranscriber.Result("客户询问台呢规格",lines,"paraformer-int8","request","speaker-test",List.of()));
+        when(speech.transcribe(job.tenantId(),job.objectKey(),job.speakers(),false)).thenReturn(new SalesSpeechTranscriber.Result("客户询问台呢规格",lines,"paraformer-int8","request","speaker-test",List.of()));
         worker.process();verify(repository).transcribed(eq(job),argThat(result->result.transcript().equals("客户询问台呢规格") && result.segments().equals(lines)),eq(now));
         verify(repository,never()).deferred(any(),any(),anyBoolean(),any());
     }
     @Test void transientFailureIsRetriedWithoutLosingTheJob(){
-        var job=next();when(speech.transcribe(any(),any(),any())).thenThrow(new AiClientException("ASR_BUSY"));
+        var job=next();when(speech.transcribe(any(),any(),any(),org.mockito.ArgumentMatchers.anyBoolean())).thenThrow(new AiClientException("ASR_BUSY"));
         worker.process();verify(repository).deferred(job,"ASR_BUSY",false,now);
     }
     @Test void unreadableAudioIsTerminalUntilExplicitRetry(){
-        var job=next();when(speech.transcribe(any(),any(),any())).thenThrow(new AiClientException("ASR_HTTP_422"));
+        var job=next();when(speech.transcribe(any(),any(),any(),org.mockito.ArgumentMatchers.anyBoolean())).thenThrow(new AiClientException("ASR_HTTP_422"));
         worker.process();verify(repository).deferred(job,"ASR_HTTP_422",true,now);
     }
     @Test void unexpectedFailureDoesNotPersistSensitiveExceptionText(){
-        var job=next();when(speech.transcribe(any(),any(),any())).thenThrow(new IllegalStateException("secret response"));
+        var job=next();when(speech.transcribe(any(),any(),any(),org.mockito.ArgumentMatchers.anyBoolean())).thenThrow(new IllegalStateException("secret response"));
         worker.process();verify(repository).deferred(job,"ASR_TEMPORARILY_UNAVAILABLE",false,now);
     }
     @Test void activityOnlyConfigurationStartsWithoutEnablingTranscription() {
@@ -54,14 +54,14 @@ class SalesRecordingAnalysisWorkerTest {
     }
     @Test void acousticMeasurementDoesNotWaitForTranscriptQueueToDrain() {
         var transcript = next();
-        var scan = new Job(transcript.tenantId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "private/scan", 0, 0, List.of());
+        var scan = new Job(transcript.tenantId(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "private/scan", 0, 0, List.of(),true);
         when(repository.claimHistoricalActivity(any(),any(),any())).thenReturn(Optional.of(scan),Optional.empty());
         var activity = new SalesSpeechTranscriber.Activity(300000,List.of());
         when(speech.measureActivity(scan.tenantId(),scan.objectKey())).thenReturn(activity);
         new SalesRecordingActivityWorker(repository,speech,Clock.fixed(now,ZoneOffset.UTC)).process();
         verify(repository).saveHistoricalActivity(scan,activity,now);
         verify(repository,never()).claim(any(),any(),any());
-        verify(speech,never()).transcribe(any(),any(),any());
+        verify(speech,never()).transcribe(any(),any(),any(),org.mockito.ArgumentMatchers.anyBoolean());
     }
     @Test void idleWorkerDoesNotContactProvider(){
         when(repository.claim(any(),any(),any())).thenReturn(Optional.empty());

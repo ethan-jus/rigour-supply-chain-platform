@@ -11,7 +11,8 @@ public record FieldworkReport(
         Summary summary,
         List<City> cities,
         List<DepartmentOption> departments,
-        List<Option> people) {
+        List<Option> people, List<RosterMember> rosterMembers) {
+    public record RosterMember(String code, String name, String department, String position, UUID profileId) {}
     public record DepartmentOption(String id, String name, String parentId) {}
 
     public record Option(String id, String name) {}
@@ -144,5 +145,6 @@ public record FieldworkReport(
             List<Option> people,
             Map<String, Integer> assessmentCounts,
             Map<UUID, StoreVisitCounts> storeVisitCounts,
-            Map<UUID, String> storeRegions) {}
+            Map<UUID, String> storeRegions, VoiceSimulation voiceSimulation) {}
+    public record VoiceSimulation(int measured, int over30, int over50, int over70) {}
 }

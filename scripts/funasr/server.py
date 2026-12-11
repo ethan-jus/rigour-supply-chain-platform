@@ -142,13 +142,13 @@ def no_speech_ranges(spans, duration_ms):
     return no_speech
 
 
-def transcribe_bytes(payload: bytes, profiles):
+def transcribe_bytes(payload: bytes, profiles, include_voice_activity=True):
     started = time.perf_counter()
     waveform = decode_audio(payload)
     duration_ms = round(len(waveform) / 16)
     clip_turns = []
     spans, updated_profiles = app.state.speakers.segments(waveform, profiles, clip_turns)
-    no_speech = no_speech_ranges(spans, duration_ms)
+    no_speech = no_speech_ranges(spans, duration_ms) if include_voice_activity else None
     words = []
     for begin, finish, left, right in speech_windows(spans, duration_ms):
         chunk = waveform[left*16:right*16]
@@ -189,7 +189,8 @@ def transcribe_bytes(payload: bytes, profiles):
 
 
 @app.post("/v1/transcriptions")
-def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), activity_only: bool = Form(False)):
+def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), activity_only: bool = Form(False),
+               include_voice_activity: bool = Form(True)):
     try:
         if len(speaker_context) > MAX_SPEAKER_CONTEXT:
             raise ValueError("SPEAKER_CONTEXT_INVALID")
@@ -208,7 +209,7 @@ def transcribe(file: UploadFile = File(...), speaker_context: str = Form(...), a
             duration_ms = round(len(waveform) / 16)
             spans = app.state.activity_model.speech_turns(waveform)
             return {"durationMs": duration_ms, "noSpeechRanges": no_speech_ranges(spans, duration_ms)}
-        return transcribe_bytes(payload, profiles)
+        return transcribe_bytes(payload, profiles, include_voice_activity is not False)
     finally:
         file.file.close()
         slot.release()

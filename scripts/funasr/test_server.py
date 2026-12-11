@@ -47,7 +47,12 @@ class SpeechWindowTest(unittest.TestCase):
         with patch.object(server.app.state, "speakers", speakers, create=True), \
                 patch.object(server.app.state, "asr", lambda chunk: [{"preds": "您好", "timestamp": [[400, 900]]}], create=True), \
                 patch("server.decode_audio", return_value=np.zeros(32000)):
-            row = server.transcribe_bytes(b"fixture", [])["segments"][0]
+            with patch("server.no_speech_ranges") as measure:
+                result = server.transcribe_bytes(b"fixture", [], include_voice_activity=False)
+            measure.assert_not_called()
+            self.assertIsNone(result["noSpeechRanges"])
+            self.assertEqual(result["transcript"], "您好")
+            row = result["segments"][0]
         self.assertIsNone(row["speakerId"])
         self.assertEqual(row["localSpeakerId"], 1)
 

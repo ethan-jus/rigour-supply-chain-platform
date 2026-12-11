@@ -105,9 +105,10 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
         }
     }
 
-    @Override public Result transcribe(UUID tenant, String key, List<SpeakerProfile> speakers) {
+    @Override public Result transcribe(UUID tenant, String key, List<SpeakerProfile> speakers, boolean measureVoiceActivity) {
         var parts = audioParts(tenant, key);
         parts.add("speaker_context",json.writeValueAsString(speakers));
+        parts.add("include_voice_activity",Boolean.toString(measureVoiceActivity));
         try {
             var result=client.post().uri(transcriptionEndpoint).headers(h->h.setBearerAuth(token))
                     .contentType(MediaType.MULTIPART_FORM_DATA).body(parts).retrieve().body(Response.class);
@@ -130,10 +131,11 @@ public class HttpFunasrSpeechTranscriber implements SalesSpeechTranscriber, com.
                     throw new AiClientException("ASR_RESPONSE_INVALID");
                 previous=segment.endMs();
             }
-            if (result.noSpeechRanges() != null) {
-                validateActivity(new Activity(result.durationMs(), result.noSpeechRanges()));
+            var ranges = measureVoiceActivity ? result.noSpeechRanges() : null;
+            if (ranges != null) {
+                validateActivity(new Activity(result.durationMs(), ranges));
             }
-            return new Result(result.transcript(),List.copyOf(result.segments()),result.model(),result.requestId(),result.speakerModel(),List.copyOf(result.speakerProfiles()), result.durationMs(), result.noSpeechRanges());
+            return new Result(result.transcript(),List.copyOf(result.segments()),result.model(),result.requestId(),result.speakerModel(),List.copyOf(result.speakerProfiles()), result.durationMs(), ranges);
         } catch(AiClientException error) { throw error; }
         catch(org.springframework.web.client.RestClientResponseException error) {
             throw new AiClientException(error.getStatusCode().value()==429?"ASR_BUSY":"ASR_HTTP_"+error.getStatusCode().value());

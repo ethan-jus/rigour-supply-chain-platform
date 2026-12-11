@@ -20,6 +20,29 @@ public class FieldworkOrganizationQuery {
         this.jdbc = jdbc;
     }
 
+    public List<HrFieldworkOrganization.Member> salesMembers(String tenant, Instant at, List<String> positions) {
+        var day = at.atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate();
+        return jdbc.query("""
+                SELECT e.id,e.employee_code,e.employee_name,COALESCE(a.position_name_snapshot,e.primary_position_name_snapshot) position_name
+                FROM hr_employee e LEFT JOIN hr_employee_assignment a ON a.id=(
+                    SELECT h.id FROM hr_employee_assignment h WHERE h.tenant_id=e.tenant_id AND h.employee_code=e.employee_code
+                    AND h.effective_from<=:at AND (h.effective_to IS NULL OR h.effective_to>:at)
+                    ORDER BY h.effective_from DESC,h.id DESC LIMIT 1)
+                WHERE e.tenant_id=:tenant AND e.deleted=0
+                  AND (e.entry_date < :tomorrow OR (e.entry_date IS NULL AND e.created_time<=:at))
+                  AND (e.leave_date IS NULL OR e.leave_date>=:tomorrow)
+                  AND (e.employment_status='ACTIVE' OR (e.employment_status='LEFT' AND e.leave_date IS NOT NULL
+                      AND (e.updated_time>:at OR DATE(e.leave_date)<=DATE(UTC_TIMESTAMP() + INTERVAL 8 HOUR))))
+                  AND (a.id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM hr_employee_assignment h
+                      WHERE h.tenant_id=e.tenant_id AND h.employee_code=e.employee_code))
+                  AND COALESCE(a.position_name_snapshot,e.primary_position_name_snapshot) IN (:positions)
+                ORDER BY e.employee_name,e.employee_code
+                """, Map.of("tenant",tenant,"at",LocalDateTime.ofInstant(at, ZoneOffset.UTC),
+                        "tomorrow",day.plusDays(1).atStartOfDay(),"positions",positions),
+                (r,n) -> new HrFieldworkOrganization.Member(r.getString("id"),r.getString("employee_code"),
+                        r.getString("employee_name"),r.getString("position_name")));
+    }
+
     public List<HrFieldworkOrganization.Department> salesDepartments(String tenant) {
         return jdbc.query("""
                 SELECT d.id,d.parent_id,d.department_name FROM hr_department d

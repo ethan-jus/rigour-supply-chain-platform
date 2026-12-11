@@ -7,6 +7,8 @@ import java.time.Instant;
 import java.util.*;
 
 public interface FieldworkDirectory {
+    List<HrFieldworkOrganization.Member> salesMembers(UUID tenant, Instant at);
+
     List<HrFieldworkOrganization> organization(UUID tenant, Instant instant, List<String> codes);
 
     List<com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginEvent> deviceLogins(

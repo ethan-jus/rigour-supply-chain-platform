@@ -42,7 +42,7 @@ public interface SalesWorkVisitRepository {
 
     void insertVisit(UUID id, UUID tenantId, UUID workDayId, UUID visitPlanId, UUID salesProfileId,
                      String targetType, UUID customerId, UUID storeId,
-                     UUID visitPolicyVersionId, Instant checkedInAt);
+                     UUID visitPolicyVersionId, Integer noSpeechLimit, Boolean enforceNoSpeechLimit, Instant checkedInAt);
 
     void insertTargetSnapshot(UUID id, UUID tenantId, UUID visitId, String targetType,
                               UUID customerId, String customerName, UUID storeId,

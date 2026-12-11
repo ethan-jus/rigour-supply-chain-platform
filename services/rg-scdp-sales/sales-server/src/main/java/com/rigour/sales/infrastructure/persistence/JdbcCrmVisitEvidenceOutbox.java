@@ -42,7 +42,8 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
                 +(v.get("result_note")==null?"":"；说明："+v.get("result_note"));
         var fieldwork=v.get("crm_fieldwork_json")==null?null:json.readValue(v.get("crm_fieldwork_json").toString(),Accepted.class);
         if(fieldwork!=null)summary=fieldworkSummary(fieldwork,(String)v.get("result_note"));
-        var activity=jdbc.queryForMap("""
+        boolean skipVoiceRatio = v.get("recording_voice_gate") == null && v.get("recording_no_speech_limit") instanceof Number limit && limit.intValue() == 0;
+        var activity = skipVoiceRatio ? java.util.Map.<String,Object>of() : jdbc.queryForMap("""
                 SELECT IF(COUNT(c.no_speech_ms)=COUNT(*),SUM(c.voice_measured_ms),NULL) measured_ms,
                        IF(COUNT(c.no_speech_ms)=COUNT(*),SUM(c.no_speech_ms),NULL) no_speech_ms
                 FROM sales_recording_session s JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id

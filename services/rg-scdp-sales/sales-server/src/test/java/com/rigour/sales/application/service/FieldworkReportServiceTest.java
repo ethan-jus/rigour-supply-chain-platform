@@ -191,6 +191,18 @@ class FieldworkReportServiceTest {
                 java.math.BigDecimal.valueOf(116), latitude == null ? null : java.math.BigDecimal.valueOf(latitude));
     }
 
+    @Test void teamRosterUsesHrMembershipAndRequiresBothIdentityKeys() {
+        when(directory.salesMembers(tenant, now)).thenReturn(List.of(
+                new HrFieldworkOrganization.Member("101","A","甲","业务员"),
+                new HrFieldworkOrganization.Member("201","B","乙","业务员"),
+                new HrFieldworkOrganization.Member("202","OUT","其他团队","业务员")));
+        var report = service.report(day, rosterFilter("person",true,1,null,null,null),false,true);
+        assertThat(report.rosterMembers()).extracting(RosterMember::code).containsExactly("A","B");
+        assertThat(report.rosterMembers().get(0).profileId()).isEqualTo(a);
+        assertThat(report.rosterMembers().get(1).profileId()).isNull();
+        assertThat(report.items()).extracting(Employee::salesProfileId).containsExactly(a);
+    }
+
     private FieldworkReportService.Filters rosterFilter(String sort, boolean ascending, int page,
             String from, String to, FieldworkReportService.VisitResult result) {
         return new FieldworkReportService.Filters(null, null, false, null, null, false, sort, page, 1,
@@ -580,6 +592,26 @@ class FieldworkReportServiceTest {
         when(visit.departed()).thenReturn(departed == null ? null : at(departed));
         when(visit.departmentName()).thenReturn(department);
         return visit;
+    }
+
+    @Test void voiceReviewRequiresRiskScopeAndUsesOnlySoleAutomaticFailures() throws Exception {
+        assertThatThrownBy(() -> service.ledger(day,day,null,null,null,false,null,"VOICE_ONLY",null,null,null,1,20))
+                .isInstanceOf(AuthorizationDeniedException.class);
+        bind(Set.of("sales:visit-record:read","sales:risk:read"));
+        var risk = new SalesManagementDirectory.Access(false,Set.of("A"));
+        when(scope.resolve(any(),eq("sales:risk:read"))).thenReturn(risk);
+        var base = visit(a,"A",1,"门店",null,1,1,600000);
+        var raw = spy(base.visit());
+        when(raw.voiceActivity()).thenReturn(new com.rigour.sales.api.v1.model.RecordingVoiceActivity(
+                600000,300000,30,List.of()));
+        when(facts.visits(tenant,day,day,risk,null)).thenReturn(List.of(
+                new VisitFact(raw,"S1",10L,null),new VisitFact(base.visit(),"S2",11L,null)));
+        when(directory.sources(eq(tenant),any())).thenReturn(new FieldworkSources.Result(Map.of(),Map.of(
+                10L,new FieldworkSources.Visit("COMMUNICATED","NO_SPEECH_LIMIT_EXCEEDED","v9",2,null,true,false),
+                11L,new FieldworkSources.Visit("COMMUNICATED","DWELL_TOO_SHORT,NO_SPEECH_LIMIT_EXCEEDED","v9",2))));
+        var ledger = service.ledger(day,day,null,null,null,false,null,"VOICE_ONLY",null,null,null,1,20);
+        assertThat(ledger.total()).isOne();
+        assertThat(ledger.voiceSimulation()).isEqualTo(new VoiceSimulation(1,1,0,0));
     }
 
     @Test void riskQueueIntersectsItsOwnEmployeeScopeWithDashboardScope() throws Exception {

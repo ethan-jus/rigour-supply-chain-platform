@@ -50,7 +50,8 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
     public Optional<Job> claim(Instant now, UUID leaseId, Instant leaseUntil) {
         // Row lease persists across instances; no transaction stays open during the supplier call.
         var jobs = jdbc.query("""
-                SELECT a.tenant_id,a.visit_id,a.clip_id,c.object_key,a.attempts
+                SELECT a.tenant_id,a.visit_id,a.clip_id,c.object_key,a.attempts,
+                       (v.recording_voice_gate IS NOT NULL OR v.recording_no_speech_limit IS NULL OR v.recording_no_speech_limit <> 0) AS measure_activity
                 FROM sales_recording_analysis a JOIN sales_recording_clip c ON c.tenant_id=a.tenant_id AND c.id=a.clip_id
                 JOIN sales_visit v ON v.tenant_id=a.tenant_id AND v.id=a.visit_id
                 WHERE a.status IN ('PENDING','PROCESSING') AND v.status='CHECKED_OUT'
@@ -61,7 +62,7 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                     AND earlier.status IN ('PENDING','PROCESSING') AND ec.clip_index<c.clip_index)
                 ORDER BY a.next_attempt_at,a.created_at,c.clip_index LIMIT 1 FOR UPDATE OF a SKIP LOCKED
                 """, (r,n) -> new Job(uuid(r.getBytes(1)),uuid(r.getBytes(2)),uuid(r.getBytes(3)),leaseId,
-                r.getString(4),r.getInt(5),0,List.of()),ts(now),ts(now));
+                r.getString(4),r.getInt(5),0,List.of(),r.getBoolean("measure_activity")),ts(now),ts(now));
         if (jobs.isEmpty()) return Optional.empty();
         var candidate = jobs.getFirst();
         // Serialize one visit across workers while keeping model inference outside a transaction.
@@ -75,7 +76,7 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                 """,Integer.class,bin(candidate.tenantId()),bin(candidate.visitId()),bin(candidate.clipId()),ts(now));
         if(active!=null && active>0)return Optional.empty();
         var job=new Job(candidate.tenantId(),candidate.visitId(),candidate.clipId(),leaseId,candidate.objectKey(),candidate.attempts(),
-                ((Number)state.get("version")).longValue(),List.of(json.readValue(state.get("profiles_json").toString(),SalesSpeechTranscriber.SpeakerProfile[].class)));
+                ((Number)state.get("version")).longValue(),List.of(json.readValue(state.get("profiles_json").toString(),SalesSpeechTranscriber.SpeakerProfile[].class)),candidate.measureVoiceActivity());
         int claimed=jdbc.update("""
                 UPDATE sales_recording_analysis SET status='PROCESSING',lease_id=?,lease_until=?
                 WHERE tenant_id=? AND clip_id=? AND status IN ('PENDING','PROCESSING') AND next_attempt_at<=?
@@ -101,12 +102,12 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
         String policyFilter = switch(stage) {
             case "verification" -> """
                 AND v.status='CHECKED_OUT'
-                AND v.recording_no_speech_limit<100 AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
+                AND v.recording_voice_gate IS NOT FALSE AND v.recording_no_speech_limit<100 AND p.recording_enabled AND s.evidence_status='TECHNICALLY_VERIFIED'
                 AND s.verified_total_duration_ms>=p.minimum_recording_seconds*1000
                 ORDER BY c.created_at,c.id
                 """;
             case "recording" -> """
-                AND v.status='CHECKED_IN' AND v.recording_no_speech_limit<100 AND p.recording_enabled
+                AND v.status='CHECKED_IN' AND v.recording_voice_gate IS NOT FALSE AND v.recording_no_speech_limit<100 AND p.recording_enabled
                 ORDER BY c.created_at DESC,c.id DESC
                 """;
             default -> """
@@ -122,10 +123,11 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                 JOIN sales_visit_policy_version p ON p.tenant_id=v.tenant_id AND p.id=v.visit_policy_version_id
                 LEFT JOIN sales_recording_analysis a ON a.tenant_id=c.tenant_id AND a.clip_id=c.id
                 WHERE c.upload_status='RECEIVED' AND c.no_speech_ms IS NULL
+                  AND (v.recording_voice_gate IS NOT NULL OR v.recording_no_speech_limit IS NULL OR v.recording_no_speech_limit <> 0)
                   AND (c.voice_scan_after IS NULL OR c.voice_scan_after<=?)
                 """ + policyFilter + " LIMIT 1 FOR UPDATE OF c SKIP LOCKED",
                 (r,n) -> new Job(uuid(r.getBytes(1)),uuid(r.getBytes(2)),uuid(r.getBytes(3)),
-                        leaseId,r.getString(4),r.getInt(5),0,List.of()),ts(now)).stream().findFirst();
+                        leaseId,r.getString(4),r.getInt(5),0,List.of(),true),ts(now)).stream().findFirst();
     }
 
     @Override
@@ -136,8 +138,9 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                 UPDATE sales_recording_clip SET voice_measured_ms=?,no_speech_ms=?,no_speech_ranges=?,
                     voice_scan_attempts=0,voice_scan_lease=NULL,voice_scan_after=NULL
                 WHERE tenant_id=? AND id=? AND voice_scan_lease=? AND no_speech_ms IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM sales_visit v WHERE v.tenant_id=? AND v.id=? AND v.recording_voice_gate IS NULL AND v.recording_no_speech_limit=0)
                 """, result.durationMs(),noSpeechMs,json.writeValueAsString(result.noSpeechRanges()),
-                bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
+                bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()),bin(job.tenantId()),bin(job.visitId()));
         if (saved == 1 && "CHECKED_OUT".equals(jdbc.queryForObject(
                 "SELECT status FROM sales_visit WHERE tenant_id=? AND id=? FOR UPDATE",String.class,bin(job.tenantId()),bin(job.visitId()))))
             evidence.enqueue(job.tenantId(),job.visitId());
@@ -161,7 +164,7 @@ public class JdbcSalesRecordingAnalysisRepository implements SalesRecordingAnaly
                     ts(now),bin(job.tenantId()),bin(job.clipId()),bin(job.leaseId()));
             return;
         }
-        var ranges = result.noSpeechRanges();
+        var ranges = job.measureVoiceActivity() ? result.noSpeechRanges() : null;
         Long noSpeechMs = ranges == null ? null : ranges.stream().mapToLong(r -> r.endMs() - r.startMs()).sum();
         int saved=jdbc.update("""
                 UPDATE sales_recording_analysis SET status='SUCCEEDED',transcript=?,segments_json=?,provider_request_id=?,

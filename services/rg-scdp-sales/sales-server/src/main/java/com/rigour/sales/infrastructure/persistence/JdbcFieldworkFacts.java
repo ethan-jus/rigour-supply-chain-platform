@@ -296,7 +296,8 @@ SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
        JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
   plan.objective,r.version_no,r.minimum_dwell_minutes,
   (SELECT MAX(cp.server_received_at) FROM sales_visit_checkpoint cp WHERE cp.tenant_id=v.tenant_id AND cp.visit_id=v.id) received_at,
-  CASE WHEN v.checked_out_at IS NOT NULL AND r.recording_enabled AND rec.recording_status='TECHNICALLY_VERIFIED'
+  CASE WHEN v.recording_voice_gate IS FALSE OR (v.recording_voice_gate IS NULL AND v.recording_no_speech_limit=0) THEN NULL
+       WHEN v.checked_out_at IS NOT NULL AND r.recording_enabled AND rec.recording_status='TECHNICALLY_VERIFIED'
              AND rec.duration >= r.minimum_recording_seconds*1000
        THEN v.recording_no_speech_limit END voice_limit,
   sf.verified photos,sf.total storefront_total,

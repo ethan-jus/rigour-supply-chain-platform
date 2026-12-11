@@ -38,6 +38,41 @@ class JdbcStoreVisitVerificationStoreTest {
         assertThat(appealed.appeals().getFirst().recordingReviewRequired()).isTrue();
     }
 
+    @Test void reviewerCanOpenVoiceOnlyFailureOnceWithoutOverwritingOriginalResult() {
+        var reviewer = f.f.hangzhou("crm:store:visit-review","2");
+        var capture = UUID.fromString(f.capture);
+        assertThatThrownBy(() -> f.f.inTx(() -> { verification.startVoiceReview(reviewer,capture,Instant.now()); return null; }))
+                .isInstanceOf(StateConflictException.class);
+        f.f.jdbc.update("UPDATE crm_visit SET review_source='AUTOMATIC',review_reason='NO_SPEECH_LIMIT_EXCEEDED' WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());
+        for (int i=0;i<2;i++) f.f.inTx(() -> { verification.startVoiceReview(reviewer,capture,Instant.now()); return null; });
+        assertThat(verification.queue(reviewer,"PENDING",1,20).items()).hasSize(1);
+        var review = state().appeals().getFirst();
+        assertThat(review.originalState()).isEqualTo("FAILED");
+        assertThat(review.originalReason()).isEqualTo("NO_SPEECH_LIMIT_EXCEEDED");
+        assertThat(review.recordingReviewRequired()).isTrue();
+    }
+
+    @Test void zeroVoiceLimitPassesBeforeAnalysisAndIgnoresLateResults() {
+        String id=f.visit.id();
+        f.f.jdbc.update("""
+                UPDATE crm_visit SET policy_snapshot=JSON_SET(policy_snapshot,'$.recordingEnabled',CAST('true' AS JSON),
+                  '$.minimumRecordingSeconds',600,'$.captureRules',JSON_OBJECT('requireLocationOnOpen',false,
+                  'automaticRecording',true,'allowPhotoImport',false,'allowRecordingImport',false,'maximumNoSpeechPercent',0))
+                WHERE tenant_id=? AND id=?
+                """,f.f.tenant,id);
+        var end=f.visit.visitedAt().plusSeconds(640);
+        for (int revision=1;revision<=2;revision++) {
+            Long measured=revision==1?null:634000L;
+            var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(f.f.tenant,f.store,f.visit.ownershipId(),
+                    id,f.capture,"E2",f.policy,revision,end,f.visit.visitedAt(),end,end,"CONTACTED","已沟通",1,634000L,
+                    "TECHNICALLY_VERIFIED",null,null,false,null,null,null,"PROCESSING",null,192L,measured,measured);
+            f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
+            assertThat(state().state()).isEqualTo("PASSED");
+            assertThat(f.f.jdbc.queryForObject("SELECT recording_voice_review_reason FROM crm_visit WHERE tenant_id=? AND id=?",
+                    String.class,f.f.tenant,id)).isNull();
+        }
+    }
+
     @Test void measuredSilenceOnlyEntersReviewOnAppealAndKeepsEffectiveVisit() {
         var owner=f.f.hangzhou("crm:store:visit-write","2");
         var reviewer=f.f.hangzhou("crm:store:visit-review","2");

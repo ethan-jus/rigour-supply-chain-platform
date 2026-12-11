@@ -7,7 +7,15 @@ public final class SalesVisitPolicyModels {
     private SalesVisitPolicyModels() {}
     public record CaptureRules(boolean requireLocationOnOpen,Integer maximumLocationAccuracyMeters,
             boolean automaticRecording,boolean allowPhotoImport,boolean allowRecordingImport,
-            Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment, Integer maximumNoSpeechPercent) {
+            Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment, Integer maximumNoSpeechPercent, Boolean enforceNoSpeechLimit) {
+        public CaptureRules(boolean requireLocationOnOpen, Integer maximumLocationAccuracyMeters,
+                boolean automaticRecording, boolean allowPhotoImport, boolean allowRecordingImport,
+                Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment,
+                Integer maximumNoSpeechPercent) {
+            this(requireLocationOnOpen, maximumLocationAccuracyMeters, automaticRecording, allowPhotoImport,
+                    allowRecordingImport, automaticCheckout, automaticCheckoutRadiusMeters, requireVoiceEnrollment,
+                    maximumNoSpeechPercent, null);
+        }
         public CaptureRules(boolean requireLocationOnOpen, Integer maximumLocationAccuracyMeters,
                 boolean automaticRecording, boolean allowPhotoImport, boolean allowRecordingImport,
                 Boolean automaticCheckout, Integer automaticCheckoutRadiusMeters, Boolean requireVoiceEnrollment) {

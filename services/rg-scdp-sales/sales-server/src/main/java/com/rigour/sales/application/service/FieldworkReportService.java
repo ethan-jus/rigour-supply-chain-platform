@@ -216,6 +216,10 @@ public class FieldworkReportService {
     }
 
     public FieldworkReport report(LocalDate date, Filters f, boolean riskQueue) {
+        return report(date, f, riskQueue, false);
+    }
+
+    public FieldworkReport report(LocalDate date, Filters f, boolean riskQueue, boolean teamRoster) {
         if (riskQueue) AuthorizationContext.requirePermission("sales:risk:read");
         validate(date, date, f.page(), f.size());
         if (f.checkInFrom() != null && f.checkInTo() != null && f.checkInFrom().isAfter(f.checkInTo()))
@@ -227,7 +231,36 @@ public class FieldworkReportService {
         var tenant = caller.tenantId();
         var now = clock.instant();
         var roster = facts.roster(tenant, date, scope);
-        var orgs = organizations(tenant, date, now, roster.stream().map(Profile::code).toList());
+        List<RosterMember> members = new ArrayList<>();
+        var hrCityCounts = new TreeMap<String,Integer>();
+        var visibleDepartments = new HashSet<String>();
+        var codes = roster.stream().map(Profile::code).toList();
+        Map<String,HrFieldworkOrganization> orgs;
+        if (teamRoster && !riskQueue) {
+            Instant end = date.plusDays(1).atStartOfDay(ZONE).toInstant().minusNanos(1000);
+            var hr = directory.salesMembers(tenant, now.isBefore(end) ? now : end).stream()
+                    .filter(m -> scope.allows(m.code())).toList();
+            orgs = organizations(tenant,date,now,hr.stream().map(HrFieldworkOrganization.Member::code).toList());
+            var profiles = roster.stream().collect(Collectors.toMap(Profile::hrId, Function.identity(), (a,b) -> a));
+            var included = new HashSet<UUID>();
+            for (var m : hr) {
+                var p = profiles.get(m.id());
+                if (p != null && !m.code().equals(p.code())) p = null;
+                var o = org(orgs.get(m.code()),m.name());
+                String cityKey = o.city() == null ? "__unknown" : o.city();
+                hrCityCounts.merge(cityKey, 1, Integer::sum);
+                if (cityMatch(o.city(),f.city())) {
+                    o.ancestors().keySet().forEach(id -> visibleDepartments.add(id.toString()));
+                    if (o.dept()!=null) visibleDepartments.add(o.dept());
+                }
+                if (p != null) included.add(p.id());
+                if (cityMatch(o.city(),f.city()) && o.department(f.department(),f.descendants())
+                        && (f.person()==null || p!=null && f.person().equals(p.id()))
+                        && (blank(f.employeeCode()) || f.employeeCode().equalsIgnoreCase(m.code())))
+                    members.add(new RosterMember(m.code(),m.name(),o.deptName(),m.position(),p==null ? null : p.id()));
+            }
+            roster = roster.stream().filter(p -> included.contains(p.id())).toList();
+        } else orgs = organizations(tenant, date, now, codes);
         var rosterVisits = facts.visits(tenant, date, date, scope, null);
         var source =
                 sources(
@@ -246,7 +279,7 @@ public class FieldworkReportService {
                         : new Access(false, Set.of());
         var matched = new ArrayList<Entry>();
         var byCity = new TreeMap<String, List<Entry>>();
-        var visibleDepartments = new HashSet<String>();
+        hrCityCounts.keySet().forEach(city -> byCity.put(city, new ArrayList<>()));
         var people = new ArrayList<Option>();
         for (var p : roster) {
             if (riskQueue && !risk.allows(p.code())) continue;
@@ -293,13 +326,13 @@ public class FieldworkReportService {
                                     var sum = summarize(c.getValue());
                                     return new City(
                                             c.getKey(),
-                                            sum.people(),
+                                            hrCityCounts.getOrDefault(c.getKey(),sum.people()),
                                             sum.stores(),
                                             sum.pendingPeople());
                                 })
                         .toList(),
                 departmentOptions(tenant, visibleDepartments, scope, blank(f.city()) && !riskQueue),
-                people);
+                people, List.copyOf(members));
     }
 
     private List<DepartmentOption> departmentOptions(UUID tenant, Set<String> visible, Access scope, boolean includeCatalog) {
@@ -657,7 +690,10 @@ public class FieldworkReportService {
         var now = clock.instant();
         if (!blank(origin) && !Set.of("PLANNED", "UNPLANNED").contains(origin))
             throw new RequestValidationException("拜访来源无效");
-        var scope = access(caller, SalesManagementScope.VISIT_RECORD_READ);
+        boolean voiceReview = "VOICE_ONLY".equals(assessment);
+        var recordsScope = access(caller, SalesManagementScope.VISIT_RECORD_READ);
+        var scope = voiceReview ? recordsScope.intersect(access(caller, "sales:risk:read")) : recordsScope;
+        int measured = 0, over30 = 0, over50 = 0, over70 = 0;
         var rows = facts.visits(tenant, from, to, scope, null);
         var cities = new TreeSet<String>();
         var visibleDepartments = new HashSet<String>();
@@ -707,7 +743,19 @@ public class FieldworkReportService {
                 if (!term.isEmpty() && !Objects.toString(storeName, "").toLowerCase(Locale.ROOT).contains(term))
                     continue;
                 assessmentCounts.merge(v.assessment(), 1, Integer::sum);
-                if (!blank(assessment) && !assessment.equals(v.assessment())) continue;
+                if (voiceReview) {
+                    var crm = fact.crmVisitId() == null ? null : sources.visits().get(fact.crmVisitId());
+                    if (crm == null || !(crm.voiceOnlyFailure() || crm.automaticPass())) continue;
+                    var audio = v.voiceActivity();
+                    if (audio != null && audio.measuredMs() > 0) {
+                        measured++;
+                        long silence = audio.noSpeechMs() * 100;
+                        if (silence > audio.measuredMs() * 30) over30++;
+                        if (silence > audio.measuredMs() * 50) over50++;
+                        if (silence > audio.measuredMs() * 70) over70++;
+                    }
+                    if (!crm.voiceOnlyFailure()) continue;
+                } else if (!blank(assessment) && !assessment.equals(v.assessment())) continue;
                 if (byStore) {
                     // Unlinked visits only have the displayed name available for grouping.
                     String key = fact.storeKey() != null ? fact.storeKey() : "name:" + Objects.toString(storeName, "");
@@ -754,7 +802,7 @@ public class FieldworkReportService {
                 Map.copyOf(assessmentCounts),
                 visitType == null ? facts.storeVisitCounts(tenant, scope, items.stream().map(Visit::id).toList())
                         : items.stream().collect(Collectors.toMap(Visit::id, v -> typeCounts.get(v.id()))),
-                storeRegions(tenant, rows, items));
+                storeRegions(tenant, rows, items), voiceReview ? new VoiceSimulation(measured, over30, over50, over70) : null);
     }
 
     private Map<UUID, String> storeRegions(UUID tenant, List<VisitFact> rows, List<Visit> items) {

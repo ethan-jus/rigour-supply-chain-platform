@@ -34,6 +34,7 @@ public class FieldworkReportController {
             @RequestParam(required = false) FieldworkReportService.VisitResult visitResult,
             @RequestParam(defaultValue = "false") boolean pendingOnly,
             @RequestParam(defaultValue = "false") boolean riskQueue,
+            @RequestParam(defaultValue = "false") boolean teamRoster,
             @RequestParam(defaultValue = "risk") String sort,
             @RequestParam(defaultValue = "false") boolean ascending,
             @RequestParam(defaultValue = "1") int page,
@@ -52,7 +53,7 @@ public class FieldworkReportController {
                                 page,
                                 size,
                                 employeeCode, ascending, checkInFrom, checkInTo, visitResult),
-                        riskQueue));
+                        riskQueue, teamRoster));
     }
 
     @GetMapping("/customer-followups/restock")
