@@ -2170,8 +2170,11 @@ public final class DhbOrderSyncService {
             if (blank(orderNo) || facts.shipTime() == null) return ProjectionOutcome.REVIEW;
             var mapping = store.findActiveMapping(
                     caller.tenantId(), task.connectorId(), SOURCE_OBJECT_SALES_ORDER, orderNo);
-            if (mapping == null || mapping.internalObjectId() == null) return ProjectionOutcome.REVIEW;
-            var order = orderProjectionClient.salesOrder(sourceCaller, mapping.internalObjectId());
+            Long orderId = mapping == null || mapping.internalObjectId() == null
+                    ? orderProjectionClient.historicalShipmentOrder(sourceCaller, task.connectorId(), no, orderNo)
+                    : mapping.internalObjectId();
+            if (orderId == null) return ProjectionOutcome.REVIEW;
+            var order = orderProjectionClient.salesOrder(sourceCaller, orderId);
             if (order == null) return ProjectionOutcome.REVIEW;
             Long warehouse = warehouseId(caller.tenantId(), task.connectorId(), no, summary,
                     DhbShipmentTransportMapper.map(payload.get("detail")),

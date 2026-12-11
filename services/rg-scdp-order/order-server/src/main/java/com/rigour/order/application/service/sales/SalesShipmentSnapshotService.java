@@ -14,12 +14,21 @@ public class SalesShipmentSnapshotService {
         this.store = store;
     }
 
-    public Long save(SalesShipmentSnapshotCommand c) {
+    public Long historicalOrder(java.util.UUID connector, String shipmentNo, String sourceOrderNo) {
+        return store.historicalOrder(serviceTenant(), connector, shipmentNo, sourceOrderNo);
+    }
+
+    private String serviceTenant() {
         var caller = AuthorizationContext.requireCurrent();
         if (!"SERVICE".equals(caller.principalScope())
                 || caller.tenantId() == null
                 || !caller.roles().contains("DHB_ORDER_SYNC_SERVICE"))
             throw new AuthorizationDeniedException("DHB shipment sync only");
+        return caller.tenantId().toString();
+    }
+
+    public Long save(SalesShipmentSnapshotCommand c) {
+        var tenant = serviceTenant();
         if (c == null
                 || c.connectorId() == null
                 || c.shipmentNo() == null
@@ -28,6 +37,6 @@ public class SalesShipmentSnapshotService {
                 || c.payload().isEmpty()) throw new IllegalArgumentException("来源发货单标识和资料不能为空");
         if (!java.util.Set.of("CREATED", "SHIPPED", "SIGNED", "CANCELLED").contains(c.statusCode()))
             throw new IllegalArgumentException("来源发货状态无效");
-        return store.save(caller.tenantId().toString(), c);
+        return store.save(tenant, c);
     }
 }

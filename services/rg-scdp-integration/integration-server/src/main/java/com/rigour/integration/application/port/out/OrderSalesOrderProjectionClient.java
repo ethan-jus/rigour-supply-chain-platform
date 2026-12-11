@@ -18,6 +18,10 @@ import java.util.Optional;
 
 /** Integration向Order投影自研销售订单、发货、回款、退款和资金单据的出站端口；实现只能调用Order公开API。 */
 public interface OrderSalesOrderProjectionClient {
+    default Long historicalShipmentOrder(CallerIdentity caller, java.util.UUID connector, String shipmentNo, String sourceOrderNo) {
+        return null;
+    }
+
     default Long saveShipmentSnapshot(
             CallerIdentity caller,
             com.rigour.order.api.v1.model.SalesShipmentSnapshotCommand command) {

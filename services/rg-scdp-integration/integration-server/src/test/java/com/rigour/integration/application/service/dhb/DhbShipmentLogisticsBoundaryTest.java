@@ -183,6 +183,16 @@ class DhbShipmentLogisticsBoundaryTest {
     }
 
     @Test
+    void logisticsCanUseConfirmedHistoricalOrderWithoutReplayingStock() {
+        when(client.getShipmentContent(any(), eq("FH001"))).thenReturn(logisticsDetail("极兔速递", "JT001"));
+        when(order.historicalShipmentOrder(any(),eq(connector),eq("FH001"),eq("DH001"))).thenReturn(11L);
+        when(order.salesOrder(any(),eq(11L))).thenReturn(json.readValue("{\"id\":11}",SalesOrderDetailView.class));
+        runLogistics();
+        verify(order).syncShipmentTransport(any(),argThat(c -> Long.valueOf(11).equals(c.salesOrderId())));
+        verifyNoInteractions(erp);
+    }
+
+    @Test
     void scheduledLogisticsRetriesAFormerlyUnnumberedShipmentOutsideTheNextScan() {
         mappedSalesOrder();
         var work = mock(DhbIncrementalWorkStore.class);
