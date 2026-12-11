@@ -38,6 +38,7 @@ class DhbShipmentLogisticsBoundaryTest {
 
     @BeforeEach
     void setup() {
+        when(order.historicalShipmentOrder(any(), any(), anyString(), anyString())).thenReturn(null);
         when(store.loadTask(tenant, task))
                 .thenReturn(
                         new DhbSyncStore.SyncTaskContext(
@@ -711,12 +712,34 @@ class DhbShipmentLogisticsBoundaryTest {
                 org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "shipmentLines", tenant,connector,"FH001",
                         Map.of("list",List.of(Map.of("goods_num","G1","options_id","0","ships_number",36,
                                 "ships_units_name","桶","order_units_name","箱","base_units_name","桶",
-                                "orders_units","container_units","conversion_number",12))),original);
+                                "orders_units","container_units","conversion_number",12))),original,false);
         assertThat(lines).singleElement().satisfies(line -> {
             assertThat(line.unitCode()).isEqualTo("BUCKET");
             assertThat(line.shippedQuantity()).isEqualByComparingTo("36");
             assertThat(line.salesOrderLineId()).isEqualTo(31L);
         });
+    }
+
+    @Test
+    void historicalShipmentRequiresOriginalLineIdentityAndVerifiedPackagingConversion() {
+        for (var m : List.of(
+                new DhbSyncStore.ExternalObjectMapping(UUID.randomUUID(),"PRODUCT_SPU","G1","G1","ERP","PRODUCT",7L,"G1","ACTIVE",null),
+                new DhbSyncStore.ExternalObjectMapping(UUID.randomUUID(),"PRODUCT_SKU","G1::0","G1::0","ERP","PRODUCT_VARIANT",8L,"SKU8","ACTIVE",null)))
+            when(store.findActiveMapping(tenant,connector,m.sourceObjectType(),m.sourceObjectId())).thenReturn(m);
+        var order = json.readValue("""
+                {"id":11,"lines":[{"id":31,"sourceLineId":"42","productId":7,"productVariantId":8,"quantity":3,"unitCode":"BOX"}]}
+                """, SalesOrderDetailView.class);
+        var row = new HashMap<String,Object>(Map.of("goods_num","G1","options_id","0","ships_number",36,
+                "ships_units_name","桶","orders_list_id",42,"orders_list_info",Map.of("orders_list_id",42,
+                        "order_units_name","箱","base_units_name","桶","shiped_number",36,"conversion_number",12)));
+        Runnable check = () -> org.springframework.test.util.ReflectionTestUtils.invokeMethod(service,
+                "shipmentLines",tenant,connector,"FH001",Map.of("list",List.of(row)),order,true);
+        check.run();
+        row.put("ships_number",37);
+        assertThatThrownBy(check::run).hasMessageContaining("历史发货明细");
+        row.put("ships_number",36);
+        row.put("orders_list_id",43);
+        assertThatThrownBy(check::run).hasMessageContaining("历史发货明细");
     }
 
     @Test
