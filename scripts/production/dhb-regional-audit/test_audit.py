@@ -1,0 +1,181 @@
+import datetime as dt
+import unittest
+from unittest.mock import Mock
+from decimal import Decimal
+from model import compare
+from source import Source, version
+
+DAY = "2026-12-12"
+STAMP = dt.datetime(2026, 12, 8)
+DOC = "DH.20261208.TEST01"
+
+
+class AuditTest(unittest.TestCase):
+    def setUp(self):
+        self.order = dict(
+            OrderDate=int(STAMP.replace(tzinfo=dt.timezone.utc).timestamp()),
+            OrderStatus="finished",
+            ClientAreaID="44",
+            DiscountTotal="59.40",
+            AccountPaid="0",
+        )
+        self.src = dict(orders={DOC: self.order}, confirmed={}, pending={}, total=1)
+        self.data = dict(
+            cities=[
+                dict(department_id=10, department_path="[10,40,1]", city_name="深圳市", region_code="sub"),
+                dict(department_id=40, department_path="[40,1]", city_name="深圳战区", region_code="root"),
+            ],
+            areas=[dict(source_area="44", department_id=10)],
+            history=[],
+            payments=[],
+            cash=[],
+            orders=[
+                dict(
+                    id=1,
+                    order_no=DOC,
+                    source_order_no=DOC,
+                    source_system_code="DINGHUOBAO",
+                    order_date=STAMP,
+                    order_status_code="COMPLETED",
+                    payable_amount=Decimal("59.40"),
+                    deleted=0,
+                    attribution=None,
+                    region_code="sub",
+                )
+            ],
+            board=[
+                dict(
+                    order_id=1,
+                    order_date=STAMP,
+                    order_status_code="COMPLETED",
+                    payable_amount=Decimal("59.40"),
+                    region_code="sub",
+                    deleted=0,
+                )
+            ],
+        )
+        self.policy = dict(known=[])
+
+    def result(self):
+        return compare(self.src, self.data, self.policy, DAY)
+
+    def test_binding_survives_rename_and_rolls_child_to_parent(self):
+        self.data["cities"][0]["city_name"] = "已改名"
+        result = self.result()
+        self.assertFalse(result["issues"])
+        self.assertEqual(result["regions"]["本月"]["深圳战区"]["交易"], 5940)
+
+    def test_identical_department_names_stay_separate(self):
+        self.data["cities"].append(
+            dict(department_id=81, department_path="[81,1]", city_name="深圳战区", region_code="other")
+        )
+        self.data["board"][0]["region_code"] = "other"
+        self.data["areas"][0]["area_code"] = "area-44"
+        result = self.result()
+        self.assertIn("战区归属", {i["kind"] for i in result["issues"]})
+        self.assertEqual(result["regions"]["本年"]["深圳战区（部门 81）"]["交易"], 5940)
+        self.assertEqual(result["regions"]["本年"]["深圳战区（部门 40）"]["交易"], 0)
+
+    def test_missing_fact_and_unexpected_zero(self):
+        self.data["board"] = []
+        issues = self.result()["issues"]
+        self.assertEqual({i["kind"] for i in issues}, {"交易归零", "看板订单"})
+        self.assertTrue(all(i["action"] == "BI" for i in issues))
+
+    def test_no_bulk_false_zero_for_pending_orders(self):
+        self.order["OrderStatus"] = "pending"
+        for x in (self.data["board"][0], self.data["orders"][0]):
+            x["order_status_code"] = "DRAFT"
+        result = self.result()
+        self.assertFalse(result["issues"])
+        self.assertEqual((result["draft_amount"], result["draft_orders"]), (5940, 1))
+
+    def test_historical_protection_matches_both_amounts_and_order(self):
+        self.order["DiscountTotal"] = "60.00"
+        self.policy["known"] = [
+            dict(
+                no=DOC,
+                kind="订单",
+                expected=6000,
+                actual=5940,
+                department_id=40,
+                order=DOC,
+                reason="核定金额",
+            )
+        ]
+        self.assertTrue(self.result()["issues"][0]["known"])
+        self.order["DiscountTotal"] = "61.00"
+        self.assertFalse(self.result()["issues"][0].get("known"))
+
+    def test_absent_pending_receipt_and_confirmed_amount_independent(self):
+        self.order["AccountPaid"] = "5.00"
+        self.src["pending"] = {"FR.1": dict(OrdersNum=DOC, Amount="5.00", ReceiptsDate=DAY)}
+        self.assertEqual(
+            {i["kind"] for i in self.result()["issues"]}, {"已确认到账", "待确认到账", "已确认跨期归属"}
+        )
+
+    def test_previous_net_adjustment_is_not_carried_into_month(self):
+        self.order["AccountPaid"] = "4.00"
+        self.src["confirmed"] = {
+            "FR.1": dict(OrdersNum=DOC, Amount="5.00", ReceiptsDate="2026-11-30", TypeId="Offline")
+        }
+        result = self.result()
+        self.assertEqual(result["regions"]["本月"]["深圳战区"]["来源已确认"], 0)
+        self.assertEqual(result["regions"]["本年"]["深圳战区"]["来源已确认"], 400)
+
+    def test_same_value_wrong_receipt_allocation_is_detected(self):
+        self.order["AccountPaid"] = "5.00"
+        self.src["confirmed"] = {
+            "FR.1": dict(OrdersNum=DOC, Amount="5.00", ReceiptsDate="2026-12-08", TypeId="Offline")
+        }
+        self.data["cash"] = [
+            dict(
+                payment_id=7,
+                order_id=2,
+                reference_no="FR.1",
+                payment_no="P1",
+                region_code="sub",
+                cash_at=STAMP,
+                paid_amount=Decimal("5.00"),
+                payment_status_code="CHECKED",
+                source_document_no="FR.1",
+            )
+        ]
+        result = self.result()
+        item = next(i for i in result["issues"] if i["kind"] == "确认凭证")
+        self.assertEqual(item["no"], "FR.1")
+        self.assertEqual(item["expected"], item["actual"])
+        self.assertNotIn("action", item)
+
+    def test_receipt_change_invalidates_unchanged_order_detail(self):
+        row = dict(OrderStatus="finished", OrderUpdateTime=DAY, OrderTotal=50, PayStatus="paid")
+        self.assertNotEqual(version(row, []), version(row, [("FR.2", DAY, "50", "Offline", False, False)]))
+
+    def test_reject_short_or_duplicate_source_page(self):
+        source = object.__new__(Source)
+        source.token = "test"
+        for records in ([], [{"no": "A"}, {"no": "A"}]):
+            source.call = Mock(return_value=dict(rTotal=2, rData=records))
+            with self.assertRaises(ValueError):
+                source.pages("orders", "no")
+
+
+class EventTest(unittest.TestCase):
+    def test_alert_only_on_change_and_reopens_after_recurrence(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import worker
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, "STATE", Path(tmp)):
+            db = worker.dbstate()
+            item = dict(no=DOC, kind="业务订单", reason="有效业务单缺失", expected=5940)
+            worker.events(db, "batch-1", [item])
+            worker.events(db, "batch-2", [item])
+            worker.events(db, "batch-3", [])
+            worker.events(db, "batch-4", [item])
+            self.assertEqual(
+                [r[0] for r in db.execute("select job from events order by id")],
+                ["batch-1", "batch-3", "batch-4"],
+            )
+            db.close()

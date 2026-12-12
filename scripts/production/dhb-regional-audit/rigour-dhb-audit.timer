@@ -1,0 +1,11 @@
+[Unit]
+Description=Consume newly finished Dinghuobao business jobs
+
+[Timer]
+AccuracySec=5s
+OnBootSec=45s
+OnUnitInactiveSec=30s
+Unit=rigour-dhb-audit.service
+
+[Install]
+WantedBy=timers.target

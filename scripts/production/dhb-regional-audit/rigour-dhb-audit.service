@@ -1,0 +1,19 @@
+[Unit]
+Description=Reconcile Dinghuobao after scheduled business and BI jobs
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+User=rigour-dhb-audit
+Group=rigour-dhb-audit
+StateDirectory=rigour-dhb-audit
+StateDirectoryMode=0700
+LoadCredential=config:/etc/rigour-dhb-audit/config.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/opt/rigour-dhb-audit/current/vendor/usr/lib/python3/dist-packages
+ExecStart=/usr/bin/python3 /opt/rigour-dhb-audit/current/worker.py
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
