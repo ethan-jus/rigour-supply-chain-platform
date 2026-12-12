@@ -65,6 +65,14 @@ class AuditTest(unittest.TestCase):
         self.assertFalse(result["issues"])
         self.assertEqual(result["regions"]["本月"]["深圳战区"]["交易"], 5940)
 
+    def test_missing_city_catalog_cannot_erase_both_sides_of_comparison(self):
+        self.policy["bindings"] = self.result()["bindings"]
+        self.data["cities"] = []
+        result = self.result()
+        self.assertIn("部门绑定丢失", {i["kind"] for i in result["issues"]})
+        self.assertIn("交易归零", {i["kind"] for i in result["issues"]})
+        self.assertEqual(result["regions"]["本年"]["深圳战区"]["来源交易"], 5940)
+
     def test_identical_department_names_stay_separate(self):
         self.data["cities"].append(
             dict(department_id=81, department_path="[81,1]", city_name="深圳战区", region_code="other")

@@ -44,8 +44,21 @@ def compare(src, data, policy, today):
         if row["department_id"] in cities:
             bindings[row["source_area"]].add(root(row["department_id"]))
 
+    previous = policy.get("bindings", {})
+    reference = dict(previous)
+    for src_id, deps in bindings.items():
+        if len(deps) == 1:
+            dep = next(iter(deps))
+            reference[src_id] = [dep, labels[dep]]
+    for dep, name in reference.values():
+        if dep not in labels:
+            labels[dep] = name if name not in labels.values() else f"{name}（部门 {dep}）"
+
     def area(order):
-        candidates = bindings[str(order["ClientAreaID"])]
+        source_id = str(order["ClientAreaID"])
+        candidates = bindings[source_id]
+        if not candidates and source_id in previous:
+            return previous[source_id][0]
         return next(iter(candidates)) if len(candidates) == 1 else UNKNOWN
 
     by_id = {x["id"]: x for x in data["orders"]}
@@ -165,6 +178,11 @@ def compare(src, data, policy, today):
             draft_count += 1
         else:
             total("来源交易", region, business_day(x["order_date"]) if x else day, expected)
+        missing_binding = str(order["ClientAreaID"]) in previous and not bindings[str(order["ClientAreaID"])]
+        if missing_binding and not is_draft and (expected or paid):
+            issue(
+                no, "部门绑定丢失", "本轮缺少上次确认的地区与部门 ID 绑定", region, None, region, action="BI"
+            )
         if region == UNKNOWN and expected and not is_draft:
             issue(
                 no,
@@ -249,7 +267,8 @@ def compare(src, data, policy, today):
                     actual_order,
                     (
                         "BI"
-                        if any(
+                        if missing_binding
+                        or any(
                             b["area_code"] == x["region_code"]
                             and b["department_id"] in cities
                             and root(b["department_id"]) == region
@@ -416,6 +435,7 @@ def compare(src, data, policy, today):
         draft_amount=drafts,
         draft_orders=draft_count,
         regions={period: {labels[r]: values for r, values in rows.items()} for period, rows in stats.items()},
+        bindings=reference,
         department_ids={label: i for i, label in labels.items() if i != UNKNOWN},
         receipt_count=len(src["pending"]) + len(src["confirmed"]) + src.get("cancelled_receipts", 0),
         issues=issues,

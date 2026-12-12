@@ -138,9 +138,13 @@ def run(db):
         cur.execute("select * from " + table)
         data[table] = cur.fetchall()
     mysql.commit()
-    result = compare(
-        source, data, json.loads((STATE / "policy.json").read_text()), datetime.now(CN).date().isoformat()
-    )
+    policy = json.loads((STATE / "policy.json").read_text())
+    prior = db.execute(
+        "select result from runs where refresh is not null order by finished desc limit 1"
+    ).fetchone()
+    if prior:
+        policy["bindings"] = json.loads(prior[0]).get("bindings", policy.get("bindings", {}))
+    result = compare(source, data, policy, datetime.now(CN).date().isoformat())
     started = (
         (job["started_at"] - timedelta(minutes=2))
         .replace(tzinfo=timezone.utc)
