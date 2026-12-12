@@ -9,6 +9,10 @@ public interface DhbIncrementalWorkStore {
 
     Set<String> stage(UUID tenant, UUID connector, String type, List<Item> items, Instant now);
 
+    void requeueMissingOrder(UUID tenant, UUID connector, Item item, Instant now);
+
+    int requeueStalePendingOrders(UUID tenant, UUID connector, Set<String> ids, Instant now);
+
     void complete(
             UUID tenant, UUID connector, String type, Item item, boolean applied, Instant now);
 

@@ -30,8 +30,9 @@ class EmployeeAnalyticsRepositoryTest {
                     + " employee_name VARCHAR, employment_status VARCHAR, city_name VARCHAR,"
                     + " position_name VARCHAR, department_name VARCHAR, department_id BIGINT,"
                     + " department_path VARCHAR, entry_date TIMESTAMP, leave_date TIMESTAMP)");
+        jdbc.execute("CREATE TABLE bi_operating_area_department(tenant_id VARCHAR,area_id VARCHAR,department_id BIGINT,PRIMARY KEY(tenant_id,area_id))");
         jdbc.execute(
-                "CREATE TABLE bi_source_crm_crm_customer_area (tenant_id VARCHAR, area_name"
+                "CREATE TABLE bi_source_crm_crm_customer_area (id VARCHAR, tenant_id VARCHAR, area_name"
                     + " VARCHAR, area_code VARCHAR, status VARCHAR, deleted INT)");
         jdbc.execute("CREATE TABLE bi_source_hr_hr_department(tenant_id VARCHAR,id BIGINT,department_code VARCHAR,"
                 + "department_name VARCHAR,department_path VARCHAR,status_code VARCHAR,deleted INT)");
@@ -55,7 +56,7 @@ class EmployeeAnalyticsRepositoryTest {
                 "INSERT INTO bi_source_hr_hr_employee VALUES"
                     + " ('T','E1','员工1','ACTIVE','北京','销售',NULL,NULL,'[]',NULL,NULL),('T','E2','员工2','LEFT','北京','销售',NULL,NULL,'[]','2026-08-01','2026-09-01'),('OTHER','E3','其他租户','ACTIVE','北京','销售',NULL,NULL,'[]',NULL,NULL)");
         jdbc.update(
-                "INSERT INTO bi_source_crm_crm_customer_area VALUES ('T','北京','BJ','ACTIVE',0)");
+                "INSERT INTO bi_source_crm_crm_customer_area VALUES ('1','T','北京','BJ','ACTIVE',0)");
         var target = new JdbcEmployeeAnalyticsStore(ds);
         var proxy = new org.springframework.aop.framework.ProxyFactory(target);
         proxy.addAdvice(

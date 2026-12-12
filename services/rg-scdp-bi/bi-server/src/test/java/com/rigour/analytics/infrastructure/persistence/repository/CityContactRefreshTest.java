@@ -31,8 +31,9 @@ public class CityContactRefreshTest {
         jdbc.execute(
                 "CREATE ALIAS BIN_TO_UUID FOR"
                     + " 'com.rigour.analytics.infrastructure.persistence.repository.CityContactRefreshTest.identity'");
+        jdbc.execute("CREATE TABLE bi_operating_area_department(tenant_id VARCHAR,area_id VARCHAR,department_id BIGINT,PRIMARY KEY(tenant_id,area_id))");
         jdbc.execute(
-                "CREATE TABLE bi_source_crm_crm_customer_area (tenant_id VARCHAR, area_code"
+                "CREATE TABLE bi_source_crm_crm_customer_area (id VARCHAR, tenant_id VARCHAR, area_code"
                     + " VARCHAR, area_name VARCHAR, parent_area_code VARCHAR, deleted INT, status"
                     + " VARCHAR)");
         // 刻意不建任何微信截图列：用户最终口径不应依赖它。
@@ -51,7 +52,7 @@ public class CityContactRefreshTest {
         jdbc.update("INSERT INTO bi_source_hr_hr_department VALUES ('T',1,'SALES','销售部',NULL,'ACTIVE',0,'[1]'),('T',2,'BJ','北京',1,'ACTIVE',0,'[1,2]')");
         jdbc.update(
                 "INSERT INTO bi_source_crm_crm_customer_area VALUES"
-                    + " ('T','REGION','华北',NULL,0,'ACTIVE'),('T','BJ','北京','REGION',0,'ACTIVE')");
+                    + " ('1','T','REGION','华北',NULL,0,'ACTIVE'),('2','T','BJ','北京','REGION',0,'ACTIVE')");
         jdbc.execute(
                 "CREATE TABLE bi_source_sales_sales_submitted_visit(tenant_id VARCHAR,id"
                     + " VARCHAR,store_id VARCHAR,city_name VARCHAR,submitted_at"

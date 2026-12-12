@@ -67,8 +67,16 @@ SELECT <choose><when test="city">region_code</when><otherwise>owner_staff_code</
     @Delete("DELETE FROM bi_sales_contact_city_dim WHERE tenant_id = #{tenantId}")
     int clearCityDimension(@Param("tenantId") String tenantId);
 
+    default int refreshCityDimension(String tenantId) {
+        bindNewOperatingAreas(tenantId);
+        return insertOperatingCities(tenantId);
+    }
+
+    @Insert(com.rigour.analytics.infrastructure.persistence.scope.OperatingCitySql.BIND_NEW_AREAS)
+    int bindNewOperatingAreas(@Param("tenantId") String tenantId);
+
     @Insert(com.rigour.analytics.infrastructure.persistence.scope.OperatingCitySql.INSERT)
-    int refreshCityDimension(@Param("tenantId") String tenantId);
+    int insertOperatingCities(@Param("tenantId") String tenantId);
 
     @Delete("DELETE FROM bi_customer_attribute_current WHERE tenant_id = #{tenantId}")
     int clearCustomerAttributes(@Param("tenantId") String tenantId);
@@ -115,14 +123,21 @@ ON DUPLICATE KEY UPDATE category_code=VALUES(category_code), category_name=VALUE
 
     /** 保留城市在职零业绩人员；历史业绩人员即使调离城市，也按事实查询其真实状态。 */
     /** The named brand goal must not be derived from a top-N brand ranking. */
+    String CASH_DATE_JOIN = """
+ LEFT JOIN bi_cash_application allocation ON allocation.tenant_id=p.tenant_id COLLATE utf8mb4_general_ci AND allocation.id=p.payment_id
+ LEFT JOIN bi_cash_receipt cash_entry ON cash_entry.tenant_id=allocation.tenant_id AND cash_entry.id=UNHEX(allocation.cash_key)
+""";
+
     String RECEIPT_DETAILS_FROM = """
 <choose>
- <when test="kind == 'receipts'">FROM bi_sales_payment_fact f</when>
+ <when test="kind == 'receipts'">FROM bi_sales_payment_fact f
+  LEFT JOIN bi_cash_application allocation ON allocation.tenant_id=f.tenant_id COLLATE utf8mb4_general_ci AND allocation.id=f.payment_id
+  LEFT JOIN bi_cash_receipt cash_entry ON cash_entry.tenant_id=allocation.tenant_id AND cash_entry.id=UNHEX(allocation.cash_key)</when>
  <otherwise>FROM bi_sales_order_fact f</otherwise>
 </choose>
 WHERE f.tenant_id=#{tenantId} AND f.deleted=0
 <choose>
- <when test="kind == 'receipts'">AND f.payment_time &gt;=#{from} AND f.payment_time &lt;=#{to}</when>
+ <when test="kind == 'receipts'">AND COALESCE(cash_entry.cash_at,f.payment_time) &gt;=#{from} AND COALESCE(cash_entry.cash_at,f.payment_time) &lt;=#{to}</when>
  <otherwise>AND f.order_status_code  NOT IN ('CANCELLED','DELETED') AND f.unpaid_amount &gt;0
  AND f.order_date &gt;=#{from} AND f.order_date &lt;=#{to}</otherwise>
 </choose>
@@ -145,7 +160,7 @@ WHERE f.tenant_id=#{tenantId} AND f.deleted=0
  SELECT f.order_no AS orderNo, f.customer_name AS customerName, f.region_name AS regionName,
  f.owner_staff_name AS ownerStaffName, f.paid_amount AS paidAmount,
  <choose><when test="kind == 'receipts'">
- f.payment_id AS id, f.payment_no AS paymentNo, f.payment_time AS occurredAt,
+ f.payment_id AS id, f.payment_no AS paymentNo, COALESCE(cash_entry.cash_at,f.payment_time) AS occurredAt,
  NULL AS orderAmount, NULL AS unpaidAmount
  </when><otherwise>
  f.order_id AS id, NULL AS paymentNo, f.order_date AS occurredAt,
@@ -292,10 +307,11 @@ SELECT e.employee_code AS ownerStaffCode, e.employee_name AS ownerStaffName,
           AND o.order_date&gt;=#{from} AND o.order_date&lt;=#{to})
        OR EXISTS (
        SELECT 1 FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
         WHERE p.tenant_id=e.tenant_id AND p.owner_staff_code=e.employee_code
           AND p.region_code""" + REGION_SCOPE + """
  AND p.deleted=0
-          AND p.payment_time&gt;=#{from} AND p.payment_time&lt;=#{to}))
+          AND COALESCE(cash_entry.cash_at,p.payment_time)&gt;=#{from} AND COALESCE(cash_entry.cash_at,p.payment_time)&lt;=#{to}))
  ORDER BY e.employee_code
 </script>
 """)
@@ -574,13 +590,14 @@ history_orders AS (
 period_payments AS (
     SELECT p.customer_id AS customerId,
            COUNT(*) AS paymentCount,
-           MAX(p.payment_time) AS lastPaymentTime
+           MAX(COALESCE(cash_entry.cash_at,p.payment_time)) AS lastPaymentTime
       FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
       JOIN base_customers c ON c.customerId = p.customer_id
      WHERE p.tenant_id = #{tenantId}
        AND p.deleted = 0
-       AND p.payment_time &gt;= #{from}
-       AND p.payment_time &lt;= #{to}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
        AND p.region_code""" + REGION_SCOPE + """
 
@@ -753,13 +770,14 @@ history_orders AS (
 period_payments AS (
     SELECT p.customer_id AS customerId,
            COUNT(*) AS paymentCount,
-           MAX(p.payment_time) AS lastPaymentTime
+           MAX(COALESCE(cash_entry.cash_at,p.payment_time)) AS lastPaymentTime
       FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
       JOIN base_customers c ON c.customerId = p.customer_id
      WHERE p.tenant_id = #{tenantId}
        AND p.deleted = 0
-       AND p.payment_time &gt;= #{from}
-       AND p.payment_time &lt;= #{to}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
        AND p.region_code""" + REGION_SCOPE + """
 
@@ -943,13 +961,14 @@ history_orders AS (
 period_payments AS (
     SELECT p.customer_id AS customerId,
            COUNT(*) AS paymentCount,
-           MAX(p.payment_time) AS lastPaymentTime
+           MAX(COALESCE(cash_entry.cash_at,p.payment_time)) AS lastPaymentTime
       FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
       JOIN base_customers c ON c.customerId = p.customer_id
      WHERE p.tenant_id = #{tenantId}
        AND p.deleted = 0
-       AND p.payment_time &gt;= #{from}
-       AND p.payment_time &lt;= #{to}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+       AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
        AND p.region_code""" + REGION_SCOPE + """
 
@@ -1065,10 +1084,11 @@ SELECT COUNT(*) AS paymentCount,
        COALESCE(SUM(p.paid_amount), 0) AS receiptAmount,
        MAX(p.source_updated_time) AS latestUpdatedTime
   FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
  WHERE p.tenant_id = #{tenantId}
    AND p.deleted = 0
-   AND p.payment_time &gt;= #{from}
-   AND p.payment_time &lt;= #{to}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
    AND p.region_code""" + REGION_SCOPE + """
 
@@ -1281,14 +1301,15 @@ SELECT COALESCE(SUM(o.unpaid_amount), 0) AS riskAmount,
             """
 <script>
 SELECT 'receipt_amount' AS metricCode,
-       DATE_FORMAT(TIMESTAMPADD(HOUR, 8, p.payment_time), '%Y-%m-%d') AS period,
+       DATE_FORMAT(TIMESTAMPADD(HOUR, 8, COALESCE(cash_entry.cash_at,p.payment_time)), '%Y-%m-%d') AS period,
        COALESCE(SUM(p.paid_amount), 0) AS value,
        COUNT(*) AS secondaryValue
   FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
  WHERE p.tenant_id = #{tenantId}
    AND p.deleted = 0
-   AND p.payment_time &gt;= #{from}
-   AND p.payment_time &lt;= #{to}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
    AND p.region_code""" + REGION_SCOPE + """
 
@@ -1302,7 +1323,7 @@ SELECT 'receipt_amount' AS metricCode,
 <if test="sourceSystemCode != null">
    AND p.source_system_code = #{sourceSystemCode}
 </if>
- GROUP BY DATE_FORMAT(TIMESTAMPADD(HOUR, 8, p.payment_time), '%Y-%m-%d')
+ GROUP BY DATE_FORMAT(TIMESTAMPADD(HOUR, 8, COALESCE(cash_entry.cash_at,p.payment_time)), '%Y-%m-%d')
  ORDER BY period
 </script>
 """)
@@ -1424,10 +1445,11 @@ SELECT p.owner_staff_code AS ownerStaffCode,
        COUNT(*) AS paymentCount,
        COUNT(DISTINCT p.customer_id) AS customerCount
   FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
  WHERE p.tenant_id = #{tenantId}
    AND p.deleted = 0
-   AND p.payment_time &gt;= #{from}
-   AND p.payment_time &lt;= #{to}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
    AND NULLIF(TRIM(p.owner_staff_code), '') IS NOT NULL
    AND UPPER(TRIM(p.owner_staff_code)) NOT IN ('UNKNOWN', 'MULTI')
 <if test="regionCode != null">
@@ -1458,11 +1480,12 @@ SELECT p.owner_staff_code AS ownerStaffCode,
 
     String CITY_RECEIPT_SOURCE = """
   FROM bi_sales_payment_fact p
+""" + CASH_DATE_JOIN + """
 """ + DISPLAY_CITY_JOIN + "p.region_code " + DISPLAY_CITY_END + """
  WHERE p.tenant_id = #{tenantId}
    AND p.deleted = 0
-   AND p.payment_time &gt;= #{from}
-   AND p.payment_time &lt;= #{to}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &gt;= #{from}
+   AND COALESCE(cash_entry.cash_at,p.payment_time) &lt;= #{to}
 <if test="regionCode != null">
    AND p.region_code""" + REGION_SCOPE + """
 
@@ -1502,7 +1525,7 @@ SELECT COALESCE(display_city.region_code, NULLIF(TRIM(p.region_code), ''), 'UNKN
 
     @Select("""
 <script>
-SELECT DATE(TIMESTAMPADD(HOUR, 8, p.payment_time)) AS receiptDay,
+SELECT DATE(TIMESTAMPADD(HOUR, 8, COALESCE(cash_entry.cash_at,p.payment_time))) AS receiptDay,
        COALESCE(display_city.region_code, NULLIF(TRIM(p.region_code), ''), 'UNKNOWN') AS regionCode,
        COALESCE(MAX(display_city.city_name), MAX(NULLIF(TRIM(p.region_name), '')), MAX(NULLIF(TRIM(p.region_code), '')), '归属待核对') AS regionName,
        SUM(p.paid_amount) AS receiptAmount
@@ -5449,6 +5472,12 @@ LEFT JOIN (
   UNION
   SELECT tenant_id,source_region_code AS source_code,region_code,city_name
   FROM bi_sales_contact_city_dim WHERE source_region_code IS NOT NULL
+  UNION
+  SELECT c.tenant_id,area.area_code,c.region_code,c.city_name
+  FROM bi_sales_contact_city_dim c
+  JOIN bi_operating_area_department binding ON binding.tenant_id=UUID_TO_BIN(c.tenant_id) AND binding.department_id=c.department_id
+  JOIN bi_source_crm_crm_customer_area area ON area.tenant_id=binding.tenant_id
+   AND area.id=binding.area_id AND area.deleted=0 AND area.status='ACTIVE'
  ) city_codes
  GROUP BY tenant_id,source_code HAVING COUNT(*)=1
 ) historical_city ON historical_city.tenant_id=o.tenant_id

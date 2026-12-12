@@ -3091,7 +3091,10 @@ public final class DhbOrderSyncService {
         var candidates =
                 orderProjectionClient.knownSourceOrders(
                         orderServiceCaller(caller.tenantId()), task.connectorId(), null);
+        var known = Set.copyOf(candidates);
         var present = new java.util.HashSet<String>();
+        var missing = new ArrayList<OrderSummary>();
+        var pendingReview = new java.util.HashSet<String>();
         PageRequest request = PageRequest.first(1000);
         long total = -1;
         boolean complete = false;
@@ -3106,6 +3109,15 @@ public final class DhbOrderSyncService {
             for (var item : page.items()) {
                 if (blank(item.orderNumber()) || !present.add(item.orderNumber()))
                     throw new IllegalStateException("来源订单分页缺号或重复，本次不判定删除");
+                if (item.createdAt() != null && !item.createdAt().isBefore(HISTORY_CUTOVER)
+                        && "PENDING_REVIEW".equals(dhbOrderStatusCode(item.status()))) {
+                    pendingReview.add(item.orderNumber());
+                }
+                if (!known.contains(item.orderNumber()) && item.createdAt() != null
+                        && !item.createdAt().isBefore(HISTORY_CUTOVER)
+                        && inactiveOrderStatus(item.status(), map(item.attributes())) == null) {
+                    missing.add(item);
+                }
             }
             progress.accept("核对来源删除状态：已读取 " + present.size() + " / " + total);
             if (!page.hasNext()) {
@@ -3115,6 +3127,18 @@ public final class DhbOrderSyncService {
             request = page.nextRequest();
         }
         if (!complete) throw new IllegalStateException("来源订单分页不完整，本次不判定删除");
+        // Only a complete source scan may recover orders outside the incremental window.
+        // Direct legacy orders may already exist without a history-ledger link.
+        int queued = 0;
+        for (var item : missing) {
+            if (orderProjectionClient.findSalesOrderBySource(orderServiceCaller(caller.tenantId()),
+                    SOURCE_SYSTEM_DINGHUOBAO, item.orderNumber()).isPresent()) continue;
+            var work = workItems(List.of(item)).get(item.orderNumber());
+            incrementalWork.requeueMissingOrder(caller.tenantId(), task.connectorId(), work, Instant.now());
+            queued++;
+        }
+        int pendingRechecks = pendingReview.isEmpty() ? 0 : incrementalWork.requeueStalePendingOrders(
+                caller.tenantId(), task.connectorId(), pendingReview, Instant.now());
         long deleted = 0, review = 0;
         for (String no : candidates) {
             if (present.contains(no) || !client.orderMissing(task.connector(), no)) continue;
@@ -3139,13 +3163,13 @@ public final class DhbOrderSyncService {
         return new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
                 "ORDER",
                 "SOURCE_PRESENCE",
-                review == 0 ? "SUCCEEDED" : "SUCCEEDED_WITH_WARNINGS",
+                review == 0 && queued == 0 ? "SUCCEEDED" : "SUCCEEDED_WITH_WARNINGS",
                 null,
                 total,
                 deleted,
                 review,
                 Map.of(),
-                "来源存在性核对完成；已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔。",
+                "来源存在性核对完成；已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔，缺失订单进入补拉队列 " + queued + " 笔，待审核状态复核 " + pendingRechecks + " 笔。",
                 0L,
                 0L,
                 deleted,
@@ -4369,9 +4393,15 @@ public final class DhbOrderSyncService {
                         sourceModifierIds,
                         sourceModifierNames,
                         employeeCache);
-        String regionCode = allowRegionFallback
-                ? customerRegionCode(tenantId, customer, customerRegionCache) : null;
-        boolean regionFromCustomer = regionCode != null;
+        String areaId = first(content, list, "ClientAreaID", "ClientAreaId");
+        var area = allowRegionFallback && !blank(areaId)
+                ? store.findActiveMapping(tenantId, connectorId, "CUSTOMER_AREA", areaId) : null;
+        String regionCode = area == null ? null : area.internalObjectNo();
+        boolean regionFromCustomer = false;
+        if (allowRegionFallback && blank(regionCode)) {
+            regionCode = customerRegionCode(tenantId, customer, customerRegionCache);
+            regionFromCustomer = !blank(regionCode);
+        }
         String ownerFallbackReason = null;
         if (allowOwnerFallback && people.missingOwner() && !cancelled && crmCustomerAttributionClient != null) {
             var manager = crmCustomerAttributionClient.cityManager(orderServiceCaller(tenantId), customer.internalObjectId());

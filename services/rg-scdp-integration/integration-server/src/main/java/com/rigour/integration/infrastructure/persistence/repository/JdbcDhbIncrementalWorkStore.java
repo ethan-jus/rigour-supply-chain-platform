@@ -97,6 +97,27 @@ public class JdbcDhbIncrementalWorkStore implements DhbIncrementalWorkStore {
                    + " source_updated_at<=VALUES(source_updated_at))";
     }
 
+    @Transactional
+    public void requeueMissingOrder(UUID tenant, UUID connector, Item item, Instant now) {
+        stage(tenant, connector, "SALES_ORDER", List.of(item), now);
+        jdbc.update("UPDATE integration_dhb_incremental_work SET applied=0,retry_at=?"
+                + " WHERE tenant_id=? AND connector_id=? AND object_type='SALES_ORDER'"
+                + " AND source_id=? AND fingerprint=? AND applied=1 AND retry_policy='AUTO'",
+                utc(now), tenant.toString(), connector.toString(), item.id(), item.fingerprint());
+    }
+
+    @Override
+    public int requeueStalePendingOrders(UUID tenant, UUID connector, Set<String> ids, Instant now) {
+        if (ids.isEmpty()) return 0;
+        var args = new ArrayList<Object>(List.of(utc(now), tenant.toString(), connector.toString(),
+                utc(now.minus(Duration.ofDays(1)))));
+        args.addAll(ids);
+        return jdbc.update("UPDATE integration_dhb_incremental_work SET applied=0,retry_at=?"
+                + " WHERE tenant_id=? AND connector_id=? AND object_type='SALES_ORDER'"
+                + " AND applied=1 AND retry_policy='AUTO' AND checked_at<? AND source_id IN ("
+                + String.join(",", Collections.nCopies(ids.size(), "?")) + ")", args.toArray());
+    }
+
     public void complete(
             UUID tenant, UUID connector, String type, Item item, boolean applied, Instant now) {
         jdbc.update(

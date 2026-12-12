@@ -39,6 +39,8 @@ public class JdbcCityContactAnalyticsStore implements CityContactAnalyticsStore 
     @Transactional(rollbackFor = Exception.class)
     public void refreshCities(String tenantId) {
         var args = new MapSqlParameterSource("tenant", tenantId);
+        jdbc.update(com.rigour.analytics.infrastructure.persistence.scope.OperatingCitySql.BIND_NEW_AREAS
+                .replace("#{tenantId}", ":tenant"), args);
         jdbc.update("DELETE FROM bi_sales_contact_city_dim WHERE tenant_id = :tenant", args);
         jdbc.update(
                 com.rigour.analytics.infrastructure.persistence.scope.OperatingCitySql.INSERT.replace("#{tenantId}", ":tenant"),

@@ -43,17 +43,40 @@ public final class OperatingCitySql {
    ORDER BY JSON_LENGTH(ancestor.department_path),ancestor.region_code LIMIT 1)
 """;
 
-    public static final String SELECT = """
-SELECT d.tenant_id,d.department_code,d.department_name,d.id,d.department_path,
- (SELECT CASE WHEN COUNT(*)=1 THEN MIN(a.area_code) END
-    FROM bi_source_crm_crm_customer_area a
-   WHERE a.tenant_id=UUID_TO_BIN(d.tenant_id) AND a.deleted=0 AND a.status='ACTIVE'
-     AND TRIM(TRAILING '市' FROM TRIM(a.area_name))=TRIM(TRAILING '市' FROM TRIM(d.department_name)))
+    private static final String SALES_DEPARTMENTS = """
  FROM bi_source_hr_hr_department d
  JOIN bi_source_hr_hr_department p ON p.tenant_id=d.tenant_id AND p.id<>d.id AND REPLACE(REPLACE(REPLACE(d.department_path,'[',','),']',','),' ','') LIKE CONCAT('%,',p.id,',%')
  WHERE d.tenant_id=#{tenantId} AND d.deleted=0 AND d.status_code='ACTIVE'
    AND p.deleted=0 AND p.status_code='ACTIVE' AND p.department_name='销售部'
 """;
+
+    // Discover only previously unbound areas. A display-name change cannot move an existing ID.
+    public static final String BIND_NEW_AREAS = """
+INSERT INTO bi_operating_area_department (tenant_id,area_id,department_id)
+SELECT a.tenant_id,a.id,MIN(d.id)
+FROM bi_source_crm_crm_customer_area a
+JOIN (
+ SELECT d.tenant_id,d.id,d.department_name
+""" + SALES_DEPARTMENTS + """
+) d ON a.tenant_id=UUID_TO_BIN(d.tenant_id)
+LEFT JOIN bi_operating_area_department bound ON bound.tenant_id=a.tenant_id AND bound.area_id=a.id
+WHERE a.deleted=0 AND a.status='ACTIVE' AND bound.area_id IS NULL
+ AND (TRIM(TRAILING '市' FROM TRIM(a.area_name))=TRIM(TRAILING '市' FROM TRIM(d.department_name))
+  OR (RIGHT(TRIM(a.area_name),1)='市'
+   AND (RIGHT(TRIM(d.department_name),2)='战区' OR INSTR(d.department_name,'/')>0)
+   AND LOCATE(CONCAT(',',TRIM(TRAILING '市' FROM TRIM(a.area_name)),','),
+       CONCAT(',',REPLACE(TRIM(TRAILING '战区' FROM TRIM(d.department_name)),'/',','),','))>0))
+GROUP BY a.tenant_id,a.id HAVING COUNT(DISTINCT d.id)=1
+ON DUPLICATE KEY UPDATE department_id=bi_operating_area_department.department_id
+""";
+
+    public static final String SELECT = """
+SELECT d.tenant_id,d.department_code,d.department_name,d.id,d.department_path,
+ (SELECT CASE WHEN COUNT(*)=1 THEN MIN(a.area_code) END
+    FROM bi_operating_area_department b
+    JOIN bi_source_crm_crm_customer_area a ON a.tenant_id=b.tenant_id AND a.id=b.area_id
+   WHERE b.tenant_id=UUID_TO_BIN(d.tenant_id) AND b.department_id=d.id AND a.deleted=0 AND a.status='ACTIVE')
+""" + SALES_DEPARTMENTS;
 
     public static final String INSERT = """
 INSERT INTO bi_sales_contact_city_dim

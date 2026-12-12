@@ -331,6 +331,11 @@ class BiSupplyScopeIntegrationTest {
                        (?,4,4,'NB','2026-10-01 16:00:00',500,UTC_TIMESTAMP(6),1),
                        (?,5,2,'HZ','2026-09-30 15:59:59.999999',900,UTC_TIMESTAMP(6),0)
                 """, tenant, tenant, tenant, tenant, tenant);
+        // The receipt belongs to October even if its order allocation was entered in September.
+        jdbc.update("UPDATE bi_sales_payment_fact SET payment_time='2026-09-02' WHERE tenant_id=? AND payment_id=1",tenant);
+        String receiptKey = "%032x".formatted(1);
+        jdbc.update("INSERT INTO bi_cash_application(tenant_id,id,order_id,cash_key,amount,verified) VALUES (?,1,2,?,50,0)",tenant,receiptKey);
+        jdbc.update("INSERT INTO bi_cash_receipt(tenant_id,id,cash_at,amount,verified) VALUES (?,UNHEX(?),'2026-09-30 16:00:00',50,0)",tenant,receiptKey);
         var from = Instant.parse("2026-09-30T16:00:00Z");
         var to = Instant.parse("2026-10-31T15:59:59.999999Z");
         var unrestricted = policy(List.of(clause("ALL", all(), all(), all())), all(), all());
@@ -1068,6 +1073,21 @@ class BiSupplyScopeIntegrationTest {
         var selfFilter = com.rigour.analytics.infrastructure.persistence.scope.BiScopePredicates.predicate(self, "CUSTOMER");
         var selfArgs = new ArrayList<Object>(); selfArgs.add(tenant); selfArgs.addAll(selfFilter.args());
         assertThat(jdbc.queryForList("SELECT a.customer_id FROM bi_customer_authority a WHERE a.tenant_id=? AND " + selfFilter.text(), Long.class, selfArgs.toArray())).containsExactly(1L, 3L);
+    }
+
+    @Test
+    void areaBindingSurvivesDepartmentRenameAndReuseOfItsOldName() {
+        department(1,null,"SALES","销售部");
+        department(12,1L,"XA","西安市");
+        jdbc.update("INSERT INTO bi_source_crm_crm_customer_area(id,tenant_id,area_code,area_name,status,deleted)"
+                + " VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),'AREA_XA','西安市','ACTIVE',0)",UUID.randomUUID().toString(),tenant);
+        productionMapper.refreshCityDimension(tenant);
+        jdbc.update("UPDATE bi_source_hr_hr_department SET department_name='新部门名称' WHERE tenant_id=? AND id=12",tenant);
+        department(13,1L,"OTHER","西安市");
+        productionMapper.clearCityDimension(tenant);
+        productionMapper.refreshCityDimension(tenant);
+        assertThat(jdbc.queryForList("SELECT department_id FROM bi_sales_contact_city_dim WHERE tenant_id=? AND source_region_code='AREA_XA'",Long.class,tenant))
+                .containsExactly(12L);
     }
 
     @Test

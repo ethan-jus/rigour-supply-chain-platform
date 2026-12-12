@@ -67,6 +67,35 @@ class DhbOrderSyncServiceLineMappingTest {
         org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).orderMissing(any(),eq("EXISTS"));
     }
 
+    @Test
+    void completeInventoryQueuesAnActiveModernOrderMissingFromBothOrderSources() throws Exception {
+        UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), taskId = UUID.randomUUID();
+        var store = mock(DhbSyncStore.class);
+        var client = mock(DhbClient.class);
+        var orders = mock(OrderSalesOrderProjectionClient.class);
+        var service = new DhbOrderSyncService(store, client, orders, proxy(HrDhbStaffSyncClient.class));
+        var work = mock(com.rigour.integration.application.port.out.DhbIncrementalWorkStore.class);
+        var field = DhbOrderSyncService.class.getDeclaredField("incrementalWork");
+        field.setAccessible(true);
+        field.set(service, work);
+        var callerMethod = DhbOrderSyncService.class.getDeclaredMethod("orderServiceCaller", UUID.class);
+        callerMethod.setAccessible(true);
+        var caller = (com.rigour.shared.context.CallerIdentity) callerMethod.invoke(null, tenant);
+        when(store.loadTask(tenant, taskId)).thenReturn(new DhbSyncStore.SyncTaskContext(tenant, taskId,
+                connector, "orders", "ORDER", "ACTIVE", "https://example.test", "secret", "ACTIVE", 100, 1, 0, true));
+        var date = Instant.parse("2026-12-01T12:00:00Z");
+        var missing = new DhbClient.OrderSummary("D1", "D1", "pending", BigDecimal.ONE, date, date, null, null, Map.of());
+        var request = DhbClient.PageRequest.first(1000);
+        when(client.getOrders(any(), any())).thenReturn(new DhbClient.Page<>(request, 1001, List.of(missing)));
+        assertThatThrownBy(() -> service.reconcileDeletedOrders(caller, taskId, 1, x -> {})).hasMessageContaining("分页不完整");
+        org.mockito.Mockito.verifyNoInteractions(work);
+        when(client.getOrders(any(), any())).thenReturn(new DhbClient.Page<>(request, 1, List.of(missing)));
+        var result = service.reconcileDeletedOrders(caller, taskId, 1, x -> {});
+        assertThat(result.message()).contains("进入补拉队列 1 笔");
+        verify(work).requeueStalePendingOrders(eq(tenant), eq(connector), eq(java.util.Set.of("D1")), any());
+        verify(work).requeueMissingOrder(eq(tenant), eq(connector), argThat(i -> i.id().equals("D1")), any());
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"listCancelled", "detailCancelled", "zeroSettlement", "zeroSettlementGift", "listDeleted", "detailDeleted"})
     void retainsInactiveSourceWithoutRequiringCustomerOrProductMapping(String scenario) throws Exception {
@@ -709,15 +738,18 @@ class DhbOrderSyncServiceLineMappingTest {
         mappings.put(key(tenantId, connectorId, "PRODUCT_SKU", "PROD-1::SKU-1"),
                 mapping("PRODUCT_SKU", "PROD-1::SKU-1", "SKU-1",
                         "ERP", "PRODUCT_VARIANT", 11L, "SK202608220001"));
+        mappings.put(key(tenantId, connectorId, "CUSTOMER_AREA", "44089"),
+                mapping("CUSTOMER_AREA", "44089", "上海市", "CRM", "CUSTOMER_AREA", null, "AREA-SH"));
         DhbOrderSyncService service = service(storeWithMappings(mappings));
 
         SalesOrderCommand command = prepareSalesOrderCommand(service, tenantId, connectorId,
-                Map.of("ClientNO", "C-001",
+                Map.of("ClientNO", "C-001", "ClientAreaID", "44089",
                         "ClientName", "上海客户",
                         "OrderDate", "2026-08-25 10:00:00",
                         "OrderProduct", List.of(orderProductRow(
                                 "LINE-1", "PROD-1", "SKU-1", "2", "10.00"))));
 
+        assertThat(command.regionCode()).isEqualTo("AREA-SH");
         assertThat(command.customerId()).isEqualTo(401L);
         assertThat(command.customerCodeSnapshot()).isEqualTo("CRM202608250001");
         assertThat(command.customerNameSnapshot()).isEqualTo("上海客户");
