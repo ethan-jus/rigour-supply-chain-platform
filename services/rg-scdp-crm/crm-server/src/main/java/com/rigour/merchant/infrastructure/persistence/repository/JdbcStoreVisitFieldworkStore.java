@@ -25,7 +25,6 @@ public class JdbcStoreVisitFieldworkStore implements StoreVisitFieldworkStore {
     public String businessType(String tenant,String store){return jdbc.queryForObject("SELECT business_type_code FROM crm_store_master WHERE tenant_id=? AND id=?",String.class,tenant,store);}
     public List<Progress> businesses(String tenant,String store){return jdbc.query("SELECT business_line_code,intention_level,cooperation_status FROM crm_store_business_progress WHERE tenant_id=? AND store_id=? ORDER BY business_line_code",(r,n)->new Progress(r.getString(1),r.getString(2),r.getString(3)),tenant,store);}
     public String syncStatus(String tenant,String visit){return jdbc.query("SELECT sync_status FROM crm_visit_fieldwork WHERE tenant_id=? AND visit_id=?",(r,n)->r.getString(1),tenant,visit).stream().findFirst().orElse("NONE");}
-    public Draft submitted(String tenant,String visit){return jdbc.query("SELECT accepted_json FROM crm_visit_fieldwork WHERE tenant_id=? AND visit_id=?",(r,n)->json.readValue(r.getString(1),Accepted.class).draft(),tenant,visit).stream().findFirst().orElse(null);}
     public void validateCurrent(StoreScope scope,String store,String visit,Draft draft){
         var row=pools.detail(scope,store);
         if(!"PRIVATE".equals(row.poolType())||!Objects.equals(scope.access().employeeId(),row.ownerEmployeeId()))throw new AuthorizationDeniedException("store-current-owner");
@@ -46,8 +45,8 @@ public class JdbcStoreVisitFieldworkStore implements StoreVisitFieldworkStore {
                 &&Objects.equals(a.employeeId(),Objects.toString(current.get("owner_employee_id"),null))
                 &&((Number)current.get("revision")).longValue()==d.storeRevision()
                 &&"ACTIVE".equals(current.get("record_status"))&&!"CLOSED".equals(current.get("business_status"));
-        // Always retain the historical observation. A conflict never overwrites newer store facts.
-        jdbc.update("INSERT INTO crm_visit_fieldwork(tenant_id,visit_id,store_id,ownership_id,accepted_json,sync_status,submitted_at,applied_at) VALUES(?,?,?,?,?,?,?,?)",tenant,e.visitId(),store,e.ownershipId(),json.writeValueAsString(a),matches?"APPLIED":"CONFLICT",Timestamp.from(e.submittedAt()),matches?Timestamp.from(now):null);
+        // Keep the application receipt in CRM; Sales owns the submitted observation.
+        jdbc.update("INSERT INTO crm_visit_fieldwork(tenant_id,visit_id,store_id,ownership_id,accepted_json,sync_status,submitted_at,applied_at) VALUES(?,?,?,?,?,?,?,?)",tenant,e.visitId(),store,e.ownershipId(),"{}",matches?"APPLIED":"CONFLICT",Timestamp.from(e.submittedAt()),matches?Timestamp.from(now):null);
         jdbc.update("DELETE FROM crm_visit_contact WHERE tenant_id=? AND visit_id=?",tenant,e.visitId());
         for(var c:a.contacts())jdbc.update("INSERT INTO crm_visit_contact(tenant_id,visit_id,contact_id,contact_snapshot,recorded_at,recorded_by) VALUES(?,?,?,?,?,?)",tenant,e.visitId(),c.id(),json.writeValueAsString(c),Timestamp.from(e.submittedAt()),a.actorUserId());
         if(matches){

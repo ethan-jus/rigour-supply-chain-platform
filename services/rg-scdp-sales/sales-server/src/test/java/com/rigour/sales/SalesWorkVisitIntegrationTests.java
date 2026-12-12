@@ -187,6 +187,45 @@ class SalesWorkVisitIntegrationTests {
         clear.invoke(null);
     }
 
+    @Autowired private com.rigour.sales.infrastructure.persistence.JdbcStoreHistoryReader historyReader;
+    @Autowired private com.rigour.sales.api.InternalStoreHistoryController historyEndpoint;
+
+    @Test
+    void crmHistoryUsesLiveSalesResultCountsAndScopedAttachments() {
+        var id=UUID.randomUUID();var second=UUID.randomUUID();var attachment=UUID.randomUUID();
+        jdbc.update("UPDATE sales_profile SET employee_id=NULL,platform_user_id=?,hr_employee_id=755,hr_employee_code='H755' WHERE tenant_id=? AND id=?",bin(userId),bin(tenantId),bin(profileId));
+        for(var capture:List.of(id,second)) {
+            var first=capture.equals(id);
+            jdbc.update("""
+                    INSERT INTO sales_visit(id,tenant_id,sales_profile_id,crm_store_id,crm_visit_id,target_type,status,
+                      checked_in_at,checked_out_at,submitted_at,result_submitted_at,final_reason_code,result_note,
+                      historical_employee_name,created_at,updated_at)
+                    VALUES(?,?,?,755,?,'STORE','CHECKED_OUT',?,UTC_TIMESTAMP(),UTC_TIMESTAMP(),UTC_TIMESTAMP(),'TEMPORARY_H5','原结果','测试员工',UTC_TIMESTAMP(),UTC_TIMESTAMP())
+                    """,bin(capture),bin(tenantId),bin(profileId),first?311:312,first?"2026-01-01 03:00:00":"2026-01-02 03:00:00");
+        }
+        jdbc.update("""
+                INSERT INTO sales_visit_evidence(id,tenant_id,visit_id,client_evidence_id,evidence_type,evidence_role,
+                  object_key,evidence_status,server_received_at,created_by,created_at)
+                VALUES(?,?,?,'AUDIO_000002','AUDIO','AUDIO','original/clip','HISTORICAL',UTC_TIMESTAMP(),?,UTC_TIMESTAMP())
+                """,bin(attachment),bin(tenantId),bin(second),bin(userId));
+        jdbc.update("UPDATE sales_visit SET result_note='销售结果' WHERE tenant_id=? AND id=?",bin(tenantId),bin(second));
+        var list=historyReader.history(tenantId,755);
+        assertThat(list).hasSize(2);
+        assertThat(list.getFirst().result()).isEqualTo("销售结果");
+        assertThat(list.getFirst().employeeVisits()).isEqualTo(2L);
+        assertThat(list.getFirst().storeVisits()).isEqualTo(2L);
+        assertThat(list.getLast().employeeVisits()).isEqualTo(1L);
+        assertThat(historyReader.history(tenantId,756)).isEmpty();
+        assertThat(historyReader.history(UUID.randomUUID(),755)).isEmpty();
+        String oldId=second.toString().replace("-","").toUpperCase(java.util.Locale.ROOT);
+        assertThat(historyReader.historicalFiles(tenantId,755)).filteredOn(r->r.id().equals(oldId)).singleElement()
+                .satisfies(r->assertThat(r.attachments()).hasSize(1));
+        assertThat(historyReader.media(tenantId,755,oldId,"AUDIO_000002").objectKey()).isEqualTo("original/clip");
+        assertThatThrownBy(()->historyReader.media(tenantId,756,oldId,"AUDIO_000002"))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThatThrownBy(()->historyEndpoint.history(755)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+    }
+
     @Test
     void permissionInterruptionEndsVisitWithoutCreatingCheckoutEvidence() {
         var day=attendanceService.checkIn(new CheckInCommand("lost-day","client",Instant.now(),location("120.10000","30.20000"),null,"ONLINE"));

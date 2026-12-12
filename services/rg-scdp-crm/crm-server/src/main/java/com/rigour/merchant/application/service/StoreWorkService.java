@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class StoreWorkService {
+    private final com.rigour.merchant.application.port.out.SalesStoreHistory history;
     private final StorePoolService pools;
     private final StoreVisitStore visits;
     private final StoreLifecycleStore cycles;
@@ -25,7 +26,7 @@ public class StoreWorkService {
     private final Clock clock;
     private final com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies;
     private final com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck playbackCheck;
-    public StoreWorkService(StorePoolService pools,StoreVisitStore visits,StoreLifecycleStore cycles,StoreLifecycleService lifecycle,Clock clock,com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies, com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck playbackCheck){this.playbackCheck=playbackCheck;this.pools=pools;this.visits=visits;this.cycles=cycles;this.lifecycle=lifecycle;this.clock=clock;this.policies=policies;}
+    public StoreWorkService(StorePoolService pools,StoreVisitStore visits,StoreLifecycleStore cycles,StoreLifecycleService lifecycle,Clock clock,com.rigour.merchant.application.port.out.StoreVisitPolicyStore policies, com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck playbackCheck,com.rigour.merchant.application.port.out.SalesStoreHistory history){this.history=history;this.playbackCheck=playbackCheck;this.pools=pools;this.visits=visits;this.cycles=cycles;this.lifecycle=lifecycle;this.clock=clock;this.policies=policies;}
     private StoreScope scope(String store,String action){
         id(store);var s=pools.scopeForStore(action,store);
         if(s.access().employeeId()==null&&action.endsWith("write"))throw new AuthorizationDeniedException("store-employee-required");
@@ -99,7 +100,31 @@ public class StoreWorkService {
         }
         return visits.review(scope,store,visit,c,clock.instant());
     }
-    public List<Visit> visits(String store,String view){pools.detail(store,view);return visits.visits(scope(store,"crm:store:history-read"),store);}
+    public List<Visit> visits(String store,String view) {
+        pools.detail(store,view);
+        var scope=scope(store,"crm:store:history-read");
+        var facts=history.history(scope.access().tenantId(),store);
+        var linked=facts.stream().map(com.rigour.merchant.api.v1.model.StoreHistoryFact::visitId)
+                .filter(java.util.Objects::nonNull).toList();
+        var reviews=visits.historyReviews(scope,store,linked).stream().collect(
+                java.util.stream.Collectors.toMap(Visit::id,java.util.function.Function.identity()));
+        var rows=new ArrayList<Visit>();
+        for(var fact:facts) {
+            var v=reviews.get(fact.visitId());
+            if(fact.visitId()!=null && (v==null || !fact.captureRef().equalsIgnoreCase(v.captureRef())
+                    || !java.util.Objects.equals(v.salespersonId(),fact.employeeId())))
+                throw new com.rigour.shared.core.exception.StateConflictException("门店拜访与销售采集关联不一致");
+            var en=fact.employeeVisits();
+            String state=v!=null?v.status():"CANCELLED".equals(fact.captureStatus())?"CANCELLED":fact.submitted()==null?"IN_PROGRESS":"VISITED";
+            rows.add(new Visit(v==null?fact.captureRef():v.id(),store,v==null?null:v.ownershipId(),fact.employeeId(),state,
+                    fact.arrived(),fact.submitted(),v==null?null:v.qualifiedAt(),fact.result(),v==null?null:v.reviewReason(),
+                    v==null?0:v.revision(),fact.storeVisits(),en,v==null?null:v.ownershipVisitNo(),
+                    en==null?null:en==1?"INITIAL":"REVISIT",fact.captureRef(),v==null?null:v.reviewSource(),fact.employeeName()));
+        }
+        // Preserve pre-capture CRM visits for tenants that still have them.
+        rows.addAll(visits.standaloneHistory(scope,store));
+        return rows.stream().sorted(java.util.Comparator.comparing(Visit::visitedAt).reversed()).limit(100).toList();
+    }
     public OrderPermit authorize(String store,OrderAuthorization c){
         if(c==null)throw new RequestValidationException("订单授权参数不能为空");id(c.orderId());id(c.ownershipId());request(c.requestId());
         var s=scope(store,"crm:store:order-write");checkExpiry(s,store);return visits.authorize(s,store,c,clock.instant());

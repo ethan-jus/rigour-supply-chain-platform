@@ -6,7 +6,7 @@ import com.rigour.settings.api.v1.model.*;
 import java.util.*;import org.junit.jupiter.api.*;
 class StoreVisitFieldworkServiceTest {
     StorePoolService pools=mock(StorePoolService.class);StoreVisitStore visits=mock(StoreVisitStore.class);StoreContactStore contacts=mock(StoreContactStore.class);StoreVisitFieldworkStore store=mock(StoreVisitFieldworkStore.class);StoreReferenceClient reference=mock(StoreReferenceClient.class);
-    StoreVisitFieldworkService service=new StoreVisitFieldworkService(pools,visits,contacts,store,reference);
+    StoreVisitFieldworkService service=new StoreVisitFieldworkService(pools,visits,contacts,store,reference,mock(SalesStoreHistory.class));
     @BeforeEach void setup(){
         var scope=mock(StoreScope.class);var access=mock(com.rigour.tenant.iam.api.v1.model.StoreAccessView.class);when(scope.access()).thenReturn(access);when(access.tenantId()).thenReturn("tenant");when(access.userId()).thenReturn("user");when(access.employeeId()).thenReturn("employee");when(pools.scopeForStore(anyString(),eq("1"))).thenReturn(scope);
         var options=Map.of("CRM_STORE_BUSINESS_STATUS",List.of("OPEN","TEMP_CLOSED","UNKNOWN"),"STORE_BUSINESS_TYPE",List.of("TYPE"),"VISIT_CONTACT_OUTCOME",List.of("CONTACTED","OTHER_NO_CONTACT"),"VISIT_NO_CONTACT_REASON",List.of("OTHER","BUSY"),"BUSINESS_LINE",List.of("LINE"),"CUSTOMER_INTENTION_LEVEL",List.of("HIGH","NONE"),"CUSTOMER_COOP_STATUS",List.of("COOPERATED"),"VISIT_NEXT_ACTION",List.of("CONTACT"));

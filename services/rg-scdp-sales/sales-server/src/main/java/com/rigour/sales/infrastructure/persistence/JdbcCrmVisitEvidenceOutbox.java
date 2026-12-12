@@ -27,7 +27,7 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
         var rows=jdbc.queryForList("""
                 SELECT v.*,(SELECT r.silent_duration_ms FROM sales_recording_session r
                     WHERE r.tenant_id=v.tenant_id AND r.visit_id=v.id) silent_ms
-                FROM sales_visit v WHERE v.tenant_id=? AND v.id=? AND v.crm_visit_id IS NOT NULL FOR UPDATE
+                FROM sales_visit v WHERE v.tenant_id=? AND v.id=? AND v.crm_visit_id IS NOT NULL AND NOT (v.final_reason_code <=> 'TEMPORARY_H5') FOR UPDATE
                 """,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         if(rows.isEmpty()) return;
         var v=rows.getFirst();
@@ -35,13 +35,9 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
         long revision=((Number)v.get("crm_capture_revision")).longValue()+1;
         Instant now=clock.instant();
         String outcome=(String)v.get("contact_outcome");
-        String summary=("CONTACTED".equals(outcome)?"已接触负责人":"未接触负责人："+outcome)
-                +(v.get("kp_name")==null?"":"；联系人："+v.get("kp_name"))
-                +(v.get("kp_phone")==null?"":"；电话："+v.get("kp_phone"))
-                +(v.get("intention_level")==null?"":"；意向："+v.get("intention_level"))
-                +(v.get("result_note")==null?"":"；说明："+v.get("result_note"));
         var fieldwork=v.get("crm_fieldwork_json")==null?null:json.readValue(v.get("crm_fieldwork_json").toString(),Accepted.class);
-        if(fieldwork!=null)summary=fieldworkSummary(fieldwork,(String)v.get("result_note"));
+        String summary=SalesVisitSummary.format(outcome,(String)v.get("kp_name"),(String)v.get("kp_phone"),
+                (String)v.get("intention_level"),(String)v.get("result_note"),fieldwork);
         boolean skipVoiceRatio = v.get("recording_voice_gate") == null && v.get("recording_no_speech_limit") instanceof Number limit && limit.intValue() == 0;
         var activity = skipVoiceRatio ? java.util.Map.<String,Object>of() : jdbc.queryForMap("""
                 SELECT IF(COUNT(c.no_speech_ms)=COUNT(*),SUM(c.voice_measured_ms),NULL) measured_ms,
@@ -75,23 +71,5 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
                 LEFT JOIN sales_recording_analysis a ON a.tenant_id=c.tenant_id AND a.clip_id=c.id
                 WHERE c.tenant_id=? AND r.visit_id=?
                 """,String.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(visit));
-    }
-    private static String label(Accepted value,String dictionary,String code) {
-        return value.labels().getOrDefault(dictionary+":"+code,code==null?"":code);
-    }
-    private static String fieldworkSummary(Accepted value,String note) {
-        var d=value.draft();var parts=new java.util.ArrayList<String>();
-        parts.add(label(value,"VISIT_CONTACT_OUTCOME",d.contactOutcome()));
-        parts.add(label(value,"CRM_STORE_BUSINESS_STATUS",d.businessStatus()));
-        parts.add(label(value,"STORE_BUSINESS_TYPE",d.businessTypeCode()));
-        if(!value.contacts().isEmpty())parts.add("接待人："+value.contacts().stream().map(c->c.name()+"（"+c.role()+"）").collect(java.util.stream.Collectors.joining("、")));
-        if(d.noIntention())parts.add("暂无合作意向");
-        for(var b:d.businesses())parts.add(label(value,"BUSINESS_LINE",b.businessLineCode())+"："+
-                (b.cooperationStatus()!=null&&!b.cooperationStatus().isBlank()?label(value,"CUSTOMER_COOP_STATUS",b.cooperationStatus()):label(value,"CUSTOMER_INTENTION_LEVEL",b.intentionLevel())));
-        if(d.noContactReason()!=null&&!d.noContactReason().isBlank())parts.add(label(value,"VISIT_NO_CONTACT_REASON",d.noContactReason()));
-        if(note!=null&&!note.isBlank())parts.add(note);
-        String summary=String.join("；",parts);
-        // The structured snapshot remains complete; the existing CRM summary is VARCHAR(2000).
-        return summary.codePointCount(0,summary.length())<=2000?summary:summary.substring(0,summary.offsetByCodePoints(0,1999))+"…";
     }
 }

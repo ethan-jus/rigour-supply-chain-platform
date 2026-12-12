@@ -178,7 +178,7 @@ class StoreLifecycleIntegrationTest {
     @Test void automaticEvidenceUsesOriginalVisitTimeAndDoesNotOverrideManualRejection(){
         String capture=UUID.randomUUID().toString();var s=scope("crm:store:visit-write","1");
         var v=transaction(()->visits.checkIn(s,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE,capture),new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy("fixture",500),t.plusSeconds(600)));
-        var submitted=submit(v,t.plusSeconds(1200));
+        assertThatThrownBy(()->submit(v,t.plusSeconds(1200))).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
         var source=new JdbcStoreFactStore(db,new tools.jackson.databind.ObjectMapper(),lifecycle);
         var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,"E1","fixture",1,t.plusSeconds(86400),v.visitedAt(),t.plusSeconds(1200),t.plusSeconds(1200),"CONTACTED","证据完整",1,null,null,null,null,false);
         transaction(()->{source.acceptEvidence(evidence,t.plusSeconds(86400));return null;});
@@ -386,7 +386,7 @@ class StoreLifecycleIntegrationTest {
         var proxy=new org.springframework.aop.framework.ProxyFactory(visits);
         proxy.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(
                 tx.getTransactionManager(),new org.springframework.transaction.annotation.AnnotationTransactionAttributeSource()));
-        return new StoreWorkService(pools,(StoreVisitStore)proxy.getProxy(),lifecycle,null,Clock.fixed(t.plusSeconds(600),ZoneOffset.UTC),policy,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
+        return new StoreWorkService(pools,(StoreVisitStore)proxy.getProxy(),lifecycle,null,Clock.fixed(t.plusSeconds(600),ZoneOffset.UTC),policy,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class),mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
     }
     private StorePoiClient conversionFixture(){
         var poi=mock(StorePoiClient.class);

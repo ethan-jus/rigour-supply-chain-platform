@@ -15,11 +15,13 @@ import org.springframework.web.bind.annotation.*;
 @ConditionalOnProperty(prefix="sales.recording", name="storage-type", havingValue="cos")
 public class TemporaryCheckinHistoryMediaController {
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    private final com.rigour.sales.infrastructure.persistence.JdbcStoreHistoryReader history;
     private final HttpCrmStoreVisitClient crm;
     private final SalesManagementScope scopes;
     private final CosRecordingFileStorage files;
     public TemporaryCheckinHistoryMediaController(HttpCrmStoreVisitClient crm, SalesManagementScope scopes,
-                                                 CosRecordingFileStorage files, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+                                                 CosRecordingFileStorage files, org.springframework.jdbc.core.JdbcTemplate jdbc, com.rigour.sales.infrastructure.persistence.JdbcStoreHistoryReader history) {
+        this.history=history;
         this.jdbc = jdbc;
         this.crm = crm;
         this.scopes = scopes;
@@ -35,7 +37,7 @@ public class TemporaryCheckinHistoryMediaController {
         return jdbc.query("""
                 SELECT BIN_TO_UUID(e.id), e.evidence_type, e.object_key, v.crm_employee_code
                   FROM sales_visit v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
-                 WHERE v.tenant_id=UUID_TO_BIN(?) AND v.id=UUID_TO_BIN(?) AND v.final_reason_code='TEMPORARY_H5'
+                 WHERE v.tenant_id=UUID_TO_BIN(?) AND v.id=UUID_TO_BIN(?) AND v.final_reason_code='TEMPORARY_H5' AND e.evidence_status<>'WITHDRAWN'
                  ORDER BY e.evidence_type, e.client_evidence_id, e.id
                 """, (r,n)->new FileRow(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),
                 caller.tenantId().toString(), visit.toString()).stream().filter(f->access.allows(f.employee())).toList();
@@ -57,7 +59,8 @@ public class TemporaryCheckinHistoryMediaController {
         var caller = AuthorizationContext.requireCurrent();
         if (!"TENANT".equals(caller.principalScope()) || caller.tenantId()==null || caller.userId()==null)
             throw new AuthorizationDeniedException("tenant-user");
-        var source = crm.historicalMedia(store,visit,attachment,view);
+        crm.requireStoreHistory(store,view);
+        var source = history.media(caller.tenantId(),store,visit,attachment);
         return sign(source.type(),source.employeeCode(),source.objectKey());
     }
 

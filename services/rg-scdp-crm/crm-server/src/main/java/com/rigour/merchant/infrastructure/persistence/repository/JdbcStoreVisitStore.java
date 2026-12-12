@@ -83,6 +83,7 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
         queryCache.changed(s.access().tenantId());
         lock(s,store);var v=visit(s,store,id);
         if(!Objects.equals(v.salespersonId(),s.access().employeeId()))throw new AuthorizationDeniedException("visit-owner");
+        if(v.captureRef()!=null)throw new StateConflictException("请从销售工作台提交本次拜访结果");
         if(!"IN_PROGRESS".equals(v.status())) {
             if(Objects.equals(v.resultSummary(),c.resultSummary()))return v;
             throw new StateConflictException("拜访已提交，不能重复修改");
@@ -156,9 +157,20 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
     }
     @Override public List<Visit> visits(StoreScope s,String store){return queryVisits(s,store,null);}
     private List<Visit> queryVisits(StoreScope s,String store,String id){
+        return queryVisits(s,store,id==null?"":" AND v.id=?",id==null?List.of():List.of(id),id==null);
+    }
+    @Override public List<Visit> standaloneHistory(StoreScope s,String store){
+        return queryVisits(s,store," AND v.capture_ref IS NULL",List.of(),true);
+    }
+    @Override public List<Visit> historyReviews(StoreScope s,String store,List<String> ids){
+        if(ids.isEmpty()) return List.of();
+        return queryVisits(s,store," AND v.id IN ("+String.join(",",java.util.Collections.nCopies(ids.size(),"?"))+")",ids,true);
+    }
+    private List<Visit> queryVisits(StoreScope s,String store,String where,List<String> params,boolean display){
         pool.detail(s,store);
-        String status = id == null ? "CASE WHEN v.review_source IN ('AUTOMATIC','TEMPORARY_H5') AND v.checked_out_at IS NOT NULL AND v.submitted_at IS NOT NULL THEN " + StoreVisitDisplaySql.STATE + " ELSE v.status_code END" : "v.status_code";
-        return jdbc.query("SELECT v.*,JSON_UNQUOTE(JSON_EXTRACT(v.store_snapshot,'$.historySalespersonName')) history_name,"+status+" AS visit_status,n.store_no,n.employee_no,n.ownership_no FROM crm_visit v LEFT JOIN (SELECT id,ROW_NUMBER() OVER(ORDER BY visited_at,id) store_no,ROW_NUMBER() OVER(PARTITION BY salesperson_id ORDER BY visited_at,id) employee_no,ROW_NUMBER() OVER(PARTITION BY ownership_id ORDER BY visited_at,id) ownership_no FROM crm_visit WHERE tenant_id=? AND store_id=? AND submitted_at IS NOT NULL AND COALESCE(review_source,'')<>'CANCELLED') n ON n.id=v.id WHERE v.tenant_id=? AND v.store_id=? AND (? IS NULL OR v.id=?) ORDER BY v.visited_at DESC,v.id DESC LIMIT 100",(r,n)->new Visit(r.getString("id"),r.getString("store_id"),r.getString("ownership_id"),r.getString("salesperson_id"),r.getString("visit_status"),r.getTimestamp("visited_at").toInstant(),instant(r.getTimestamp("submitted_at")),instant(r.getTimestamp("qualified_at")),r.getString("result_summary"),r.getString("review_reason"),r.getLong("revision"),number(r.getObject("store_no")),number(r.getObject("employee_no")),r.getObject("ownership_id")==null?null:number(r.getObject("ownership_no")),r.getObject("store_no")==null?null:r.getLong("employee_no")==1?"INITIAL":"REVISIT",r.getString("capture_ref"),r.getString("review_source"),r.getString("history_name")),tenant(s),store,tenant(s),store,id,id);
+        var args=new java.util.ArrayList<Object>(List.of(tenant(s),store,tenant(s),store));args.addAll(params);
+        String status = display ? "CASE WHEN v.review_source IN ('AUTOMATIC','TEMPORARY_H5') AND v.checked_out_at IS NOT NULL AND v.submitted_at IS NOT NULL THEN " + StoreVisitDisplaySql.STATE + " ELSE v.status_code END" : "v.status_code";
+        return jdbc.query("SELECT v.*,JSON_UNQUOTE(JSON_EXTRACT(v.store_snapshot,'$.historySalespersonName')) history_name,"+status+" AS visit_status,n.store_no,n.employee_no,n.ownership_no FROM crm_visit v LEFT JOIN (SELECT id,ROW_NUMBER() OVER(ORDER BY visited_at,id) store_no,ROW_NUMBER() OVER(PARTITION BY salesperson_id ORDER BY visited_at,id) employee_no,ROW_NUMBER() OVER(PARTITION BY ownership_id ORDER BY visited_at,id) ownership_no FROM crm_visit WHERE tenant_id=? AND store_id=? AND submitted_at IS NOT NULL AND COALESCE(review_source,'')<>'CANCELLED') n ON n.id=v.id WHERE v.tenant_id=? AND v.store_id=? "+where+" ORDER BY v.visited_at DESC,v.id DESC LIMIT 100",(r,n)->new Visit(r.getString("id"),r.getString("store_id"),r.getString("ownership_id"),r.getString("salesperson_id"),r.getString("visit_status"),r.getTimestamp("visited_at").toInstant(),instant(r.getTimestamp("submitted_at")),instant(r.getTimestamp("qualified_at")),r.getString("result_summary"),r.getString("review_reason"),r.getLong("revision"),number(r.getObject("store_no")),number(r.getObject("employee_no")),r.getObject("ownership_id")==null?null:number(r.getObject("ownership_no")),r.getObject("store_no")==null?null:r.getLong("employee_no")==1?"INITIAL":"REVISIT",r.getString("capture_ref"),r.getString("review_source"),r.getString("history_name")),args.toArray());
     }
     private Visit visit(StoreScope s,String store,String id){return queryVisits(s,store,id).stream().filter(v->id.equals(v.id())).findFirst().orElseThrow(()->new StateConflictException("拜访不存在"));}
     @Override @Transactional public OrderPermit authorize(StoreScope s,String store,OrderAuthorization c,Instant now){

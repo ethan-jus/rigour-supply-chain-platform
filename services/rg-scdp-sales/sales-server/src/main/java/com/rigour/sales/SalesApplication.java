@@ -11,8 +11,12 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * 上下文启动成功不代表共享DEV Flyway、飞书真机、COS或跨服务闭环已经验收。
  */
 @SpringBootApplication
-@EnableScheduling
 public class SalesApplication {
+    @org.springframework.context.annotation.Configuration(proxyBeanMethods=false)
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(name="rigour.sales.scheduling-enabled",havingValue="true",matchIfMissing=true)
+    @EnableScheduling
+    static class ScheduledJobs {}
+
     public static void main(String[] args) {
         ServiceApplicationLauncher.run(SalesApplication.class, "销售工作服务", args);
     }

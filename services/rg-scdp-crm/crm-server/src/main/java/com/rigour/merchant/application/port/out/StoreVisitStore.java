@@ -18,5 +18,7 @@ public interface StoreVisitStore {
     record AudioAppeal(java.util.UUID capture, Instant submittedAt) {}
     java.util.Optional<AudioAppeal> pendingAudioAppeal(StoreScope scope, String store, String visit, long revision);
     List<Visit> visits(StoreScope scope,String store);
+    List<Visit> historyReviews(StoreScope scope,String store,List<String> ids);
+    List<Visit> standaloneHistory(StoreScope scope,String store);
     OrderPermit authorize(StoreScope scope,String store,OrderAuthorization c,Instant now);
 }

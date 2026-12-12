@@ -27,6 +27,10 @@ class JdbcStoreVisitFieldworkStoreTest {
         var d=draft("TEMP_CLOSED");var versions=new JdbcCacheVersions(f.jdbc);long before=versions.current(f.tenant);
         f.inTx(()->{facts.acceptEvidence(event(d,1),now.plusSeconds(601));return null;});
         assertThat(projection.syncStatus(f.tenant,visit.id())).isEqualTo("APPLIED");
+        assertThat(f.jdbc.queryForObject("SELECT JSON_LENGTH(accepted_json) FROM crm_visit_fieldwork WHERE tenant_id=? AND visit_id=?",
+                Integer.class,f.tenant,visit.id())).isZero();
+        assertThat(f.jdbc.queryForObject("SELECT result_summary FROM crm_visit WHERE tenant_id=? AND id=?",
+                String.class,f.tenant,visit.id())).isNull();
         var row=f.store.detail(f.hangzhou("crm:store:visit-write","2"),store);assertThat(row.businessStatus()).isEqualTo("TEMP_CLOSED");assertThat(row.cooperationStatus()).isNotEqualTo("COOPERATED");
         assertThat(projection.businessType(f.tenant,store)).isEqualTo("TEST_TYPE");assertThat(projection.businesses(f.tenant,store)).containsExactly(new Progress("TEST_LINE",null,"COOPERATED"));
         assertThat(versions.current(f.tenant)).isEqualTo(before+1);

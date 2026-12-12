@@ -59,7 +59,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
         }
         boolean voiceRisk = VisitEvidenceAssessment.exceedsVoiceLimit(policy, e);
         jdbc.update("UPDATE crm_visit SET capture_revision=?,capture_synced_at=?,reported_contact_outcome=COALESCE(?,reported_contact_outcome),policy_snapshot=COALESCE(policy_snapshot,?),recording_silent_duration_ms=COALESCE(?,recording_silent_duration_ms),recording_voice_review_reason=? WHERE tenant_id=? AND id=?",
-                e.revision(),ts(e.checkedAt()),e.contactOutcome(),json.writeValueAsString(policy),e.silentDurationMs(),voiceRisk ? "NO_SPEECH_LIMIT_EXCEEDED" : null,e.tenantId(),e.visitId());
+                e.revision(),ts(e.checkedAt()),e.fieldwork()==null?e.contactOutcome():e.fieldwork().draft().contactOutcome(),json.writeValueAsString(policy),e.silentDurationMs(),voiceRisk ? "NO_SPEECH_LIMIT_EXCEEDED" : null,e.tenantId(),e.visitId());
         if (voiceRisk)
             jdbc.update("UPDATE crm_visit_appeal SET recording_review_required=1 WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND recording_review_required=0",
                     e.tenantId(), e.visitId());
@@ -108,14 +108,14 @@ public class JdbcStoreFactStore implements StoreFactStore {
         String status="PASSED".equals(verification)?"EFFECTIVE":"SUBMITTED";
         String reason=late?"SUBMISSION_AFTER_DEADLINE":anomalies.isEmpty()?"AUTO_EVIDENCE_COMPLETE":String.join(",",anomalies);
         boolean changed=!verification.equals(v.get("verification_state")) || !status.equals(v.get("status_code")) || !reason.equals(v.get("review_reason"))
-                || !Objects.equals(e.resultSummary(),v.get("result_summary"));
+                || !Objects.equals(e.checkedOutAt(),instant(v.get("checked_out_at"))) || !Objects.equals(e.submittedAt(),instant(v.get("submitted_at")));
         if(!changed) return;
         jdbc.update("""
-                UPDATE crm_visit SET verification_state=?,status_code=?,result_summary=?,checked_out_at=?,submitted_at=?,
+                UPDATE crm_visit SET verification_state=?,status_code=?,checked_out_at=?,submitted_at=?,
                 qualified_at=IF(?='EFFECTIVE',checkin_accepted_at,NULL),review_source='AUTOMATIC',
                 review_reason=?,reviewed_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE'
                 WHERE tenant_id=? AND id=?
-                """,verification,status,e.resultSummary(),ts(e.checkedOutAt()),ts(e.submittedAt()),status,reason,ts(now),ts(now),e.tenantId(),e.visitId());
+                """,verification,status,ts(e.checkedOutAt()),ts(e.submittedAt()),status,reason,ts(now),ts(now),e.tenantId(),e.visitId());
         jdbc.update("""
                 UPDATE crm_store_summary SET
                 valid_visit_count=(SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND status_code='EFFECTIVE'),

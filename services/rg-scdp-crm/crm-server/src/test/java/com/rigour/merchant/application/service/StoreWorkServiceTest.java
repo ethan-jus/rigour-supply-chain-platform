@@ -15,12 +15,38 @@ import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
 class StoreWorkServiceTest {
+    @Test void storeHistoryReadsSalesAfterCheckingTheStoreAndKeepsItsReview() {
+        var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);
+        var history=mock(SalesStoreHistory.class);
+        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),
+                Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(StoreRecordingPlaybackCheck.class),history);
+        var scope=mock(StoreScope.class,RETURNS_DEEP_STUBS);
+        when(pools.scopeForStore("crm:store:history-read","12")).thenReturn(scope);
+        when(scope.access().tenantId()).thenReturn("tenant");
+        var at=Instant.parse("2026-12-01T01:00:00Z");var capture=java.util.UUID.randomUUID().toString();
+        var review=new com.rigour.merchant.api.v1.model.StoreWorkModels.Visit("34","12","56","78","EFFECTIVE",at,at,at,
+                "旧副本","MANUAL_APPROVAL",3,1L,1L,1L,"INITIAL",capture,"MANUAL",null);
+        var fact=new com.rigour.merchant.api.v1.model.StoreHistoryFact("34",capture,"78","销售甲",at,at,"销售结果","CHECKED_OUT",5L,2L);
+        when(history.history("tenant","12")).thenReturn(java.util.List.of(fact));
+        when(visits.historyReviews(scope,"12",java.util.List.of("34"))).thenReturn(java.util.List.of(review));
+        var row=service.visits("12","ALL").getFirst();
+        var order=inOrder(pools,history);
+        order.verify(pools).detail("12","ALL");order.verify(pools).scopeForStore("crm:store:history-read","12");
+        order.verify(history).history("tenant","12");
+        assertThat(row.resultSummary()).isEqualTo("销售结果");assertThat(row.storeVisitNo()).isEqualTo(5L);
+        assertThat(row.visitType()).isEqualTo("REVISIT");assertThat(row.status()).isEqualTo("EFFECTIVE");
+        assertThat(row.revision()).isEqualTo(3);assertThat(row.reviewReason()).isEqualTo("MANUAL_APPROVAL");
+        when(pools.detail("13","MINE")).thenThrow(new AuthorizationDeniedException("store-not-visible"));
+        assertThatThrownBy(()->service.visits("13","MINE")).isInstanceOf(AuthorizationDeniedException.class);
+        verify(history,never()).history(anyString(),eq("13"));
+    }
+
     @Test void recordingRiskDecisionRequiresMatchingPlaybackAfterThisAppeal() {
         var pools=mock(StorePoolService.class); var visits=mock(StoreVisitStore.class);
         var check=mock(StoreRecordingPlaybackCheck.class); var scope=mock(StoreScope.class);
         when(scope.access()).thenReturn(mock(StoreAccessView.class));
         when(pools.scopeForStore("crm:store:visit-review","123")).thenReturn(scope);
-        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),Clock.systemUTC(),mock(StoreVisitPolicyStore.class),check);
+        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),Clock.systemUTC(),mock(StoreVisitPolicyStore.class),check,mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
         var capture=java.util.UUID.randomUUID(); var since=Instant.now(); String version="c".repeat(64);
         var command=new com.rigour.merchant.api.v1.model.StoreWorkModels.ReviewVisit(3,"RISK_UPHELD","核对原录音",version);
         when(visits.pendingAudioAppeal(scope,"123","456",3)).thenReturn(java.util.Optional.of(new StoreVisitStore.AudioAppeal(capture,since)));
@@ -41,7 +67,7 @@ class StoreWorkServiceTest {
         when(cycles.current("tenant","123")).thenReturn(cycle);
         when(lifecycle.refresh("tenant","123")).thenReturn(new RefreshResult("456","RELEASED","FOLLOW_UP",Instant.EPOCH,null));
         var visits=mock(StoreVisitStore.class);var policies=mock(StoreVisitPolicyStore.class);
-        var service=new StoreWorkService(pools,visits,cycles,lifecycle,Clock.systemUTC(),policies,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
+        var service=new StoreWorkService(pools,visits,cycles,lifecycle,Clock.systemUTC(),policies,mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class),mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
         assertThatThrownBy(()->service.checkIn("123",new CheckIn("test_expired_request","456",BigDecimal.ONE,BigDecimal.ONE,"GCJ02",null)))
                 .isInstanceOfSatisfying(BusinessException.class,e->assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED));
         verifyNoInteractions(visits,policies);
@@ -49,14 +75,14 @@ class StoreWorkServiceTest {
     @Test void invisibleStoreCannotTriggerRecoveryOrCreateVisit(){
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);var cycles=mock(StoreLifecycleStore.class);var lifecycle=mock(StoreLifecycleService.class);
         when(pools.scopeForStore("crm:store:visit-write","123")).thenThrow(new AuthorizationDeniedException("store-area"));
-        var service=new StoreWorkService(pools,visits,cycles,lifecycle,Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
+        var service=new StoreWorkService(pools,visits,cycles,lifecycle,Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class),mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
         assertThatThrownBy(()->service.checkIn("123",new CheckIn("test_visibility_request","456",BigDecimal.ONE,BigDecimal.ONE,"GCJ02",null))).isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(visits,cycles,lifecycle);
     }
     @Test void evidenceReadMustPassStoreScopeBeforeReadingCapture(){
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);
         when(pools.scopeForStore("crm:store:history-read","123")).thenThrow(new AuthorizationDeniedException("store-area"));
-        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class));
+        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class),mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
         assertThatThrownBy(()->service.evidenceAccess("123","456")).isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(visits);
     }

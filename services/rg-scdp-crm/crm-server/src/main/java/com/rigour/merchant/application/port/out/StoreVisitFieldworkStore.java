@@ -9,7 +9,6 @@ public interface StoreVisitFieldworkStore {
     String businessType(String tenant,String store);
     List<Progress> businesses(String tenant,String store);
     String syncStatus(String tenant,String visit);
-    Draft submitted(String tenant,String visit);
     void validateCurrent(StoreScope scope,String store,String visit,Draft draft);
     void apply(Evidence evidence,Instant now);
 }

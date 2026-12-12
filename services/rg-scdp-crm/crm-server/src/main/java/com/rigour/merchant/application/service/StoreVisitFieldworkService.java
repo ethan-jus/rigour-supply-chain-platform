@@ -10,9 +10,10 @@ import java.util.*;
 public class StoreVisitFieldworkService {
     private static final List<String> DICTIONARIES=List.of("CRM_STORE_BUSINESS_STATUS","STORE_BUSINESS_TYPE","BUSINESS_LINE",
             "CUSTOMER_INTENTION_LEVEL","CUSTOMER_COOP_STATUS","VISIT_CONTACT_OUTCOME","VISIT_NO_CONTACT_REASON","VISIT_NEXT_ACTION","STORE_CONTACT_ROLE");
+    private final SalesStoreHistory history;
     private final StorePoolService pools; private final StoreVisitStore visits; private final StoreContactStore contacts;
     private final StoreVisitFieldworkStore store; private final StoreReferenceClient reference;
-    public StoreVisitFieldworkService(StorePoolService pools,StoreVisitStore visits,StoreContactStore contacts,StoreVisitFieldworkStore store,StoreReferenceClient reference){this.pools=pools;this.visits=visits;this.contacts=contacts;this.store=store;this.reference=reference;}
+    public StoreVisitFieldworkService(StorePoolService pools,StoreVisitStore visits,StoreContactStore contacts,StoreVisitFieldworkStore store,StoreReferenceClient reference,SalesStoreHistory history){this.history=history;this.pools=pools;this.visits=visits;this.contacts=contacts;this.store=store;this.reference=reference;}
     private Map<String,List<Option>> options(String tenant){
         var result=new LinkedHashMap<String,List<Option>>();
         for(var dictionary:reference.dictionaries(tenant,DICTIONARIES)) { String code=dictionary.dictionary().dictionaryCode(); result.put(code,dictionary.items().stream()
@@ -25,7 +26,9 @@ public class StoreVisitFieldworkService {
         var scope=pools.scopeForStore("crm:store:visit-write",id);
         var context=visits.captureContext(scope,id,visit);
         var row=store.current(scope,id);String tenant=scope.access().tenantId();
-        return new Form(row.revision(),row.businessStatus(),store.businessType(tenant,id),store.businesses(tenant,id),options(tenant),store.syncStatus(tenant,visit),store.submitted(tenant,visit),context.status());
+        var sync=store.syncStatus(tenant,visit);
+        var draft="NONE".equals(sync)?null:history.draft(tenant,id,visit);
+        return new Form(row.revision(),row.businessStatus(),store.businessType(tenant,id),store.businesses(tenant,id),options(tenant),sync,draft,context.status());
     }
     public Profile profile(String id,String view){
         pools.detail(id,view);var scope=pools.scopeForStore("crm:store:history-read",id);String tenant=scope.access().tenantId();
