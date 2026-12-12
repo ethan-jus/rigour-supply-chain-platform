@@ -5,6 +5,8 @@ import com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted;
 import tools.jackson.databind.ObjectMapper;
 import com.rigour.sales.application.port.out.FieldworkFacts;
 import com.rigour.sales.application.port.out.SalesManagementDirectory.Access;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
 
 import org.springframework.jdbc.core.namedparam.*;
 import org.springframework.stereotype.Repository;
@@ -12,11 +14,13 @@ import org.springframework.stereotype.Repository;
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 
 @Repository
 public class JdbcFieldworkFacts implements FieldworkFacts {
     private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper json = new ObjectMapper();
+    private final Semaphore historyQuery = new Semaphore(1);
 
     public JdbcFieldworkFacts(NamedParameterJdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -257,13 +261,43 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
 
     public List<VisitFact> visits(
             UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile) {
+        boolean history = from == null || !from.equals(to);
+        if (history && !historyQuery.tryAcquire()) {
+            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
+                    "正在查询历史拜访，请稍后重试或选择单日查询", List.of());
+        }
+        try {
+            return queryVisits(tenant, from, to, scope, profile, history);
+        } finally {
+            if (history) historyQuery.release();
+        }
+    }
+
+    private List<VisitFact> queryVisits(
+            UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile, boolean history) {
         var args = args(tenant, from, scope).addValue("to", to);
         String person = profile == null ? "" : " AND p.id=:profile";
         if (profile != null) args.addValue("profile", SalesUuidCodec.encode(profile));
+        // Always join through the session first. Otherwise MySQL can pair every clip with
+        // every visit of the same tenant. Single-day queries can start from a short visit list.
+        String clipJoin = history && profile == null && scope.all() ? """
+  FROM sales_recording_clip c STRAIGHT_JOIN sales_recording_session s ON s.tenant_id=c.tenant_id AND s.id=c.recording_session_id
+  STRAIGHT_JOIN visits v ON v.tenant_id=s.tenant_id AND v.id=s.visit_id
+  WHERE c.upload_status='RECEIVED'
+""" : """
+  FROM visits v STRAIGHT_JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
+  STRAIGHT_JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
+""";
         return jdbc.query(
                 """
 WITH visits AS (
-  SELECT v.*,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) business_date,p.hr_employee_code,COALESCE(v.historical_employee_name,p.sales_no) sales_no,
+  SELECT v.id,v.tenant_id,v.sales_profile_id,v.store_id,v.crm_store_id,v.crm_visit_id,
+    v.status,v.checked_in_at,v.checked_out_at,v.visit_plan_id,v.visit_policy_version_id,
+    v.result_note,v.contact_outcome,v.intention_level,v.final_reason_code,v.recording_voice_gate,v.recording_no_speech_limit,
+    IF(v.result_submitted_at IS NULL, NULL,
+       JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json, CONCAT('$.labels.',JSON_QUOTE(CONCAT('VISIT_CONTACT_OUTCOME:',
+         JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
+    COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) business_date,p.hr_employee_code,COALESCE(v.historical_employee_name,p.sales_no) sales_no,
     ROW_NUMBER() OVER(PARTITION BY v.sales_profile_id,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) ORDER BY v.checked_in_at,v.id) seq
   FROM sales_visit v LEFT JOIN sales_work_day d ON d.tenant_id=v.tenant_id AND d.id=v.work_day_id
   JOIN sales_profile p ON p.tenant_id=v.tenant_id AND p.id=v.sales_profile_id
@@ -277,8 +311,9 @@ WITH visits AS (
     COALESCE(NULLIF(c.media_duration_ms,0),
              NULLIF(c.client_duration_ms,0),
              IF(c.recorded_to>c.recorded_from,TIMESTAMPDIFF(MICROSECOND,c.recorded_from,c.recorded_to) DIV 1000,NULL)) playback_ms
-  FROM visits v JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
-  JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
+"""
+                        + clipJoin
+                        + """
 ), recordings AS (
   SELECT visit_id,COUNT(*) files,MAX(recording_status) recording_status,MAX(silent_duration_ms) silent_ms,
     IF(COUNT(no_speech_ms)=COUNT(*),SUM(voice_measured_ms),NULL) measured_ms,
@@ -291,10 +326,7 @@ WITH visits AS (
   SELECT e.visit_id,COUNT(*) total,SUM(e.evidence_status='TECHNICALLY_VERIFIED') verified
   FROM visits v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
   WHERE e.evidence_type='PHOTO' AND e.evidence_role='STOREFRONT' AND e.evidence_status<>'WITHDRAWN' GROUP BY e.visit_id)
-SELECT v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
-  IF(v.result_submitted_at IS NULL, NULL,
-     JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json, CONCAT('$.labels.',JSON_QUOTE(CONCAT('VISIT_CONTACT_OUTCOME:',
-       JSON_UNQUOTE(JSON_EXTRACT(v.crm_fieldwork_json,'$.draft.contactOutcome')))))))) communication_result,
+SELECT /*+ MAX_EXECUTION_TIME(12000) */ v.*,t.store_name,t.customer_name,t.store_longitude,t.store_latitude,
   plan.objective,r.version_no,r.minimum_dwell_minutes,
   (SELECT MAX(cp.server_received_at) FROM sales_visit_checkpoint cp WHERE cp.tenant_id=v.tenant_id AND cp.visit_id=v.id) received_at,
   CASE WHEN v.recording_voice_gate IS FALSE OR (v.recording_voice_gate IS NULL AND v.recording_no_speech_limit=0) THEN NULL

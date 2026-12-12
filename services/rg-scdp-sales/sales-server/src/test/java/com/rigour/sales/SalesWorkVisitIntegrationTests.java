@@ -1526,6 +1526,9 @@ class SalesWorkVisitIntegrationTests {
         var all = new com.rigour.sales.application.port.out.SalesManagementDirectory.Access(true,Set.of());
         var businessDay=jdbc.queryForObject("SELECT business_date FROM sales_work_day WHERE id=?",LocalDate.class,bin(day.id()));
         var visits=facts.visits(tenantId,businessDay,businessDay,all,profileId);
+        assertThat(facts.visits(tenantId, null, null, all, null))
+                .filteredOn(row -> row.visit().id().equals(capture))
+                .usingRecursiveComparison().isEqualTo(visits);
         assertThat(visits).singleElement().satisfies(row->{
             assertThat(row.visit().id()).isEqualTo(capture);
             assertThat(row.visit().sequence()).isOne();
