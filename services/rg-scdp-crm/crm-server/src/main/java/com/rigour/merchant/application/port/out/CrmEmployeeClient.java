@@ -24,6 +24,8 @@ public interface CrmEmployeeClient {
         }
     }
 
+    java.util.Map<String,String> names(String tenant,List<String> codes);
+
     Owner owner(String tenant, String employeeCode);
 
     List<String> departmentMembers(String tenant, List<String> departments, boolean descendants);

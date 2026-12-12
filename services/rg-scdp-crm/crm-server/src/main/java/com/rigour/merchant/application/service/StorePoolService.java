@@ -120,7 +120,12 @@ public class StorePoolService {
     public Page list(Query query) {
         listView(query.view());validate(query);var scope=scope(action(query.view()));
         refreshPrivateList(scope);
-        return store.list(scope,query,typeCodes(scope,query));
+        var types=typeCodes(scope,query);
+        if ("ownerName".equals(query.sortBy())) {
+            var codes=store.listOwnerCodes(scope,query,types);
+            return store.list(scope,query,types,employees.names(scope.access().tenantId(),codes));
+        }
+        return store.list(scope,query,types);
     }
     public FollowupEvidencePage followupEvidence(String view, java.time.LocalDate from,
             java.time.LocalDate through, String ownerCode, String cursor, int size) {
@@ -500,6 +505,12 @@ public class StorePoolService {
         if(q.storeType()!=null&&!q.storeType().isBlank()&&!"__UNCLASSIFIED__".equals(q.storeType())&&!q.storeType().matches("[A-Z][A-Z0-9_]{0,31}"))throw new RequestValidationException("门店类型编码无效");
         for(String code:Arrays.asList(q.province(),q.city(),q.county()))if(code!=null&&!code.isBlank()&&!code.matches("[0-9]{6}"))throw new RequestValidationException("行政编码无效");
         if(q.cursor()!=null&&!q.cursor().isBlank())id(q.cursor());
+        if(q.sortBy()!=null || q.sortDirection()!=null) {
+            if(!Set.of("ALL","COOPERATED").contains(q.view()) || q.sortBy()==null || q.sortDirection()==null
+                    || !Set.of("name","province","city","county","ownerName","createdAt","updatedAt").contains(q.sortBy())
+                    || !Set.of("asc","desc").contains(q.sortDirection()))
+                throw new RequestValidationException("门店名录排序参数无效");
+        }
         oneOf(q.region(),Set.of("NORTH","NORTHEAST","EAST","CENTRAL","SOUTH","SOUTHWEST","NORTHWEST"));
         oneOf(q.cooperation(),Set.of("NEVER","COOPERATED"));oneOf(q.tier(),Set.of("A","B","C","UNRATED"));
         oneOf(q.activity(),Set.of("UNKNOWN","NEVER_ORDERED","ACTIVE","DORMANT"));oneOf(q.potential(),Set.of("UNKNOWN","HIGH","MEDIUM","LOW"));

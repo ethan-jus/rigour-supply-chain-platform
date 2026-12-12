@@ -113,6 +113,42 @@ class JdbcStorePoolStoreTest {
         if ("APPROVED".equals(lead.status())) return lead.resultStoreId();
         return inTx(()->store.review(admin,lead.id(),new Review(UUID.randomUUID().toString(),lead.revision(),true,"隔离测试已知独立门店",null,true))).resultStoreId();
     }
+    @Test void directorySortsAcrossPagesByTimeChineseLabelsAndOwnerName() {
+        var scope=national("crm:store:library-read","1");
+        String a=create("330105","北门店"), b=create("320102","东门店"), c=create("330203","南门店");
+        claim(a,national("crm:pool:claim","3"));
+        claim(b,national("crm:pool:claim","2"));
+        jdbc.update("UPDATE crm_store_master SET created_at='2026-01-01',updated_at='2026-02-01' WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE crm_store_master SET created_at='2026-01-02' WHERE tenant_id=? AND id=?",tenant,a);
+        jdbc.update("UPDATE crm_store_master SET updated_at='2026-02-02' WHERE tenant_id=? AND id=?",tenant,b);
+        var names=Map.of("E3","陈明","E2","王强");
+        assertThat(store.listOwnerCodes(scope,query("ALL",null),Set.of())).containsExactlyInAnyOrder("E3","E2");
+        for(var field:List.of("name","province","city","county","ownerName","createdAt","updatedAt")) {
+            for(var direction:List.of("asc","desc")) {
+                var ids=new ArrayList<String>();
+                String cursor=null;
+                do {
+                    var query=new Query("ALL",null,null,null,null,null,null,null,null,null,cursor,1,null,null,null,null,null,null,null,field,direction);
+                    var page=store.list(scope,query,Set.of(),names);
+                    assertThat(page.total()).isEqualTo(3);
+                    assertThat(page.items()).hasSize(1);
+                    assertThat(ids).doesNotContain(page.items().getFirst().id());
+                    ids.add(page.items().getFirst().id());cursor=page.nextCursor();
+                } while(cursor!=null);
+                assertThat(ids).containsExactlyInAnyOrder(a,b,c);
+                boolean asc=direction.equals("asc");
+                switch(field) {
+                    case "name" -> assertThat(ids).containsExactlyElementsOf(asc?List.of(a,b,c):List.of(c,b,a));
+                    case "province" -> assertThat(ids.get(asc?0:2)).isEqualTo(b);
+                    case "city" -> assertThat(ids).containsExactlyElementsOf(asc?List.of(a,b,c):List.of(c,b,a));
+                    case "county" -> assertThat(ids).containsExactlyElementsOf(asc?List.of(a,c,b):List.of(b,c,a));
+                    case "ownerName" -> assertThat(ids).containsExactlyElementsOf(asc?List.of(a,b,c):List.of(b,a,c));
+                    case "createdAt" -> assertThat(ids.get(asc?2:0)).isEqualTo(a);
+                    case "updatedAt" -> assertThat(ids.get(asc?2:0)).isEqualTo(b);
+                }
+            }
+        }
+    }
     private ReviewFilter historyFilter(String status){
         return new ReviewFilter(1,20,null,status,null,null,null,null);
     }

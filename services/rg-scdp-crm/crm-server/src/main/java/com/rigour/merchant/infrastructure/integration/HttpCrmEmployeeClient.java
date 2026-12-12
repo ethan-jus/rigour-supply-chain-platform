@@ -43,6 +43,21 @@ public final class HttpCrmEmployeeClient implements CrmEmployeeClient {
     }
 
     @Override
+    public Map<String,String> names(String tenant,List<String> codes) {
+        var uri=URI.create(base+"/api/v1/hr/employee-identities/resolve");
+        var names=new HashMap<String,String>();
+        for(int start=0;start<codes.size();start+=100) {
+            var result=client.post().uri(uri).headers(h->headers(tenant,uri,"POST").forEach(h::set))
+                    .body(codes.subList(start,Math.min(start+100,codes.size()))).retrieve()
+                    .body(new ParameterizedTypeReference<ApiResponse<List<HrEmployeeIdentityView>>>() {});
+            if(result==null || !"OK".equals(result.code()) || result.data()==null)
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"负责人姓名暂时无法查询");
+            for(var employee:result.data()) names.put(employee.employeeCode(),employee.employeeName());
+        }
+        return names;
+    }
+
+    @Override
     public Owner owner(String tenant, String code) {
         URI uri =
                 UriComponentsBuilder.fromUri(base)

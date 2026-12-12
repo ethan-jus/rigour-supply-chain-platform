@@ -102,10 +102,18 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     @Override
     @Transactional(readOnly=true)
-    public Page list(StoreScope scope,Query query,Set<String> typeCodes) {
+    public List<String> listOwnerCodes(StoreScope scope,Query query,Set<String> typeCodes) {
+        var f=filter(scope,query,false,typeCodes);
+        return jdbc.queryForList("SELECT DISTINCT q.owner_employee_code"+FROM+" WHERE "+f.sql()
+                +" AND q.pool_type='PRIVATE' AND q.owner_employee_code IS NOT NULL",String.class,f.args().toArray());
+    }
+
+    @Override
+    @Transactional(readOnly=true)
+    public Page list(StoreScope scope,Query query,Set<String> typeCodes,Map<String,String> ownerNames) {
         if ("MINE".equals(query.view())) return loadList(scope,query,typeCodes);
-        return queryCache.read(scope.access().tenantId(), "list", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 10,
-                new tools.jackson.core.type.TypeReference<>() {}, () -> loadList(scope, query, typeCodes));
+        return queryCache.read(scope.access().tenantId(), "list", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes),ownerNames), 10,
+                new tools.jackson.core.type.TypeReference<>() {}, () -> query.sortBy()==null ? loadList(scope,query,typeCodes) : sortedList(scope,query,typeCodes,ownerNames));
     }
 
     @Override
@@ -119,6 +127,56 @@ public class JdbcStorePoolStore implements StorePoolStore {
     private long countRows(Filter filter) {
         return Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*)"+FROM+" WHERE "+filter.sql(),Long.class,filter.args().toArray()));
     }
+    private Page sortedList(StoreScope scope,Query query,Set<String> types,Map<String,String> ownerNames) {
+        var f=filter(scope,query,false,types);
+        var args=new ArrayList<Object>();
+        // Select the page of IDs first so attachment, ownership and visit lookups only run for the displayed stores.
+        String labels="";
+        String key=switch(query.sortBy()) {
+            case "createdAt" -> "s.created_at";
+            case "updatedAt" -> "s.updated_at";
+            case "name" -> "s.name COLLATE utf8mb4_zh_0900_as_cs";
+            case "province","city","county","ownerName" -> {
+                var entries=new ArrayList<List<String>>();
+                String source;
+                if("ownerName".equals(query.sortBy())) {
+                    source="q.owner_employee_code";
+                    ownerNames.forEach((code,name)->{if(name!=null) entries.add(List.of(code,name));});
+                } else {
+                    String level=switch(query.sortBy()){case "province"->"PROVINCE";case "city"->"PREFECTURE";default->"COUNTY";};
+                    source="q."+query.sortBy()+"_code";
+                    scope.catalog().nodes().stream().filter(n->level.equals(n.level()) ||
+                            ("city".equals(query.sortBy()) && "PROVINCE".equals(n.level())))
+                            .forEach(n->entries.add(List.of(n.code(),n.name())));
+                }
+                labels=" LEFT JOIN JSON_TABLE(?, '$[*]' COLUMNS(code VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci PATH '$[0]', label VARCHAR(255) CHARACTER SET utf8mb4 PATH '$[1]')) labels ON labels.code="+source;
+                args.add(new tools.jackson.databind.ObjectMapper().writeValueAsString(entries));
+                yield "labels.label COLLATE utf8mb4_zh_0900_as_cs";
+            }
+            default -> throw new IllegalArgumentException("门店排序字段无效");
+        };
+        String direction="asc".equals(query.sortDirection())?" ASC":" DESC";
+        String keys="WITH sort_keys AS (SELECT q.store_id,"+key+" AS sort_value"+FROM+labels+" WHERE "+f.sql()+") ";
+        args.addAll(f.args());
+        args.add(scope.access().employeeId());
+        String after="";
+        if(query.cursor()!=null && !query.cursor().isBlank()) {
+            String comparison="asc".equals(query.sortDirection())?">":"<";
+            after=" JOIN sort_keys anchor ON anchor.store_id=CAST(? AS UNSIGNED) WHERE (k.sort_value "+comparison+" anchor.sort_value"
+                    +" OR (k.sort_value IS NULL AND anchor.sort_value IS NOT NULL)"
+                    +" OR ((k.sort_value <=> anchor.sort_value) AND k.store_id<anchor.store_id))";
+            args.add(query.cursor());
+        }
+        String page="SELECT k.store_id,k.sort_value FROM sort_keys k"+after
+                +" ORDER BY k.sort_value IS NULL,k.sort_value"+direction+",k.store_id DESC LIMIT ?";
+        args.add(query.size()+1);args.add(scope.access().tenantId());
+        var rows=jdbc.query(keys+select(scope)+" JOIN ("+page+") pg ON pg.store_id=q.store_id WHERE q.tenant_id=?"
+                +" ORDER BY pg.sort_value IS NULL,pg.sort_value"+direction+",pg.store_id DESC",(rs,n)->row(scope,rs),args.toArray());
+        boolean more=rows.size()>query.size();
+        var items=more?rows.subList(0,query.size()):rows;
+        return new Page(count(scope,query,types),List.copyOf(items),more?items.getLast().id():null);
+    }
+
     private Page loadList(StoreScope scope,Query query,Set<String> typeCodes) {
         long total=count(scope,query,typeCodes);
         var f=filter(scope,query,true,typeCodes);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());args.add(query.size()+1);

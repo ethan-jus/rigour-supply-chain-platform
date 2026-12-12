@@ -29,7 +29,10 @@ public final class StoreModels {
     public record Query(String view, String keyword, String region, String province, String city,
             String county, String cooperation, String tier, String activity, String potential,
             String cursor, int size, String storeType, String pool, String recordStatus,
-            String phase, String protection, String businessStatus, String followup) {
+            String phase, String protection, String businessStatus, String followup, String sortBy, String sortDirection) {
+        public Query(String view,String keyword,String region,String province,String city,String county,String cooperation,String tier,String activity,String potential,String cursor,int size,String storeType,String pool,String recordStatus,String phase,String protection,String businessStatus,String followup) {
+            this(view,keyword,region,province,city,county,cooperation,tier,activity,potential,cursor,size,storeType,pool,recordStatus,phase,protection,businessStatus,followup,null,null);
+        }
         public Query(String view,String keyword,String region,String province,String city,String county,String cooperation,String tier,String activity,String potential,String cursor,int size,String storeType,String pool,String recordStatus,String phase,String protection,String businessStatus) {
             this(view,keyword,region,province,city,county,cooperation,tier,activity,potential,cursor,size,storeType,pool,recordStatus,phase,protection,businessStatus,null);
         }

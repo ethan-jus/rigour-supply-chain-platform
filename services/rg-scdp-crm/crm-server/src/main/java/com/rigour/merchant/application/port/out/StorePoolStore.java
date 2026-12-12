@@ -27,7 +27,9 @@ public interface StorePoolStore {
     void update(StoreScope scope, String id, Update command);
     List<Event> events(StoreScope scope, String id);
     default Page list(StoreScope scope, Query query) {return list(scope, query, Set.of());}
-    Page list(StoreScope scope, Query query, Set<String> typeCodes);
+    default Page list(StoreScope scope, Query query, Set<String> typeCodes) {return list(scope,query,typeCodes,java.util.Map.of());}
+    Page list(StoreScope scope, Query query, Set<String> typeCodes,java.util.Map<String,String> ownerNames);
+    List<String> listOwnerCodes(StoreScope scope,Query query,Set<String> typeCodes);
     FollowupEvidencePage followupEvidence(
             StoreScope scope, Query query, String ownerCode, java.time.LocalDate from, java.time.LocalDate through);
     NearbyModels.Page<Row> nearby(StoreScope scope, Query query, Set<String> typeCodes, NearbyModels.Origin origin, String cursor);
