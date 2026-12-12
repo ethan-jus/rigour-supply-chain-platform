@@ -1,8 +1,8 @@
 # Rigour Supply Chain Digital Platform
 
-Java 25、Spring Boot 4.2.0、Spring Cloud 2026.0.0 的领域化服务骨架。
+Java 25、Spring Boot 4.2.0、Spring Cloud 2026.0.0 的领域化微服务平台。
 
-本仓库已实现 IAM OIDC、Gateway 资源服务器、配置化基础管理、Integration 连接器基础能力、订单中心本地投影、Sales Work V1 领域库表骨架；尚未进入业务实现的领域服务仍是可编译骨架。自动构建通过不表示共享 DEV、浏览器或生产环境已验收。
+本仓库包含 1 个 Gateway 与 10 个领域服务：IAM、Foundation、Integration、CRM、ERP、Order、Sales、HR、BI 共 9 个业务服务均已深度落地并具备独立 Schema 与 Flyway 迁移；仅 AI 服务（`rg-scdp-ai`）目前仍为可编译骨架。自动构建通过不表示共享 DEV、浏览器或生产环境已验收。
 
 协同开发先阅读 [`docs/TEAM_DEVELOPMENT_GUIDE.md`](docs/TEAM_DEVELOPMENT_GUIDE.md)；服务职责和 Schema 所有权以 [`docs/SERVICE_BOUNDARIES.md`](docs/SERVICE_BOUNDARIES.md) 为准。Integration 与订单中心的具体边界见各自的 [`README.md`](services/rg-scdp-integration/README.md) 和 [`README.md`](services/rg-scdp-order/README.md)。
 
@@ -47,7 +47,7 @@ services/
 
 本项目仍然使用 Maven，根目录 `pom.xml` 是唯一构建配置。`mvnw` 是 Maven Wrapper 的 macOS/Linux 启动脚本，会按 `.mvn/wrapper/maven-wrapper.properties` 自动使用项目锁定的 Maven 3.9.9；Windows 使用 `mvnw.cmd`。它避免每位开发者自行安装不同 Maven 版本，不需要改成全局 `mvn`，也不代表项目换了构建工具。
 
-开发环境Nacos Namespace名称为`dev`，实际ID为`3aa03547-8948-4254-bd94-47c630db128b`。各服务的`application-dev.yml`默认使用该ID，需要临时切换时可通过`NACOS_NAMESPACE`覆盖。
+开发环境（北京开发机 `152.136.112.170`）Nacos 默认 Namespace 为 `scdp-beijing-dev`（本机 `local` 使用 `local`，生产使用 `scdp-beijing-prod`）。各服务的 `application-dev.yml` 默认使用该命名空间，需要个人隔离或临时切换时通过 `NACOS_NAMESPACE` 覆盖。
 
 CI 执行同一命令。`verify` 会同时检查：
 
@@ -128,7 +128,7 @@ RocketMQ Proxy 继续使用独立宿主机端口 `18081`；表中的 `8081` 是�
 
 ## IAM数据库迁移
 
-IAM 迁移版本以当前 `services/rg-scdp-iam/iam-server/src/main/resources/db/migration` 目录为准。当前代码包含 V104–V111，用于停用已退出的协同、城市运营和渠道代理能力并调整供应链单入口；已有迁移内容保留。共享 DEV 实际已执行版本须以环境核验为准，不能由源码目录推断。Integration、Sales 和其余领域服务继续拥有各自 Schema，数据库运行约定见 [`docs/DOMAIN_DATABASE_RUNTIME.md`](docs/DOMAIN_DATABASE_RUNTIME.md)。
+IAM 迁移版本以当前 `services/rg-scdp-iam/iam-server/src/main/resources/db/migration` 目录为准（已持续演进至 V168+，已有迁移内容保留且不得改写）。目标环境实际已执行版本须以数据库 `flyway_schema_history` 核验为准，不能仅由源码目录推断。Integration、CRM、ERP、Order、Sales、HR、BI、Foundation 等领域服务继续拥有各自 Schema，数据库运行约定见 [`docs/SHARED_DEV_LOCAL_RUNTIME.md`](docs/SHARED_DEV_LOCAL_RUNTIME.md)。
 
 代码完成边界见[`docs/IAM_OIDC_REMAINING_ROADMAP.md`](docs/IAM_OIDC_REMAINING_ROADMAP.md)，多人共享DEV配置/数据库且各自本机运行服务见[`docs/SHARED_DEV_LOCAL_RUNTIME.md`](docs/SHARED_DEV_LOCAL_RUNTIME.md)，登录验收步骤见[`docs/IAM_MANAGEMENT_ACCEPTANCE.md`](docs/IAM_MANAGEMENT_ACCEPTANCE.md)，业务服务的用户上下文和授权接入见[`docs/DOMAIN_AUTHORIZATION_GUIDE.md`](docs/DOMAIN_AUTHORIZATION_GUIDE.md)。
 

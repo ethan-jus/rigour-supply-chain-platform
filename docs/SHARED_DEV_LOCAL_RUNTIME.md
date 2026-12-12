@@ -1,6 +1,6 @@
 # 本地开发环境配置
 
-配置规则核对日期：2026-10-21。日常开发默认使用台式机 **192.168.12.7** 的基础设施，本机只启动需要调试的服务。实际连接目标以环境变量、Nacos 与 YAML 合并后的配置为准；下文历史运行记录不代表当前部署状态。
+配置规则核对日期：2026-12-12。日常共享 DEV 基础设施已迁移至**北京开发机 `152.136.112.170`**（原办公室台式机 `192.168.12.7` 已归档，服务器台账详见 `../../02_系统架构/供应链服务器台账与部署方案.md`）。本机只启动需要调试的服务；实际连接目标以环境变量、Nacos 与 YAML 合并后的配置为准。
 
 ## 三种配置，直接选择
 
@@ -8,13 +8,12 @@
 
 | Profile | 配置文件 | 用途 |
 |---|---|---|
-| `dev` | `application-dev.yml` | 日常开发；已填写台式机的数据库、Redis、Nacos等DEV连接信息 |
-| `local` | `application-local.yml` | 个人覆盖；自动读取同目录DEV配置，在 `---` 后覆盖自己的端口、数据库或服务地址 |
-| `prod` | `application-prod.yml` | 独立生产配置；生产地址、账号由部署环境提供，不回退到DEV |
+| `dev` | `application-dev.yml` | 共享 DEV 配置；默认指向北京开发机容器网络（`scdp-beijing-business-mysql`、`scdp-redis`、`scdp-nacos`）及各领域开发账号，本机直连时可通过环境变量覆盖地址与凭据 |
+| `local` | `application-local.yml` | 本机基础设施与个人覆盖（`localhost:3306` / `6379` / `8848`，命名空间 `local`），不要把个人覆盖或密码提交到团队分支 |
+| `prod` | `application-prod.yml` | 独立生产配置；生产地址、账号与密钥由生产部署环境注入，关闭 Flyway，不回退到 DEV |
 
-**不再需要同步脚本、外部properties文件，也不需要同时选择 `dev,local`。**
+**不再需要同步脚本、外部 properties 文件，也不需要同时选择 `dev,local`。**
 公共 `application.yml` 不强制默认环境，避免自动化测试误连共享数据库。
-生产环境尚未提供实际参数；`prod` 是配置入口，不表示生产已部署。
 
 ## IDEA怎么启动
 
@@ -31,26 +30,24 @@ IAM沿用既有 `~/.config/rigour/secrets/iam-dev-signing-v1.pem`（权限600）
 
 ### 启动时执行数据库迁移
 
-按 2026-09-16 最新确认的简化方式，各服务 DEV 数据源统一使用台式机 MySQL `root`，真实 DEV 专用密码直接写在 `application-dev.yml`。Flyway 复用同一数据源，不需要单独迁移账号、密码环境变量或额外配置文件。
+各领域服务在 `application-dev.yml` 中使用各自的领域开发账号（如 `scdp_dev_iam` 等），密码通过环境变量 `${DB_PASSWORD}` 注入，不将密码写入 Git。Flyway 在 `dev`/`local` 下默认复用对应领域数据源并校验、执行增量迁移（具体共享环境容器是否关闭自动迁移以服务器部署配置为准；生产环境固定关闭 Flyway，独立执行迁移）。
 
-当前源码有 Flyway 迁移的 9 个领域服务在 `dev` 启动时自动执行本服务尚未应用的 SQL，`local` 继承同一行为。Gateway 和 AI 当前无迁移目录；已退出构建的协同服务历史 SQL 不计入启动服务。
+当前源码有 Flyway 迁移的 9 个领域服务在开启迁移的 `dev`/`local` 环境下自动执行本服务尚未应用的 SQL（locations 包含 `db/migration` 与 `db/bootstrap`）。Gateway 和 AI 当前无迁移目录；已退出构建的协同服务历史 SQL 不计入启动服务。
 
-迁移失败或历史校验失败时停止启动，不自动 repair。已执行 SQL 不改写；保留 `validate-on-migrate=true`、`baseline-on-migrate=false`、`clean-disabled=true` 和 `out-of-order=false`。
+迁移失败或历史校验失败时停止启动，不自动 repair。已执行 SQL 不改写；保留 `validate-on-migrate=true`、`baseline-on-migrate=false`、`clean-disabled=true` 和 `out-of-order=false`。新建表/字符列统一 `utf8mb4_general_ci`，修改脚本后运行 `python3 scripts/database/prepare-general-ci-baselines.py --check`。
 
 个人 `local` 覆盖数据源时，迁移自动使用覆盖后的数据库。仅迁移到新版本不代表已初始化供应链租户或切换授权模式。修改配置后需要重新启动对应 IDEA 服务，已运行进程不会自动迁移。
 
-## DEV基础设施
+## DEV 基础设施
 
-| 组件 | 地址 |
+| 组件 | 北京开发机 `152.136.112.170`（容器网络 / 覆盖变量） |
 |---|---|
-| MySQL | `192.168.12.7:13306`，各服务使用自己的 `rigour_*` 库，DEV 统一使用 `root` |
-| Redis | `192.168.12.7:16379` |
-| Nacos API | `192.168.12.7:18848`；gRPC端口 `19848` |
-| Nacos控制台 | [打开控制台](http://192.168.12.7:18080) |
-| RocketMQ NameServer | `192.168.12.7:19876` |
-| 已部署门户 | [打开DEV门户](http://192.168.12.7:5100) |
+| MySQL | `scdp-beijing-business-mysql:3306`（可通过 `DB_URL` / `DB_USERNAME` / `DB_PASSWORD` 覆盖），各服务独占自己的 `rigour_*` 库（Sales 为 `rigour_sales`，`local` 默认 `rigour_sales_work`） |
+| Redis | `scdp-redis:6379`（可通过 `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` 覆盖） |
+| Nacos | `scdp-nacos:8848`（可通过 `NACOS_SERVER_ADDR` / `NACOS_USERNAME` / `NACOS_PASSWORD` 覆盖） |
+| 开发门户 | 办公室白名单入口 `http://152.136.112.170:5100` |
 
-默认 Nacos Namespace 名称是 `dev`，实际 ID 为 `3aa03547-8948-4254-bd94-47c630db128b`，可由 `NACOS_NAMESPACE` 覆盖。
+北京 DEV 默认 Nacos Namespace 为 `scdp-beijing-dev`（本机 `local` 为 `local`，生产为 `scdp-beijing-prod`），可由 `NACOS_NAMESPACE` 覆盖。
 当前 DEV 配置开启 Nacos 配置读取和注册，导入 `optional:nacos:rigour-common.yml` 与 `optional:nacos:${spring.application.name}.yml`。本机 DEV/local 并不天然隔离于共享服务池；个人隔离使用独立命名空间，并确认相应服务可被解析。缺少可选 dataId 不阻断启动。
 团队动态参数放 Nacos，敏感凭据按现有环境变量规则管理；具体约定见 [AGENTS.md](../AGENTS.md)。本次仅核对源码和修正文档，没有重启或调整共享实例。
 
@@ -98,10 +95,10 @@ rigour:
 
 ## 仅保留必要的共享环境边界
 
-- 本机 DEV/local 启动会使用 root 数据源更新所属共享数据库。启动前检查新增 SQL 与目标数据库。多人共用库时，不能通过修改已执行 SQL 或跳过校验消除版本冲突。
+- 本机 DEV/local 启动会使用当前配置的领域开发数据源更新所属数据库。启动前检查新增 SQL 与目标数据库。多人共用库时，不能通过修改已执行 SQL 或跳过校验消除版本冲突。
 - Integration图片后台任务、订货宝定时同步和BI定时刷新默认关闭，避免个人启动后重复处理共享数据；手动业务调试仍会真实写入DEV数据库/COS。
 - 自动化测试继续用测试夹具/Testcontainers，不使用共享DEV数据。
-- DEV YAML中的开发账号不得转用生产；COS、签名私钥和生产凭据不提交Git。
+- 所有数据库密码、Nacos 密码、COS、签名私钥和生产凭据均走环境变量或受限部署文件，不提交 Git。
 
 ## 本次验证范围
 

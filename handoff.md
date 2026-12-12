@@ -1,3 +1,6 @@
+> [!CAUTION]
+> **历史归档交接（2026-08-27）**：本文记录的是早期订货宝同步稳定化阶段的历史状态（含旧仓库名与历史分支信息），**已过期，不作为当前开发依据**。当前开发规范与最新环境基线请以 [AGENTS.md](AGENTS.md)、[README.md](README.md) 及 [docs/SERVICE_BOUNDARIES.md](docs/SERVICE_BOUNDARIES.md) 为准。
+
 # 订货宝同步稳定化 Handoff
 
 更新时间：2026-08-27 14:36 CST

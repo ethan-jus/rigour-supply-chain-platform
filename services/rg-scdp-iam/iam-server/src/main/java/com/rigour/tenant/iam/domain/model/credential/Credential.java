@@ -34,7 +34,8 @@ public record Credential(
         if (maximumAttempts < 1 || lockDuration.isNegative() || lockDuration.isZero()) {
             throw new IllegalArgumentException("lock policy is invalid");
         }
-        int attempts = Math.addExact(failedAttempts, 1);
+        int baseAttempts = (lockedUntil != null && !lockedUntil.isAfter(now)) ? 0 : failedAttempts;
+        int attempts = Math.addExact(baseAttempts, 1);
         Instant newLockedUntil = attempts >= maximumAttempts ? now.plus(lockDuration) : null;
         return new FailureState(attempts, now, newLockedUntil);
     }
