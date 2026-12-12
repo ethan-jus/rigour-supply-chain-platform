@@ -21,7 +21,7 @@ spring:
         file-extension: yml
   http:
     clients:
-      read-timeout: 120s
+      read-timeout: 45s
   flyway:
     # 生产库独立迁移，应用启动时不执行迁移或自动基线。
     enabled: false
