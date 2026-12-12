@@ -52,11 +52,11 @@ public class JdbcSalesFieldworkEvidenceRepository implements SalesFieldworkEvide
     }
 
     private static final String CAPTURE="""
-        SELECT v.id,v.sales_profile_id,v.work_day_id,d.business_date,v.crm_store_id,v.crm_visit_id,
+        SELECT v.id,v.sales_profile_id,v.work_day_id,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)),v.crm_store_id,v.crm_visit_id,
             s.store_name,v.checked_in_at,v.checked_out_at,v.status,v.result_note,v.contact_outcome,v.intention_level
         """;
     private static final String FROM="""
-        FROM sales_visit v JOIN sales_work_day d ON d.tenant_id=v.tenant_id AND d.id=v.work_day_id
+        FROM sales_visit v LEFT JOIN sales_work_day d ON d.tenant_id=v.tenant_id AND d.id=v.work_day_id
         JOIN sales_profile p ON p.tenant_id=v.tenant_id AND p.id=v.sales_profile_id
         LEFT JOIN sales_visit_target_snapshot s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
         """;
@@ -71,9 +71,9 @@ public class JdbcSalesFieldworkEvidenceRepository implements SalesFieldworkEvide
         var currentTime = Timestamp.from(current.checkedInAt());
         var args = new ArrayList<Object>(List.of(bin(tenant), current.crmStoreId(), current.businessDate()));
         var where = new StringBuilder(
-                " WHERE v.tenant_id=? AND v.crm_store_id=? AND d.business_date<=? AND v.status<>'CANCELLED'");
+                " WHERE v.tenant_id=? AND v.crm_store_id=? AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))<=? AND v.status<>'CANCELLED'");
         if (!throughVisit) {
-            where.append(" AND d.business_date>=? AND v.checked_in_at<?");
+            where.append(" AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=? AND v.checked_in_at<?");
             args.add(since);
             args.add(currentTime);
         } else {
@@ -90,12 +90,12 @@ public class JdbcSalesFieldworkEvidenceRepository implements SalesFieldworkEvide
                 profile, since, since, since, profile));
         countArgs.addAll(args);
         long[] counts = jdbc.queryForObject("""
-            SELECT COALESCE(SUM(v.sales_profile_id=? AND d.business_date>=?),0),
-                COUNT(DISTINCT IF(v.sales_profile_id=? AND d.business_date>=?,d.business_date,NULL)),
-                COALESCE(SUM(v.sales_profile_id=? AND d.business_date>=?),0),
-                COUNT(DISTINCT IF(v.sales_profile_id=? AND d.business_date>=?,d.business_date,NULL)),
-                COALESCE(SUM(d.business_date>=?),0),
-                COUNT(DISTINCT IF(d.business_date>=?,d.business_date,NULL)),
+            SELECT COALESCE(SUM(v.sales_profile_id=? AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?),0),
+                COUNT(DISTINCT IF(v.sales_profile_id=? AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)),NULL)),
+                COALESCE(SUM(v.sales_profile_id=? AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?),0),
+                COUNT(DISTINCT IF(v.sales_profile_id=? AND COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)),NULL)),
+                COALESCE(SUM(COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?),0),
+                COUNT(DISTINCT IF(COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR))>=?,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)),NULL)),
                 COALESCE(SUM(v.sales_profile_id=?),0), COUNT(*)
             """ + FROM + where,
                 (r,n) -> new long[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),

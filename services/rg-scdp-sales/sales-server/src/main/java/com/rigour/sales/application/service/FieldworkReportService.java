@@ -143,6 +143,7 @@ public class FieldworkReportService {
         var staff = codes.stream().filter(Objects::nonNull).distinct().toList();
         var ids =
                 visits.stream()
+                        .filter(v -> !"TEMPORARY_H5".equals(v.visit().reason()))
                         .map(VisitFact::crmVisitId)
                         .filter(Objects::nonNull)
                         .distinct()
@@ -171,8 +172,9 @@ public class FieldworkReportService {
     private static Visit visit(VisitFact fact, Org org, FieldworkSources.Result source) {
         var v = fact.visit();
         var remote = fact.crmVisitId() == null ? null : source.visits().get(fact.crmVisitId());
+        boolean historical = "TEMPORARY_H5".equals(v.reason());
         String state =
-                fact.crmVisitId() == null
+                historical ? "VISITED" : fact.crmVisitId() == null
                         ? v.assessment()
                         : v.departed() == null
                                 ? "IN_PROGRESS"
@@ -182,7 +184,7 @@ public class FieldworkReportService {
                 v.profileId(),
                 v.date(),
                 v.employee(),
-                org.name(),
+                historical ? v.name() : org.name(),
                 v.store(),
                 v.customer(),
                 v.status(),
@@ -194,7 +196,7 @@ public class FieldworkReportService {
                 v.planId(),
                 v.sequence(),
                 state,
-                remote == null ? v.reason() : remote.reason(),
+                historical || remote == null ? v.reason() : remote.reason(),
                 remote == null ? v.ruleVersion() : remote.ruleVersion(),
                 fact.crmVisitId() == null
                         ? v.minimumMinutes()
@@ -688,7 +690,7 @@ public class FieldworkReportService {
         var caller = SalesWorkContextService.requireTenantCaller();
         var tenant = caller.tenantId();
         var now = clock.instant();
-        if (!blank(origin) && !Set.of("PLANNED", "UNPLANNED").contains(origin))
+        if (!blank(origin) && !Set.of("PLANNED", "UNPLANNED", "TEMPORARY_H5").contains(origin))
             throw new RequestValidationException("拜访来源无效");
         boolean voiceReview = "VOICE_ONLY".equals(assessment);
         var recordsScope = access(caller, SalesManagementScope.VISIT_RECORD_READ);
@@ -731,7 +733,9 @@ public class FieldworkReportService {
                 if (!blank(employeeCode) && !employeeCode.equals(raw.employee())) continue;
                 if (person != null && !person.equals(raw.profileId())
                         || visitId != null && !visitId.equals(raw.id())) continue;
-                if ("PLANNED".equals(origin) && raw.planId() == null
+                if ("TEMPORARY_H5".equals(origin) && !"TEMPORARY_H5".equals(raw.reason())
+                        || "UNPLANNED".equals(origin) && "TEMPORARY_H5".equals(raw.reason())
+                        || "PLANNED".equals(origin) && raw.planId() == null
                         || "UNPLANNED".equals(origin) && raw.planId() != null) continue;
                 if (visitType != null) {
                     var count = typeCounts.get(raw.id());

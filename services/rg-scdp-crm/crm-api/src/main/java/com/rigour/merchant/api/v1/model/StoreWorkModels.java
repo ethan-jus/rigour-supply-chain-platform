@@ -19,7 +19,7 @@ public final class StoreWorkModels {
     public record Visit(String id, String storeId, String ownershipId, String salespersonId,
             String status, Instant visitedAt, Instant submittedAt, Instant qualifiedAt,
             String resultSummary, String reviewReason, long revision, Long storeVisitNo,
-            Long employeeVisitNo, Long ownershipVisitNo, String visitType, String captureRef, String reviewSource) {}
+            Long employeeVisitNo, Long ownershipVisitNo, String visitType, String captureRef, String reviewSource, String salespersonName) {}
     public record OrderAuthorization(String orderId, String ownershipId, String requestId) {}
     public record OrderPermit(String storeId, String ownershipId, String salespersonId,
             String departmentId, String storeName, long ownershipRevision, Instant acceptedAt) {}

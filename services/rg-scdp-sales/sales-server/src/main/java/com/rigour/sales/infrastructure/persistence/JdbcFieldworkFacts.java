@@ -197,7 +197,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
                 SELECT current_visit.id, COUNT(*) store_visits,
                     SUM(history.sales_profile_id=current_visit.sales_profile_id) salesperson_visits
                 FROM sales_visit current_visit
-                JOIN sales_work_day current_day
+                LEFT JOIN sales_work_day current_day
                     ON current_day.tenant_id=current_visit.tenant_id AND current_day.id=current_visit.work_day_id
                 JOIN sales_visit history ON history.tenant_id=current_visit.tenant_id
                     AND (history.crm_store_id=current_visit.crm_store_id OR
@@ -206,11 +206,12 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
                     AND history.status<>'CANCELLED'
                     AND (history.checked_in_at<current_visit.checked_in_at
                          OR (history.checked_in_at=current_visit.checked_in_at AND history.id<=current_visit.id))
-                JOIN sales_work_day history_day
+                LEFT JOIN sales_work_day history_day
                     ON history_day.tenant_id=history.tenant_id AND history_day.id=history.work_day_id
-                    AND history_day.business_date<=current_day.business_date
+
                 JOIN sales_profile p ON p.tenant_id=history.tenant_id AND p.id=history.sales_profile_id
                 WHERE current_visit.tenant_id=:tenant AND current_visit.id IN (:visits)
+                  AND COALESCE(history_day.business_date,DATE(history.checked_in_at+INTERVAL 8 HOUR)) <= COALESCE(current_day.business_date,DATE(current_visit.checked_in_at+INTERVAL 8 HOUR))
                 """ + scope(access) + " GROUP BY current_visit.id",
                 params,
                 rows -> {
@@ -262,11 +263,11 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
         return jdbc.query(
                 """
 WITH visits AS (
-  SELECT v.*,d.business_date,p.hr_employee_code,p.sales_no,
-    ROW_NUMBER() OVER(PARTITION BY v.work_day_id ORDER BY v.checked_in_at,v.id) seq
-  FROM sales_visit v JOIN sales_work_day d ON d.tenant_id=v.tenant_id AND d.id=v.work_day_id
+  SELECT v.*,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) business_date,p.hr_employee_code,COALESCE(v.historical_employee_name,p.sales_no) sales_no,
+    ROW_NUMBER() OVER(PARTITION BY v.sales_profile_id,COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) ORDER BY v.checked_in_at,v.id) seq
+  FROM sales_visit v LEFT JOIN sales_work_day d ON d.tenant_id=v.tenant_id AND d.id=v.work_day_id
   JOIN sales_profile p ON p.tenant_id=v.tenant_id AND p.id=v.sales_profile_id
-  WHERE p.tenant_id=:tenant AND (:date IS NULL OR d.business_date BETWEEN :date AND :to) AND v.checked_in_at IS NOT NULL AND v.status<>'CANCELLED'
+  WHERE p.tenant_id=:tenant AND (:date IS NULL OR COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) BETWEEN :date AND :to) AND v.checked_in_at IS NOT NULL AND v.status<>'CANCELLED'
 """
                         + scope(scope)
                         + person

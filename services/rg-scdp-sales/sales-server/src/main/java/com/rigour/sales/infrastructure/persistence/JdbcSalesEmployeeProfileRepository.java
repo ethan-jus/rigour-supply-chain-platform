@@ -50,6 +50,16 @@ public class JdbcSalesEmployeeProfileRepository implements SalesEmployeeProfileR
         var own = find(tenantId, userId, true);
         if (own.isPresent()) return new Registration(own.get(), null);
 
+        // Normal registration can claim an imported employee history after HR verifies the identity.
+        int claimed = jdbc.update("""
+                UPDATE sales_profile SET platform_user_id=?, status='ACTIVE', effective_from=?, effective_to=NULL,
+                       source_version=?, version=version+1, updated_at=?
+                 WHERE tenant_id=? AND hr_employee_id=? AND hr_employee_code=?
+                   AND employee_id IS NULL AND platform_user_id IS NULL AND status='HISTORY_ONLY'
+                """, bin(userId), Timestamp.from(now), employee.revision(), Timestamp.from(now),
+                bin(tenantId), employee.id(), employee.code());
+        if (claimed == 1) return new Registration(find(tenantId, userId, true).orElseThrow(), null);
+
         UUID previous = jdbc.query("""
                 SELECT platform_user_id FROM sales_profile
                  WHERE tenant_id=? AND hr_employee_id=? AND hr_employee_code=?
