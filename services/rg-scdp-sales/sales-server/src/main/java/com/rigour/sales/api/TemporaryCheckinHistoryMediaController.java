@@ -36,7 +36,7 @@ public class TemporaryCheckinHistoryMediaController {
                 SELECT BIN_TO_UUID(e.id), e.evidence_type, e.object_key, v.crm_employee_code
                   FROM sales_visit v JOIN sales_visit_evidence e ON e.tenant_id=v.tenant_id AND e.visit_id=v.id
                  WHERE v.tenant_id=UUID_TO_BIN(?) AND v.id=UUID_TO_BIN(?) AND v.final_reason_code='TEMPORARY_H5'
-                 ORDER BY e.id
+                 ORDER BY e.evidence_type, e.client_evidence_id, e.id
                 """, (r,n)->new FileRow(r.getString(1),r.getString(2),r.getString(3),r.getString(4)),
                 caller.tenantId().toString(), visit.toString()).stream().filter(f->access.allows(f.employee())).toList();
     }
