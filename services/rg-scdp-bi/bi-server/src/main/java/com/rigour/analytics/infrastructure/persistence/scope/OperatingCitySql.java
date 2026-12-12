@@ -53,7 +53,8 @@ public final class OperatingCitySql {
     // Discover only previously unbound areas. A display-name change cannot move an existing ID.
     public static final String BIND_NEW_AREAS = """
 INSERT INTO bi_operating_area_department (tenant_id,area_id,department_id)
-SELECT a.tenant_id,a.id,MIN(d.id)
+SELECT a.tenant_id,a.id,COALESCE(MIN(CASE WHEN
+ TRIM(TRAILING '市' FROM TRIM(a.area_name))=TRIM(TRAILING '市' FROM TRIM(d.department_name)) THEN d.id END),MIN(d.id))
 FROM bi_source_crm_crm_customer_area a
 JOIN (
  SELECT d.tenant_id,d.id,d.department_name
@@ -66,7 +67,9 @@ WHERE a.deleted=0 AND a.status='ACTIVE' AND bound.area_id IS NULL
    AND (RIGHT(TRIM(d.department_name),2)='战区' OR INSTR(d.department_name,'/')>0)
    AND LOCATE(CONCAT(',',TRIM(TRAILING '市' FROM TRIM(a.area_name)),','),
        CONCAT(',',REPLACE(TRIM(TRAILING '战区' FROM TRIM(d.department_name)),'/',','),','))>0))
-GROUP BY a.tenant_id,a.id HAVING COUNT(DISTINCT d.id)=1
+GROUP BY a.tenant_id,a.id
+HAVING COUNT(DISTINCT d.id)=1 OR COUNT(DISTINCT CASE WHEN
+ TRIM(TRAILING '市' FROM TRIM(a.area_name))=TRIM(TRAILING '市' FROM TRIM(d.department_name)) THEN d.id END)=1
 ON DUPLICATE KEY UPDATE department_id=bi_operating_area_department.department_id
 """;
 

@@ -1078,7 +1078,8 @@ class BiSupplyScopeIntegrationTest {
     @Test
     void areaBindingSurvivesDepartmentRenameAndReuseOfItsOldName() {
         department(1,null,"SALES","销售部");
-        department(12,1L,"XA","西安市");
+        department(11,1L,"XA-ZONE","西安战区");
+        department(12,11L,"XA","西安市");
         jdbc.update("INSERT INTO bi_source_crm_crm_customer_area(id,tenant_id,area_code,area_name,status,deleted)"
                 + " VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),'AREA_XA','西安市','ACTIVE',0)",UUID.randomUUID().toString(),tenant);
         productionMapper.refreshCityDimension(tenant);
