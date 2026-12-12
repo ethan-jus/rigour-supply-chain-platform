@@ -43,11 +43,11 @@ public final class IamPasswordAuthenticationProvider implements AuthenticationPr
             PasswordAuthenticationAttempt attempt = transactionOperations.execute(
                     ignored -> authService.authenticate(command));
             if (!(attempt instanceof PasswordAuthenticationAttempt.Success success)) {
-                String reason = attempt instanceof PasswordAuthenticationAttempt.Failure failure
-                        ? failure.reason().name() : "UNKNOWN";
+                PasswordAuthenticationAttempt.Reason reason = attempt instanceof PasswordAuthenticationAttempt.Failure failure
+                        ? failure.reason() : PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS;
                 log.warn("IAM密码登录失败 scope={} tenantCode={} username={} reason={}",
-                        request.principalScope(), safeTenantCode(request.tenantCode()), request.getName(), reason);
-                throw new BadCredentialsException(FAILURE_MESSAGE);
+                        request.principalScope(), safeTenantCode(request.tenantCode()), request.getName(), reason.name());
+                throw new FailureException(reason);
             }
 
             log.info("IAM密码登录成功 scope={} tenantCode={} username={} principalId={} sessionId={}",
@@ -82,5 +82,19 @@ public final class IamPasswordAuthenticationProvider implements AuthenticationPr
 
     private static String safeTenantCode(String tenantCode) {
         return tenantCode == null || tenantCode.isBlank() ? "-" : tenantCode;
+    }
+
+    /** 携带登录失败细分原因的认证异常；继承 BadCredentialsException 保持与 Spring Security 及现有调用方兼容。 */
+    public static final class FailureException extends BadCredentialsException {
+        private final PasswordAuthenticationAttempt.Reason reason;
+
+        public FailureException(PasswordAuthenticationAttempt.Reason reason) {
+            super(FAILURE_MESSAGE);
+            this.reason = reason == null ? PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS : reason;
+        }
+
+        public PasswordAuthenticationAttempt.Reason reason() {
+            return reason;
+        }
     }
 }
