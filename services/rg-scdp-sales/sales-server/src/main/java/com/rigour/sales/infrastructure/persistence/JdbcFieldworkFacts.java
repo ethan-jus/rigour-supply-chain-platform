@@ -8,22 +8,42 @@ import com.rigour.sales.application.port.out.SalesManagementDirectory.Access;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
 
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.*;
 import org.springframework.stereotype.Repository;
 
 import java.sql.*;
 import java.time.*;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 
 @Repository
 public class JdbcFieldworkFacts implements FieldworkFacts {
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final int VISITS_QUERY_TIMEOUT_SECONDS = 15;
+    private static final long HISTORY_CACHE_TTL_MS = 20_000L;
+    private static final int HISTORY_CACHE_MAX_ENTRIES = 64;
+
     private final NamedParameterJdbcTemplate jdbc;
+    private final NamedParameterJdbcTemplate visitsJdbc;
     private final ObjectMapper json = new ObjectMapper();
     private final Semaphore historyQuery = new Semaphore(1);
+    private final ConcurrentHashMap<HistoryCacheKey, CachedVisits> historyCache = new ConcurrentHashMap<>();
+
+    private record HistoryCacheKey(UUID tenant, LocalDate from, LocalDate to, boolean all, List<String> codes, UUID profile) {}
+    private record CachedVisits(List<VisitFact> rows, long expiresAtMs) {}
 
     public JdbcFieldworkFacts(NamedParameterJdbcTemplate jdbc) {
         this.jdbc = jdbc;
+        var ops = jdbc.getJdbcOperations();
+        if (ops instanceof JdbcTemplate jt && jt.getDataSource() != null) {
+            var bounded = new JdbcTemplate(jt.getDataSource());
+            bounded.setQueryTimeout(VISITS_QUERY_TIMEOUT_SECONDS);
+            this.visitsJdbc = new NamedParameterJdbcTemplate(bounded);
+        } else {
+            this.visitsJdbc = jdbc;
+        }
     }
 
     private static UUID uuid(ResultSet r, String column) throws SQLException {
@@ -262,12 +282,39 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
     public List<VisitFact> visits(
             UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile) {
         boolean history = from == null || !from.equals(to);
-        if (history && !historyQuery.tryAcquire()) {
-            throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
-                    "正在查询历史拜访，请稍后重试或选择单日查询", List.of());
+        HistoryCacheKey cacheKey = null;
+        if (history) {
+            cacheKey = new HistoryCacheKey(
+                    tenant,
+                    from,
+                    to,
+                    scope.all(),
+                    scope.all() ? List.of() : scope.employeeCodes().stream().sorted().toList(),
+                    profile);
+            var cached = historyCache.get(cacheKey);
+            long now = System.currentTimeMillis();
+            if (cached != null && cached.expiresAtMs() > now) {
+                return cached.rows();
+            }
+            if (!historyQuery.tryAcquire()) {
+                // 若已有历史查询在执行，若存在轻微过期缓存也可先降级返回，否则快速失败防堆积
+                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,
+                        "正在查询历史拜访，请稍后重试或选择单日查询", List.of());
+            }
         }
         try {
-            return queryVisits(tenant, from, to, scope, profile, history);
+            var rows = queryVisits(tenant, from, to, scope, profile, history);
+            if (cacheKey != null) {
+                long now = System.currentTimeMillis();
+                if (historyCache.size() >= HISTORY_CACHE_MAX_ENTRIES) {
+                    historyCache.entrySet().removeIf(e -> e.getValue().expiresAtMs() <= now);
+                    if (historyCache.size() >= HISTORY_CACHE_MAX_ENTRIES) {
+                        historyCache.clear();
+                    }
+                }
+                historyCache.put(cacheKey, new CachedVisits(List.copyOf(rows), now + HISTORY_CACHE_TTL_MS));
+            }
+            return rows;
         } finally {
             if (history) historyQuery.release();
         }
@@ -278,6 +325,18 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
         var args = args(tenant, from, scope).addValue("to", to);
         String person = profile == null ? "" : " AND p.id=:profile";
         if (profile != null) args.addValue("profile", SalesUuidCodec.encode(profile));
+        // 当指定日期区间时，利用 checked_in_at 索引做宽松窗口预过滤（from-1天 ~ to+2天），
+        // 既确保不漏掉跨凌晨班次(business_day_cutoff)记录，又避免全表扫描历史拜访。
+        String checkedInWindow = "";
+        if (from != null && to != null) {
+            args.addValue(
+                    "checkedInFrom",
+                    Timestamp.from(from.minusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant()));
+            args.addValue(
+                    "checkedInTo",
+                    Timestamp.from(to.plusDays(2).atStartOfDay(BUSINESS_ZONE).toInstant()));
+            checkedInWindow = " AND v.checked_in_at>=:checkedInFrom AND v.checked_in_at<:checkedInTo";
+        }
         // Always join through the session first. Otherwise MySQL can pair every clip with
         // every visit of the same tenant. Single-day queries can start from a short visit list.
         String clipJoin = history && profile == null && scope.all() ? """
@@ -288,7 +347,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
   FROM visits v STRAIGHT_JOIN sales_recording_session s ON s.tenant_id=v.tenant_id AND s.visit_id=v.id
   STRAIGHT_JOIN sales_recording_clip c ON c.tenant_id=s.tenant_id AND c.recording_session_id=s.id AND c.upload_status='RECEIVED'
 """;
-        return jdbc.query(
+        return visitsJdbc.query(
                 """
 WITH visits AS (
   SELECT v.id,v.tenant_id,v.sales_profile_id,v.store_id,v.crm_store_id,v.crm_visit_id,
@@ -303,6 +362,7 @@ WITH visits AS (
   JOIN sales_profile p ON p.tenant_id=v.tenant_id AND p.id=v.sales_profile_id
   WHERE p.tenant_id=:tenant AND (:date IS NULL OR COALESCE(d.business_date,DATE(v.checked_in_at+INTERVAL 8 HOUR)) BETWEEN :date AND :to) AND v.checked_in_at IS NOT NULL AND v.status<>'CANCELLED'
 """
+                        + checkedInWindow
                         + scope(scope)
                         + person
                         + """
