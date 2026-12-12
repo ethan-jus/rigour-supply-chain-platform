@@ -57,6 +57,19 @@ public class HttpCrmStoreVisitClient implements CrmStoreVisitClient {
     public Visit cancel(String store,String visit,CancelVisit c){return post(store+"/visits/"+visit+"/cancel",c);}
     private Visit post(String path,Object command){var uri=URI.create(base+"/api/v1/crm/stores/"+path);var r=client.post().uri(uri).headers(h->OutboundContextHeaders.caller(signer,"POST",uri,AuthorizationContext.requireCurrent()).forEach(h::set)).body(command).retrieve().body(new ParameterizedTypeReference<ApiResponse<Visit>>(){});if(r==null||!"OK".equals(r.code())||r.data()==null)throw new StateConflictException("CRM拜访受理未确认，请重试原请求");return r.data();}
     public Context context(String store,String visit){var uri=URI.create(base+"/api/v1/crm/stores/"+store+"/visits/"+visit+"/capture");var r=client.get().uri(uri).headers(h->OutboundContextHeaders.caller(signer,"GET",uri,AuthorizationContext.requireCurrent()).forEach(h::set)).retrieve().body(new ParameterizedTypeReference<ApiResponse<Context>>(){});if(r==null||!"OK".equals(r.code())||r.data()==null)throw new StateConflictException("CRM拜访上下文不可用");return r.data();}
+    public com.rigour.merchant.api.v1.model.TemporaryCheckinHistoryModels.MediaSource historicalMedia(
+            long store, String visit, String attachment, String view) {
+        var uri = org.springframework.web.util.UriComponentsBuilder.fromUriString(base)
+                .pathSegment("internal","v1","crm","stores",Long.toString(store),"temporary-checkins",visit,"attachments",attachment)
+                .queryParam("view",view).build().encode().toUri();
+        var response=client.get().uri(uri).headers(h -> OutboundContextHeaders.caller(signer,"GET",uri,
+                AuthorizationContext.requireCurrent()).forEach(h::set)).retrieve()
+                .body(new ParameterizedTypeReference<ApiResponse<com.rigour.merchant.api.v1.model.TemporaryCheckinHistoryModels.MediaSource>>(){});
+        if(response==null || !"OK".equals(response.code()) || response.data()==null)
+            throw new AuthorizationDeniedException("crm:store:history-read");
+        return response.data();
+    }
+
     public String evidenceAccess(String store,String visit){var uri=URI.create(base+"/api/v1/crm/stores/"+store+"/visits/"+visit+"/evidence-access");var r=client.get().uri(uri).headers(h->OutboundContextHeaders.caller(signer,"GET",uri,AuthorizationContext.requireCurrent()).forEach(h::set)).retrieve().body(new ParameterizedTypeReference<ApiResponse<String>>(){});if(r==null||!"OK".equals(r.code())||r.data()==null)throw new AuthorizationDeniedException("crm:store:history-read");return r.data();}
 
 }
