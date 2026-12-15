@@ -59,6 +59,23 @@ class AuditTest(unittest.TestCase):
     def result(self):
         return compare(self.src, self.data, self.policy, DAY)
 
+    def test_unbound_city_reports_potential_impact_without_creating_a_binding(self):
+        self.data["areas"] = []
+        self.data["orders"] = []
+        self.data["board"] = []
+        self.order["ClientAreaName"] = "深圳市"
+        result = self.result()
+        issue = next(i for i in result["issues"] if i["kind"] == "来源归属")
+        self.assertEqual((issue["no"], issue["amount"], issue["candidate_department_id"]), (DOC, 5940, 40))
+        self.assertIn("深圳战区", issue["reason"])
+        self.assertNotIn("44", result["bindings"])
+        self.assertNotIn("action", issue)
+        self.data["cities"].append(
+            dict(department_id=81, department_path="[81,1]", city_name="深圳市", region_code="other")
+        )
+        issue = next(i for i in self.result()["issues"] if i["kind"] == "来源归属")
+        self.assertNotIn("candidate_department_id", issue)
+
     def test_binding_survives_rename_and_rolls_child_to_parent(self):
         self.data["cities"][0]["city_name"] = "已改名"
         result = self.result()

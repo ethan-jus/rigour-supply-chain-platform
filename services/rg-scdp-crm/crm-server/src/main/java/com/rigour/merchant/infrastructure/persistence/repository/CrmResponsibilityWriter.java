@@ -39,17 +39,20 @@ public final class CrmResponsibilityWriter {
             var owner = employees.owner(tenant, code);
             if (owner == null || !owner.usable() || !code.equals(owner.code()) || owner.departmentId() == null
                     || owner.departmentName() == null || owner.departmentName().isBlank()) continue;
-            String department = owner.departmentName().strip();
-            String cityAlias = department.endsWith("市") ? department.substring(0, department.length() - 1) : department + "市";
-            var areas = jdbc.queryForList("SELECT area_code,area_name FROM crm_customer_area WHERE tenant_id=UUID_TO_BIN(?)"
-                    + " AND area_name IN (?,?) AND status='ACTIVE' AND deleted=0", tenant, department, cityAlias);
-            String reason = "归属地区为空，按业务员所属部门默认：" + department;
-            if (areas.isEmpty()) {
-                String mapped = mappedSourceRegion.get();
-                if (mapped == null || sourceAreaName == null || sourceAreaName.isBlank()) continue;
+            // 跨城经营时，客户已绑定的来源地区优先于业务员所在城市。
+            String mapped = mappedSourceRegion.get();
+            List<Map<String, Object>> areas = List.of();
+            String reason = "归属地区为空，按订货宝已关联的经营归属地区补齐";
+            if (mapped != null && sourceAreaName != null && !sourceAreaName.isBlank()) {
                 areas = jdbc.queryForList("SELECT area_code,area_name FROM crm_customer_area WHERE tenant_id=UUID_TO_BIN(?)"
                         + " AND area_code=? AND area_name=? AND status='ACTIVE' AND deleted=0", tenant, mapped, sourceAreaName.strip());
-                reason = "业务员部门无对应地区，按订货宝已关联的经营归属地区补齐";
+            }
+            if (areas.isEmpty()) {
+                String department = owner.departmentName().strip();
+                String cityAlias = department.endsWith("市") ? department.substring(0, department.length() - 1) : department + "市";
+                areas = jdbc.queryForList("SELECT area_code,area_name FROM crm_customer_area WHERE tenant_id=UUID_TO_BIN(?)"
+                        + " AND area_name IN (?,?) AND status='ACTIVE' AND deleted=0", tenant, department, cityAlias);
+                reason = "归属地区为空，按业务员所属部门默认：" + department;
             }
             if (areas.size() != 1) continue;
             String region = (String)areas.getFirst().get("area_code"), next = region;

@@ -184,15 +184,26 @@ def compare(src, data, policy, today):
                 no, "部门绑定丢失", "本轮缺少上次确认的地区与部门 ID 绑定", region, None, region, action="BI"
             )
         if region == UNKNOWN and expected and not is_draft:
+            # 同名只能提示核对方向，不能写入绑定或用于自动补偿。
+            name = (order.get("ClientAreaName") or "").strip()
+            candidates = [i for i, city in cities.items() if name and city["city_name"] == name]
+            reason = f"原单地区 {name}（ID {order['ClientAreaID']}）未唯一绑定战区部门 ID"
+            candidate = None
+            if not bindings[str(order["ClientAreaID"])] and len(candidates) == 1:
+                candidate = root(candidates[0])
+                reason += f"，请核对{labels[candidate]}下的部门 {candidates[0]}"
             issue(
                 no,
                 "来源归属",
-                "原单地区未唯一绑定战区部门 ID",
+                reason,
                 str(order["ClientAreaID"]),
                 None,
                 region,
                 actual_order,
             )
+            issues[-1]["amount"] = expected
+            if candidate is not None:
+                issues[-1]["candidate_department_id"] = candidate
         if not x:
             old = [by_id[i] for i in linked[no]]
             closed = policy.get("closed_zero", {}).get(no)
