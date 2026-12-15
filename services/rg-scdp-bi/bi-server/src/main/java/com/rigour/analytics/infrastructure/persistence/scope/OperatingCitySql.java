@@ -5,13 +5,17 @@ public final class OperatingCitySql {
     private OperatingCitySql() {}
     /** Selected sales department includes its descendants; authorization remains a separate intersection. */
     public static final String REGION_SCOPE = """
- IN (SELECT #{regionCode} UNION
-     SELECT child.region_code FROM bi_sales_contact_city_dim child
+ IN (SELECT scoped_region.region_code FROM (
+     SELECT #{regionCode} AS region_code
+     UNION
+     SELECT child.region_code AS region_code
+     FROM bi_sales_contact_city_dim child
      JOIN bi_sales_contact_city_dim parent ON parent.tenant_id=child.tenant_id
      WHERE child.tenant_id=#{tenantId} AND parent.region_code=#{regionCode}
        AND (child.department_id=parent.department_id OR
          REPLACE(REPLACE(REPLACE(child.department_path,'[',','),']',','),' ','')
-           LIKE CONCAT('%,',parent.department_id,',%')))
+           LIKE CONCAT('%,',parent.department_id,',%'))
+ ) scoped_region)
 """;
     public static final String JDBC_REGION_SCOPE = REGION_SCOPE
             .replace("#{regionCode}", ":region").replace("#{tenantId}", ":tenant");
@@ -28,20 +32,30 @@ public final class OperatingCitySql {
 
     /** One display department per source city: national roots, or children of the selected department. */
     public static final String DISPLAY_CITY_JOIN = """
- LEFT JOIN bi_sales_contact_city_dim display_city ON display_city.tenant_id=#{tenantId}
- AND display_city.region_code=(
-   SELECT ancestor.region_code FROM bi_sales_contact_city_dim ancestor
-   JOIN bi_sales_contact_city_dim leaf ON leaf.tenant_id=ancestor.tenant_id
-   WHERE ancestor.tenant_id=#{tenantId} AND leaf.region_code=""";
-    public static final String DISPLAY_CITY_END = """
-     AND (ancestor.department_id=leaf.department_id OR
-       REPLACE(REPLACE(REPLACE(leaf.department_path,'[',','),']',','),' ','')
-         LIKE CONCAT('%,',ancestor.department_id,',%'))
-     AND (#{regionCode} IS NULL OR ancestor.region_code=leaf.region_code OR
-       (ancestor.region_code&lt;&gt;#{regionCode} AND ancestor.region_code""" + REGION_SCOPE + """
-       ))
-   ORDER BY JSON_LENGTH(ancestor.department_path),ancestor.region_code LIMIT 1)
-""";
+ LEFT JOIN (
+   SELECT ranked.leaf_region_code, ranked.region_code, ranked.city_name
+   FROM (
+     SELECT leaf.region_code AS leaf_region_code,
+            ancestor.region_code AS region_code,
+            ancestor.city_name AS city_name,
+            ROW_NUMBER() OVER (
+              PARTITION BY leaf.region_code
+              ORDER BY JSON_LENGTH(ancestor.department_path), ancestor.region_code
+            ) AS rn
+     FROM bi_sales_contact_city_dim leaf
+     JOIN bi_sales_contact_city_dim ancestor
+       ON ancestor.tenant_id=leaf.tenant_id
+      AND (ancestor.department_id=leaf.department_id OR
+           REPLACE(REPLACE(REPLACE(leaf.department_path,'[',','),']',','),' ','')
+             LIKE CONCAT('%,',ancestor.department_id,',%'))
+     WHERE leaf.tenant_id=#{tenantId}
+       AND (#{regionCode} IS NULL OR ancestor.region_code=leaf.region_code OR
+            (ancestor.region_code&lt;&gt;#{regionCode} AND ancestor.region_code""" + REGION_SCOPE + """
+            ))
+   ) ranked
+   WHERE ranked.rn=1
+ ) display_city ON display_city.leaf_region_code=""";
+    public static final String DISPLAY_CITY_END = "\n";
 
     private static final String SALES_DEPARTMENTS = """
  FROM bi_source_hr_hr_department d

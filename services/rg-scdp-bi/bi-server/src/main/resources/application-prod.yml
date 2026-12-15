@@ -28,12 +28,12 @@ spring:
     username: "${DB_USERNAME}"
     password: "${DB_PASSWORD}"
     hikari:
-      maximum-pool-size: ${DB_POOL_MAX:5}
-      minimum-idle: 1
-      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:300000}
+      maximum-pool-size: ${DB_POOL_MAX:20}
+      minimum-idle: 4
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:15000}
       data-source-properties:
-        connectTimeout: 300000
-        socketTimeout: 300000
+        connectTimeout: 30000
+        socketTimeout: 120000
         rewriteBatchedStatements: true
   data:
     redis:
@@ -47,10 +47,10 @@ server:
   port: 26888
   tomcat:
     threads:
-      max: 32
-      min-spare: 2
-    max-connections: 128
-    accept-count: 64
+      max: 64
+      min-spare: 8
+    max-connections: 512
+    accept-count: 128
   servlet:
     session:
       cookie:
