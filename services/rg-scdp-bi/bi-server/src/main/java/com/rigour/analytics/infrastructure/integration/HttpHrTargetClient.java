@@ -14,10 +14,13 @@ import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.time.Duration;
+import java.time.YearMonth;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 
 @Component
 public final class HttpHrTargetClient implements HrTargetClient {
+    private static final int MAX_MONTHS_PER_REQUEST = 24;
     private final TrustedContextSigner signer;
     private final RestClient client;
     private final String base;
@@ -36,8 +39,23 @@ public final class HttpHrTargetClient implements HrTargetClient {
     }
 
     public List<Target> values(String tenant, String from, String to) {
-        java.time.YearMonth.parse(from);
-        java.time.YearMonth.parse(to);
+        var start = YearMonth.parse(from);
+        var end = YearMonth.parse(to);
+        // HR 按首尾月份都包含的区间校验。无效范围仍交由 HR 校验，避免拆成大量请求。
+        if (start.getYear() < 2000 || end.getYear() > 2100
+                || ChronoUnit.MONTHS.between(start, end) < MAX_MONTHS_PER_REQUEST)
+            return fetchWindow(tenant, start, end);
+
+        var targets = new ArrayList<Target>();
+        while (!start.isAfter(end)) {
+            var last = start.plusMonths(MAX_MONTHS_PER_REQUEST - 1);
+            targets.addAll(fetchWindow(tenant, start, last.isAfter(end) ? end : last));
+            start = last.plusMonths(1);
+        }
+        return targets;
+    }
+
+    private List<Target> fetchWindow(String tenant, YearMonth from, YearMonth to) {
         var uri = URI.create(base + "/api/v1/hr/target-settings/values?from=" + from + "&to=" + to);
         var caller =
                 new CallerIdentity(
