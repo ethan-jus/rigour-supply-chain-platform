@@ -155,6 +155,23 @@ class AacAdtsRecordingMediaVerifierTest {
     }
 
     @Test
+    void shortMobileRecordingCountsOnlyDecodedAudioDespiteMuxerRounding() throws Exception {
+        // 22 synthetic 440 Hz AAC (16 kHz) packets remuxed to M4A, final stts delta 1536 instead of 1024.
+        try (var input = getClass().getResourceAsStream("/media/short-clock-drift.m4a")) {
+            byte[] bytes = input.readAllBytes();
+            var result = verifier.verify("audio/aac", bytes);
+            assertThat(result.status()).isEqualTo("VERIFIED");
+            assertThat(result.observedDurationMs()).isEqualTo(1408L);
+
+            // A 48 ms difference is still less than a packet but exceeds the absolute limit.
+            var buffer = ByteBuffer.wrap(bytes);
+            buffer.putInt(indexOf(bytes, ascii("stts")) + 24, 1792);
+            buffer.putInt(indexOf(bytes, ascii("mdhd")) + 20, 23296);
+            assertThat(verifier.verify("audio/aac", bytes).reason()).isEqualTo("AAC_DECODE_DURATION_MISMATCH");
+        }
+    }
+
+    @Test
     void rejectsDurationMismatchWhenMoreThanOneSampleIsShortened() {
         var result = verifier.verify("audio/m4a", RecordingMediaSamples.m4aWithShortTail(1, 2));
 
