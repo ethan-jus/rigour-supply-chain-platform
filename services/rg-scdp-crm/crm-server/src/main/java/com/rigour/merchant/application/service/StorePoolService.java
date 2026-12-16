@@ -293,14 +293,17 @@ public class StorePoolService {
         maintenanceArea(access,point.adcode());return point;
     }
     public List<SearchMatch> companySearch(String term, String areaCode, int page, String view) {
-        required(term,100,"门店名称或地址");
+        return companySearch(term,areaCode,page,view,false);
+    }
+    public List<SearchMatch> companySearch(String term, String areaCode, int page, String view, boolean recent) {
+        if (!recent || !"PUBLIC".equals(view) || !term.isBlank()) required(term,100,"门店名称或地址");
         if (page < 1 || !Set.of("PUBLIC","INTAKE").contains(view)) throw new RequestValidationException("查询条件无效");
         var access = scope("PUBLIC".equals(view) ? "crm:pool:public-read" : "crm:lead:create");
         if (!areaCode.isBlank()) searchArea(access, areaCode);
         var names=new HashMap<String,String>();
-        return store.companySearch(access, term.strip(), areaCode, page).stream().map(m -> new SearchMatch(
+        return (recent ? store.companySearch(access,term.strip(),areaCode,page,true) : store.companySearch(access, term.strip(), areaCode, page)).stream().map(m -> new SearchMatch(
                 m.name(),m.address(),m.areaCode(),m.state(),m.storeId(),m.poiId(),
-                resolveOwnership(access.access().tenantId(),m.ownership(),names))).toList();
+                resolveOwnership(access.access().tenantId(),m.ownership(),names),m.releasedAt())).toList();
     }
 
     private PrivateOwnership resolveOwnership(String tenant,PrivateOwnership ownership,Map<String,String> names) {
@@ -524,4 +527,38 @@ public class StorePoolService {
         oneOf(q.protection(),Set.of("DUE_SOON","OVERDUE","HELD"));
     }
     private static void oneOf(String value,Set<String> allowed) {if(value!=null&&!value.isBlank()&&!allowed.contains(value))throw new RequestValidationException("筛选编码无效");}
+
+    public void handover(String id, Release command) {
+        id(id); request(command.requestId()); required(command.reason(),500,"交接原因");
+        var scope=scope("crm:pool:team-read");
+        if (!scope.access().permissions().contains("crm:store:manage")) throw new AuthorizationDeniedException("crm:store:manage");
+        store.release(scope,id,command);
+    }
+    public void alias(String id, Release command) {
+        id(id); request(command.requestId()); required(command.reason(),100,"门店别名");
+        store.alias(scope("crm:store:manage"),id,command);
+    }
+
+    public void offer(String id,Transfer command) {
+        id(id);request(command.requestId());
+        var from=scope("crm:pool:release");employee(from);
+        if(command.targetCode()!=null) {
+            required(command.targetCode(),50,"接收人工号");
+            var to=employees.owner(from.access().tenantId(),command.targetCode());
+            if(!to.usable() || to.code().equals(from.access().employeeCode()))
+                throw new RequestValidationException("请选择其他在职销售");
+        }
+        store.offer(from,id,command);
+    }
+    public List<Offer> offers() {
+        var target=scope("crm:pool:claim");employee(target);
+        return store.offers(target);
+    }
+    public void accept(String id,Claim command) {
+        id(id);request(command.requestId());
+        var target=scope("crm:pool:claim");employee(target);
+        if(!employees.owner(target.access().tenantId(),target.access().employeeCode()).usable())
+            throw new RequestValidationException("请确认本人在职状态");
+        store.accept(target,id,command);
+    }
 }

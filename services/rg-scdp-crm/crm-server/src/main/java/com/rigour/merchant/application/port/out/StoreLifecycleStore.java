@@ -14,4 +14,9 @@ public interface StoreLifecycleStore {
     Cycle current(String tenant, String storeId);
     RefreshResult reconcile(Cycle expected, StoreOrderFacts facts, Instant now);
     RefreshResult hold(Cycle expected, Instant now);
+
+    record Holder(String tenant, long employee) {}
+    List<Holder> holders();
+    List<Cycle> holdings(Holder holder);
+    boolean releaseDeparted(Cycle cycle, Instant now);
 }

@@ -10,7 +10,14 @@ public final class StoreVisitFieldworkModels {
     public record Progress(String businessLineCode,String intentionLevel,String cooperationStatus) {}
     public record Draft(long storeRevision,String businessStatus,String businessStatusReason,String businessTypeCode,
             String contactOutcome,List<String> contactIds,boolean noIntention,List<Progress> businesses,
-            String noContactReason,String noContactDetail,String nextAction,LocalDate nextContactDate) {
+            String noContactReason,String noContactDetail,String nextAction,LocalDate nextContactDate,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String offlineReceptionName) {
+        public Draft(long storeRevision,String businessStatus,String businessStatusReason,String businessTypeCode,
+                String contactOutcome,List<String> contactIds,boolean noIntention,List<Progress> businesses,
+                String noContactReason,String noContactDetail,String nextAction,LocalDate nextContactDate) {
+            this(storeRevision,businessStatus,businessStatusReason,businessTypeCode,contactOutcome,contactIds,
+                    noIntention,businesses,noContactReason,noContactDetail,nextAction,nextContactDate,null);
+        }
         public Draft { contactIds=contactIds==null?List.of():List.copyOf(contactIds); businesses=businesses==null?List.of():List.copyOf(businesses); }
     }
     public record Accepted(Draft draft,String actorUserId,String employeeId,Map<String,String> labels,

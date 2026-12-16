@@ -49,6 +49,17 @@ public final class JdbcPasswordIdentityStore implements PasswordIdentityStore {
     }
 
     @Override
+    public void auditLoginFailure(String tenantCode, String username, String summary) {
+        // A rejected login has no authenticated actor. Keep the attempted account as the target.
+        jdbcTemplate.update("""
+                INSERT INTO iam_app_audit(id,tenant_id,application_id,actor_id,action_code,target_id,result,summary)
+                SELECT ?,t.id,a.id,?,'LOGIN_FAILED',LEFT(?,128),'FAILURE',?
+                FROM iam_tenant t JOIN iam_application a ON a.app_code='SUPPLY_CHAIN' AND a.deleted_at IS NULL
+                WHERE t.tenant_code=? AND t.deleted_at IS NULL
+                """, UuidBinaryCodec.encode(UUID.randomUUID()), new byte[16], username, summary, tenantCode);
+    }
+
+    @Override
     public void recordFailure(
             PrincipalScope principalScope,
             UUID credentialId,

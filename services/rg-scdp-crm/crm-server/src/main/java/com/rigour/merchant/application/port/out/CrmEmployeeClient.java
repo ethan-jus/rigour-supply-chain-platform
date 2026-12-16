@@ -31,4 +31,6 @@ public interface CrmEmployeeClient {
     List<String> departmentMembers(String tenant, List<String> departments, boolean descendants);
 
     List<Owner> search(String tenant, String keyword);
+
+    List<Long> departed(String tenant, List<Long> ids);
 }

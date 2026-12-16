@@ -53,6 +53,11 @@ public final class NativeAppAuthController {
 
     @ExceptionHandler(NativeAppAuthentication.Failure.class)
     public ResponseEntity<ApiResponse<Void>> failure(NativeAppAuthentication.Failure failure) {
+        if (failure.rejection() != null) {
+            var rejection = failure.rejection();
+            return ResponseEntity.status(401).cacheControl(CacheControl.noStore())
+                    .body(ApiResponse.error(rejection.reason().name(), rejection.message(), List.of()));
+        }
         int status = switch (failure.kind()) {
             case INVALID_CLIENT, INVALID_REQUEST -> 400;
             case AUTHENTICATION_FAILED -> 401;
@@ -69,7 +74,7 @@ public final class NativeAppAuthController {
         String message = switch (failure.kind()) {
             case INVALID_CLIENT -> "当前 App 登录配置不可用，请联系管理员";
             case INVALID_REQUEST -> "登录参数无效，请重新输入";
-            case AUTHENTICATION_FAILED -> "账号或密码错误，或账号暂不可用";
+            case AUTHENTICATION_FAILED -> "账号或密码不正确，请重新输入";
             case FORBIDDEN -> "不能退出其他类型的登录会话";
             case UNAVAILABLE -> "登录服务暂不可用，请稍后重试";
         };

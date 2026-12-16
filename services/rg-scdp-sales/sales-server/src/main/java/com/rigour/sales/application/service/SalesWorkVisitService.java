@@ -424,6 +424,16 @@ public class SalesWorkVisitService {
         visitRepository.lockSalesProfile(caller.tenantId(), identity.profile().id());
         var visit = visitRepository.findVisit(caller.tenantId(), identity.profile().id(), visitId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_NOT_FOUND));
+        if(command.offlineEndedAt()!=null && "CHECKED_IN".equals(visit.status())) {
+            var end=command.offlineEndedAt();
+            if(command.checkout()!=null || end.isAfter(clock.instant()) || !end.isAfter(visit.checkedInAt())
+                    || visitRepository.offlineCheckout(caller.tenantId(),identity.profile().id(),visitId,end)!=1)
+                throw badRequest("离线签退时间无效，请核对作业时间");
+            if(planRepository.findPlanIdByVisit(caller.tenantId(),visitId).isPresent())
+                planRepository.markCompletedByVisit(caller.tenantId(),visitId,end);
+            appendAudit(caller,"SALES_VISIT_OFFLINE_CHECKOUT",visitId,Map.of("checkedOutAt",end.toString()));
+            return submitVisitResult(visitId,command.result());
+        }
         submitVisitResult(visitId, command.result());
         // An automatic checkout may have completed while the form was being filled.
         if ("CHECKED_OUT".equals(visit.status())) return visitView(caller.tenantId(), identity.profile().id(), visitId);

@@ -25,7 +25,7 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
     @Override @Transactional
     public void enqueue(UUID tenant,UUID capture) {
         var rows=jdbc.queryForList("""
-                SELECT v.*,(SELECT r.silent_duration_ms FROM sales_recording_session r
+                SELECT v.*,CAST(v.offline_checkout AS UNSIGNED) offline_flag,(SELECT r.silent_duration_ms FROM sales_recording_session r
                     WHERE r.tenant_id=v.tenant_id AND r.visit_id=v.id) silent_ms
                 FROM sales_visit v WHERE v.tenant_id=? AND v.id=? AND v.crm_visit_id IS NOT NULL AND NOT (v.final_reason_code <=> 'TEMPORARY_H5') FOR UPDATE
                 """,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
@@ -51,7 +51,7 @@ public class JdbcCrmVisitEvidenceOutbox implements CrmVisitEvidenceOutbox {
                 f.checkedInAt(),f.checkedOutAt(),f.resultSubmittedAt(),outcome,summary,
                 f.verifiedStorefrontPhotoCount(),f.verifiedRecordingDurationMs(),f.recordingEvidenceStatus(),
                 f.aiRecommendation(),f.aiConfidenceScore(),f.aiResultAdopted(),fieldwork,
-                v.get("cancelled_at")==null?null:jdbc.queryForObject("SELECT cancelled_at FROM sales_visit WHERE tenant_id=? AND id=?",Timestamp.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).toInstant(),(String)v.get("cancellation_reason"),transcriptionStatus(tenant,capture),java.util.Set.of("WORK_DAY_CUTOFF","PERMISSION_LOST").contains(java.util.Objects.toString(v.get("final_reason_code"),""))?(String)v.get("final_reason_code"):null, (Long)v.get("silent_ms"), activity.get("measured_ms") instanceof Number m ? m.longValue() : null, activity.get("no_speech_ms") instanceof Number n ? n.longValue() : null);
+                v.get("cancelled_at")==null?null:jdbc.queryForObject("SELECT cancelled_at FROM sales_visit WHERE tenant_id=? AND id=?",Timestamp.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).toInstant(),(String)v.get("cancellation_reason"),transcriptionStatus(tenant,capture),((Number)v.get("offline_flag")).intValue()==1?"OFFLINE_CHECKOUT":java.util.Set.of("WORK_DAY_CUTOFF","PERMISSION_LOST").contains(java.util.Objects.toString(v.get("final_reason_code"),""))?(String)v.get("final_reason_code"):null, (Long)v.get("silent_ms"), activity.get("measured_ms") instanceof Number m ? m.longValue() : null, activity.get("no_speech_ms") instanceof Number n ? n.longValue() : null);
         jdbc.update("UPDATE sales_visit SET crm_capture_revision=?,crm_last_enqueued_at=? WHERE tenant_id=? AND id=?",
                 revision,Timestamp.from(now),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         jdbc.update("""

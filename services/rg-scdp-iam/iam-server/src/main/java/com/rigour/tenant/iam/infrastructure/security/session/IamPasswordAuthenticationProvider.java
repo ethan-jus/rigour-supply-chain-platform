@@ -43,11 +43,11 @@ public final class IamPasswordAuthenticationProvider implements AuthenticationPr
             PasswordAuthenticationAttempt attempt = transactionOperations.execute(
                     ignored -> authService.authenticate(command));
             if (!(attempt instanceof PasswordAuthenticationAttempt.Success success)) {
-                PasswordAuthenticationAttempt.Reason reason = attempt instanceof PasswordAuthenticationAttempt.Failure failure
-                        ? failure.reason() : PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS;
-                log.warn("IAM密码登录失败 scope={} tenantCode={} username={} reason={}",
-                        request.principalScope(), safeTenantCode(request.tenantCode()), request.getName(), reason.name());
-                throw new FailureException(reason);
+                var rejected = attempt instanceof PasswordAuthenticationAttempt.Failure failure
+                        ? failure : new PasswordAuthenticationAttempt.Failure(PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS);
+                log.warn("IAM密码登录失败 scope={} tenantCode={} client={} reason={}",
+                        request.principalScope(), safeTenantCode(request.tenantCode()), request.clientType(), rejected.reason());
+                throw new FailureException(rejected);
             }
 
             log.info("IAM密码登录成功 scope={} tenantCode={} username={} principalId={} sessionId={}",
@@ -86,15 +86,13 @@ public final class IamPasswordAuthenticationProvider implements AuthenticationPr
 
     /** 携带登录失败细分原因的认证异常；继承 BadCredentialsException 保持与 Spring Security 及现有调用方兼容。 */
     public static final class FailureException extends BadCredentialsException {
-        private final PasswordAuthenticationAttempt.Reason reason;
+        private final PasswordAuthenticationAttempt.Failure failure;
 
-        public FailureException(PasswordAuthenticationAttempt.Reason reason) {
+        public FailureException(PasswordAuthenticationAttempt.Failure failure) {
             super(FAILURE_MESSAGE);
-            this.reason = reason == null ? PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS : reason;
+            this.failure = failure;
         }
 
-        public PasswordAuthenticationAttempt.Reason reason() {
-            return reason;
-        }
+        public PasswordAuthenticationAttempt.Failure failure() { return failure; }
     }
 }

@@ -25,7 +25,7 @@ public class JdbcStoreVisitCaptureStore implements StoreVisitCaptureStore {
         }
         return updated==1;
     }
-    public Link link(UUID tenant,UUID capture){return jdbc.query("SELECT crm_store_id,crm_visit_id,crm_ownership_id FROM sales_visit WHERE tenant_id=? AND id=? AND crm_visit_id IS NOT NULL",(r,n)->new Link(r.getString(1),r.getString(2),r.getString(3)),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).stream().findFirst().orElse(null);}
+    public Link link(UUID tenant,UUID capture){return jdbc.query("SELECT crm_store_id,crm_visit_id,crm_ownership_id,IF(offline_checkout=1,checked_out_at,NULL) FROM sales_visit WHERE tenant_id=? AND id=? AND crm_visit_id IS NOT NULL",(r,n)->new Link(r.getString(1),r.getString(2),r.getString(3),r.getTimestamp(4)==null?null:r.getTimestamp(4).toInstant()),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture)).stream().findFirst().orElse(null);}
     public com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted fieldwork(UUID tenant,UUID capture,boolean lock){
         var values=jdbc.query("SELECT crm_fieldwork_json FROM sales_visit WHERE tenant_id=? AND id=?"+(lock?" FOR UPDATE":""),(rs,n)->rs.getString(1),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         return values.isEmpty()||values.getFirst()==null?null:new tools.jackson.databind.ObjectMapper().readValue(values.getFirst(),com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted.class);
@@ -47,13 +47,28 @@ public class JdbcStoreVisitCaptureStore implements StoreVisitCaptureStore {
                 draft.nextAction(),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         }
     }
-    @Transactional public void create(UUID tenant,UUID profile,UUID day,UUID capture,Context c,LocationEvidence location,UUID visitPlanId){
+    @Transactional public void create(UUID tenant,UUID profile,UUID day,UUID capture,Context c,LocationEvidence location,UUID visitPlanId,java.time.Instant offlineEnd,java.time.Instant sampledAt){
         visits.lockSalesProfile(tenant,profile);
-        var workdays=jdbc.query("SELECT d.status,d.business_date,d.timezone_id,p.business_day_cutoff FROM sales_work_day d JOIN sales_field_policy_version p ON p.tenant_id=d.tenant_id AND p.id=d.field_policy_version_id WHERE d.tenant_id=? AND d.id=? AND d.sales_profile_id=? FOR UPDATE",(rs,n)->
-                "ACTIVE".equals(rs.getString("status")) && clock.instant().isBefore(rs.getObject("business_date",java.time.LocalDate.class).plusDays(1).atTime(rs.getObject("business_day_cutoff",java.time.LocalTime.class)).atZone(java.time.ZoneId.of(rs.getString("timezone_id"))).toInstant()),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(day),SalesUuidCodec.encode(profile));
+        var workdays=jdbc.query("SELECT d.status,d.checked_in_at,d.checked_out_at,d.business_date,d.timezone_id,p.business_day_cutoff FROM sales_work_day d JOIN sales_field_policy_version p ON p.tenant_id=d.tenant_id AND p.id=d.field_policy_version_id WHERE d.tenant_id=? AND d.id=? AND d.sales_profile_id=? FOR UPDATE",(rs,n)->
+                (offlineEnd==null ? "ACTIVE".equals(rs.getString("status")) :
+                    rs.getTimestamp("checked_in_at")!=null && !c.checkedInAt().isBefore(rs.getTimestamp("checked_in_at").toInstant())
+                    && (rs.getTimestamp("checked_out_at")==null || !offlineEnd.isAfter(rs.getTimestamp("checked_out_at").toInstant())))
+                && (offlineEnd==null?clock.instant():offlineEnd).isBefore(rs.getObject("business_date",java.time.LocalDate.class).plusDays(1).atTime(rs.getObject("business_day_cutoff",java.time.LocalTime.class)).atZone(java.time.ZoneId.of(rs.getString("timezone_id"))).toInstant()),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(day),SalesUuidCodec.encode(profile));
         if(workdays.isEmpty()||!workdays.getFirst())throw new StateConflictException("作业已结束，请重新确认签到状态");
         var existing=link(tenant,capture);if(existing!=null){if(!existing.visitId().equals(c.visitId()))throw new StateConflictException("采集请求已被占用");return;}
         if(visits.findActiveVisit(tenant,profile).isPresent())throw new StateConflictException("请先结束当前进行中的拜访");
+        if(offlineEnd!=null && jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_location_session WHERE tenant_id=? AND work_day_id=?
+                  AND started_at<=? AND (ended_at IS NULL OR ended_at>=?)
+                """,Integer.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(day),
+                java.sql.Timestamp.from(c.checkedInAt()),java.sql.Timestamp.from(offlineEnd))==0)
+            throw new StateConflictException("离线拜访不在连续的签到时段内");
+        if(offlineEnd!=null && jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_visit WHERE tenant_id=? AND sales_profile_id=?
+                  AND checked_in_at<? AND (checked_out_at IS NULL OR checked_out_at>?) AND status<>'CANCELLED'
+                """,Integer.class,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(profile),
+                java.sql.Timestamp.from(offlineEnd),java.sql.Timestamp.from(c.checkedInAt()))>0)
+            throw new StateConflictException("离线拜访与已有拜访时间重叠");
         if(visitPlanId!=null){
             var plans=jdbc.queryForList("SELECT id FROM sales_visit_plan WHERE tenant_id=? AND sales_profile_id=? AND id=? AND crm_store_id=? AND action_code='VISIT' AND status='PLANNED' FOR UPDATE",SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(profile),SalesUuidCodec.encode(visitPlanId),c.storeId());
             if(plans.isEmpty())throw new StateConflictException("到店计划不存在或已开始");
@@ -62,9 +77,13 @@ public class JdbcStoreVisitCaptureStore implements StoreVisitCaptureStore {
         ensurePolicySnapshot(tenant,c);
         visits.insertVisit(capture,tenant,day,visitPlanId,profile,"CRM_STORE",null,null,UUID.fromString(c.policyId()),
                 c.policy().captureRules().maximumNoSpeechPercent(),c.policy().captureRules().enforceNoSpeechLimit(),c.checkedInAt());
-        jdbc.update("UPDATE sales_visit SET crm_store_id=?,crm_visit_id=?,crm_ownership_id=?,crm_employee_code=? WHERE tenant_id=? AND id=?",c.storeId(),c.visitId(),c.ownershipId(),c.employeeCode(),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
+        jdbc.update("UPDATE sales_visit SET crm_store_id=?,crm_visit_id=?,crm_ownership_id=?,crm_employee_code=?,offline_checkout=? WHERE tenant_id=? AND id=?",c.storeId(),c.visitId(),c.ownershipId(),c.employeeCode(),offlineEnd!=null,SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(capture));
         visits.insertTargetSnapshot(UUID.randomUUID(),tenant,capture,"CRM_STORE",null,null,null,c.storeName(),c.address(),c.longitude(),c.latitude(),profile,c.checkedInAt());
-        visits.insertCheckpoint(UUID.randomUUID(),tenant,capture,"CHECK_IN","crm:"+c.visitId(),c.checkedInAt(),c.checkedInAt(),location.longitude(),location.latitude(),location.accuracyMeters(),c.distanceMeters(),"RECEIVED");
+        if(location!=null) visits.insertCheckpoint(UUID.randomUUID(),tenant,capture,"CHECK_IN","crm:"+c.visitId(),sampledAt==null?c.checkedInAt():sampledAt,offlineEnd==null?c.checkedInAt():clock.instant(),location.longitude(),location.latitude(),location.accuracyMeters(),c.distanceMeters(),"RECEIVED");
+        if(offlineEnd!=null) {
+            if(visits.checkOutVisit(tenant,profile,capture,offlineEnd)!=1) throw new StateConflictException("离线签退失败");
+            if(visitPlanId!=null) jdbc.update("UPDATE sales_visit_plan SET status='COMPLETED',version=version+1,updated_at=? WHERE tenant_id=? AND id=? AND status='IN_PROGRESS'",java.sql.Timestamp.from(offlineEnd),SalesUuidCodec.encode(tenant),SalesUuidCodec.encode(visitPlanId));
+        }
     }
     private void ensurePolicySnapshot(UUID tenant,Context context) {
         var p=context.policy();

@@ -3,11 +3,14 @@ package com.rigour.tenant.iam.application.service.auth;
 import com.rigour.tenant.iam.application.port.out.IdentifierGenerator;
 import com.rigour.tenant.iam.application.port.out.PasswordHasher;
 import com.rigour.tenant.iam.application.port.out.PasswordIdentityStore;
+import com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Failure;
+import com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Reason;
 import com.rigour.tenant.iam.domain.model.credential.Credential;
 import com.rigour.tenant.iam.domain.model.credential.PasswordIdentity;
 import com.rigour.tenant.iam.domain.model.session.AuthSession;
 import java.nio.CharBuffer;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Optional;
@@ -42,7 +45,7 @@ public final class AuthService {
                     command.principalScope(), command.tenantCode(), command.username());
             if (found.isEmpty()) {
                 passwordHasher.consumeDummyVerification(CharBuffer.wrap(rawPassword));
-                return failure(PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS);
+                return reject(command, new Failure(Reason.INVALID_CREDENTIALS), "账号未匹配");
             }
 
             PasswordIdentity identity = found.orElseThrow();
@@ -51,22 +54,35 @@ public final class AuthService {
             try {
                 passwordMatches = passwordHasher.matches(CharBuffer.wrap(rawPassword), credential.passwordHash());
             } catch (RuntimeException malformedHash) {
-                return failure(PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS);
+                return reject(command, new Failure(Reason.INVALID_CREDENTIALS), "凭据校验异常");
             }
 
             Instant now = clock.instant();
+            if (identity.tenantStatus() != PasswordIdentity.TenantStatus.ACTIVE) {
+                return reject(command, new Failure(Reason.TENANT_UNAVAILABLE), "企业状态异常");
+            }
+            if (identity.principalStatus() == PasswordIdentity.PrincipalStatus.LOCKED) {
+                return reject(command, new Failure(Reason.PRINCIPAL_LOCKED), "账号锁定");
+            }
             if (!identity.isActive()) {
-                return failure(PasswordAuthenticationAttempt.Reason.PRINCIPAL_UNAVAILABLE);
+                return reject(command, new Failure(Reason.PRINCIPAL_UNAVAILABLE), "账号停用");
+            }
+            if (credential.status() != Credential.Status.ACTIVE) {
+                return reject(command, new Failure(Reason.PASSWORD_DISABLED), "密码登录停用");
             }
             if (!credential.isAvailableAt(now)) {
-                return failure(PasswordAuthenticationAttempt.Reason.CREDENTIAL_LOCKED);
+                return reject(command, new Failure(Reason.CREDENTIAL_LOCKED, 0, credential.lockedUntil()), "锁定期间登录");
             }
             if (!passwordMatches) {
                 Credential.FailureState failureState = credential.nextFailure(
                         now, policy.maximumFailedAttempts(), policy.lockDuration());
                 identityStore.recordFailure(
                         identity.principalScope(), credential.id(), failureState, credential.version());
-                return failure(PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS);
+                if (failureState.lockedUntil() != null) {
+                    return reject(command, new Failure(Reason.CREDENTIAL_LOCKED, 0, failureState.lockedUntil()), "密码错误触发锁定");
+                }
+                return reject(command, new Failure(Reason.INVALID_CREDENTIALS,
+                        policy.maximumFailedAttempts() - failureState.failedAttempts(), null), "校验失败");
             }
 
             String upgradedHash = passwordHasher.needsUpgrade(credential.passwordHash())
@@ -87,7 +103,8 @@ public final class AuthService {
                     command.ipAddress(),
                     now,
                     now,
-                    now.plus(policy.sessionTimeToLive())
+                    now.plus(command.clientType() == AuthSession.ClientType.NATIVE_APP
+                            ? Duration.ofDays(7) : policy.sessionTimeToLive())
             );
             identityStore.createSession(session);
             return new PasswordAuthenticationAttempt.Success(
@@ -99,7 +116,12 @@ public final class AuthService {
         }
     }
 
-    private static PasswordAuthenticationAttempt.Failure failure(PasswordAuthenticationAttempt.Reason reason) {
-        return new PasswordAuthenticationAttempt.Failure(reason);
+    private Failure reject(PasswordLoginCommand command, Failure failure, String cause) {
+        if (command.principalScope() == AuthSession.PrincipalScope.TENANT) {
+            String client = command.clientType() == AuthSession.ClientType.NATIVE_APP ? "App" : "Web";
+            identityStore.auditLoginFailure(command.tenantCode(), command.username(),
+                    client + " · " + cause + " · " + failure.message());
+        }
+        return failure;
     }
 }

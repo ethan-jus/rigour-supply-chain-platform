@@ -81,6 +81,8 @@ class SalesWorkAttendanceIntegrationTests {
 
     @Autowired private SalesWorkContextService contextService;
 
+    @Autowired private com.rigour.sales.application.service.WorkbenchAdmission admission;
+
     @BeforeEach
     void seedSalesProjection() {
         Instant now = Instant.now();
@@ -260,7 +262,7 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     }
 
     @Test
-    void confirmedRevocationBlocksCheckoutUntilRecoveryAndLateReplayKeepsOriginalTimes() {
+    void confirmedRevocationBlocksAdmissionUntilRecoveryAndLateReplayKeepsOriginalTimes() {
         var at = Instant.now();
         var point = new LocationEvidence(new java.math.BigDecimal("120.1"),new java.math.BigDecimal("30.2"),
                 java.math.BigDecimal.TEN,"APP_NATIVE");
@@ -272,12 +274,13 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
         attendanceService.reportInterruption(day.id(),open);
         assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_PERMISSION_REVOKED' AND tenant_id=?",tenantId)).isOne();
         assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE ended_at IS NULL AND tenant_id=?",tenantId)).isOne();
-        var checkout = new CheckOutCommand("permission-out",observed,point,null,"ONLINE");
-        assertThatThrownBy(() -> attendanceService.checkOut(day.id(),checkout)).hasMessageContaining("权限已中断");
+        var profile = new com.rigour.sales.application.port.out.SalesWorkQueryRepository.SalesProfile(profileId, employeeId, "S-TEST-001", null, "ACTIVE", null, null);
+        assertThatThrownBy(() -> admission.checkAction(tenantId, profile)).hasMessageContaining("权限已中断");
         var recovered = observed.plusMillis(1);
         var close = new InterruptionCommand("restored-1","LOCATION_PERMISSION_REVOKED",observed,recovered,null,null,
                 day.locationSessionId(),"episode-1");
         attendanceService.reportInterruption(day.id(),close);
+        var checkout = new CheckOutCommand("permission-out",observed,point,null,"ONLINE");
         assertThat(attendanceService.checkOut(day.id(),checkout).status()).isEqualTo("FINISHED");
         attendanceService.reportInterruption(day.id(),close);
         // An offline phone can deliver an observation made in this session after checkout.
@@ -291,7 +294,7 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     }
 
     @Test
-    void foregroundOnlyAuthorizationCreatesItsOwnCaseAndAllowsRecovery() {
+    void foregroundOnlyAuthorizationCreatesItsOwnCaseAndAllowsRecoveryAndReconcile() {
         var point = new LocationEvidence(new java.math.BigDecimal("120.1"),new java.math.BigDecimal("30.2"),java.math.BigDecimal.TEN,"APP_NATIVE");
         var day = attendanceService.checkIn(new CheckInCommand("foreground-in","test-device",Instant.now(),point,null,"ONLINE"));
         var observed = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
@@ -299,11 +302,38 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
         attendanceService.reportInterruption(day.id(),limited);
         assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_FOREGROUND_ONLY' AND tenant_id=?",tenantId)).isOne();
         assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='LOCATION_PERMISSION_REVOKED' AND tenant_id=?",tenantId)).isZero();
+        var profile = new com.rigour.sales.application.port.out.SalesWorkQueryRepository.SalesProfile(profileId, employeeId, "S-TEST-001", null, "ACTIVE", null, null);
+        assertThatThrownBy(() -> admission.checkAction(tenantId, profile)).hasMessageContaining("权限已中断");
+        // Reconcile recovery closes open interruption by type without creating a new interruption row.
+        attendanceService.reportInterruption(day.id(),new InterruptionCommand("scope-reconcile","LOCATION_FOREGROUND_ONLY",observed,
+                Instant.now(),null,null,day.locationSessionId(),"reconcile:scope-1"));
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE tenant_id=?",tenantId)).isOne();
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE ended_at IS NULL AND tenant_id=?",tenantId)).isZero();
         var checkout = new CheckOutCommand("foreground-out",observed,point,null,"ONLINE");
-        assertThatThrownBy(()->attendanceService.checkOut(day.id(),checkout)).hasMessageContaining("权限已中断");
-        attendanceService.reportInterruption(day.id(),new InterruptionCommand("scope-restored","LOCATION_FOREGROUND_ONLY",observed,
-                Instant.now(),null,null,day.locationSessionId(),"scope-1"));
         assertThat(attendanceService.checkOut(day.id(),checkout).status()).isEqualTo("FINISHED");
+    }
+
+    @Test
+    void openPermissionInterruptionDoesNotBlockCheckoutAndAcceptedTrackRecoversLocationOutage() {
+        var at = Instant.now();
+        var point = new LocationEvidence(new BigDecimal("120.1"), new BigDecimal("30.2"), BigDecimal.TEN, "APP_NATIVE");
+        var day = attendanceService.checkIn(new CheckInCommand("outage-in", "test-device", at, point, null, "ONLINE"));
+        var observed = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        attendanceService.reportInterruption(day.id(), new InterruptionCommand("disabled-1", "LOCATION_SERVICE_DISABLED",
+                observed, null, null, null, day.locationSessionId(), "ep-disabled"));
+        var recoveredAt = observed.plusMillis(20);
+        var batch = new LocationBatchCommand("track-recover-1", List.of(
+                new LocationPointCommand("pt-recover-1", new BigDecimal("120.1"), new BigDecimal("30.2"),
+                        BigDecimal.TEN, recoveredAt, "APP_GPS")), day.locationSessionId());
+        assertThat(attendanceService.uploadLocationPoints(day.id(), batch).acceptedCount()).isEqualTo(1);
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE ended_at IS NULL AND tenant_id=?", tenantId)).isZero();
+        // Even if another interruption remains open, checkOut is never deadlocked.
+        attendanceService.reportInterruption(day.id(), new InterruptionCommand("mic-1", "MICROPHONE_PERMISSION_DENIED",
+                recoveredAt.plusMillis(10), null, null, null, day.locationSessionId(), "ep-mic"));
+        assertThat(count("SELECT COUNT(*) FROM sales_work_interruption WHERE ended_at IS NULL AND tenant_id=?", tenantId)).isOne();
+        assertThat(attendanceService.checkOut(day.id(), new CheckOutCommand("outage-out", recoveredAt.plusMillis(20), point, null, "ONLINE")).status())
+                .isEqualTo("FINISHED");
+        assertThat(count("SELECT COUNT(*) FROM sales_fieldwork_case WHERE kind='MICROPHONE_PERMISSION_DENIED' AND tenant_id=?", tenantId)).isOne();
     }
 
     @Test

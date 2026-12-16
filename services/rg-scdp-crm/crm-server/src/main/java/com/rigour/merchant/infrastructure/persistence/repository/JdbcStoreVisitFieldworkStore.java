@@ -61,4 +61,9 @@ public class JdbcStoreVisitFieldworkStore implements StoreVisitFieldworkStore {
         queryCache.changed(tenant);
         jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,actor_employee_id,occurred_at,request_id,event_seq,reason,before_data,after_data) VALUES(?,?,?,?,'VISIT',?,'VISIT_FIELDWORK',?,?,?,?,2,?,?,?)",IdWorker.getId(),tenant,store,e.ownershipId(),e.visitId(),a.actorUserId(),a.employeeId(),Timestamp.from(now),"visit-profile-"+e.visitId(),matches?"拜访信息已同步":"门店资料变化，保留观察待核实",json.writeValueAsString(current),json.writeValueAsString(a));
     }
+
+    @Override public boolean offline(String tenant,String visit) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND id=? AND offline_capture=1",
+                Integer.class,tenant,visit)==1;
+    }
 }

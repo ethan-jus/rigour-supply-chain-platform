@@ -41,12 +41,18 @@ public class StoreWorkService {
     }
     public Visit checkIn(String store,CheckIn c){
         if(c==null)throw new RequestValidationException("签到参数不能为空");id(c.ownershipId());request(c.requestId());
-        if(c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90||!Set.of("GCJ02","WGS84").contains(c.coordinateSystem()==null?"":c.coordinateSystem())||c.accuracyMeters()!=null&&c.accuracyMeters().signum()<0)throw new RequestValidationException("签到定位无效");
+        boolean offline = c.offlineStartedAt()!=null;
+        if (offline && (c.captureRef()==null || !c.offlineStartedAt().isBefore(clock.instant())
+                || c.offlineStartedAt().isBefore(clock.instant().minus(java.time.Duration.ofDays(7)))))
+            throw new RequestValidationException("离线拜访时间无效");
+        boolean missing = offline && c.longitude()==null && c.latitude()==null && c.accuracyMeters()==null;
+        if (offline && !"GCJ02".equals(c.coordinateSystem())) throw new RequestValidationException("离线坐标系无效");
+        if(!missing && (c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90||!Set.of("GCJ02","WGS84").contains(c.coordinateSystem()==null?"":c.coordinateSystem())||c.accuracyMeters()!=null&&c.accuracyMeters().signum()<0))throw new RequestValidationException("签到定位无效");
         if(c.captureRef()!=null)try{java.util.UUID.fromString(c.captureRef());}catch(IllegalArgumentException e){throw new RequestValidationException("采集标识无效");}
         var s=scope(store,"crm:store:visit-write");checkExpiry(s,store);
         var policy=policies.active(s,store,clock.instant());
         var maximum=policy.captureRules().maximumLocationAccuracyMeters();
-        if(maximum!=null && (c.accuracyMeters()==null || c.accuracyMeters().signum()<=0 || c.accuracyMeters().doubleValue()>maximum))
+        if(!offline && maximum!=null && (c.accuracyMeters()==null || c.accuracyMeters().signum()<=0 || c.accuracyMeters().doubleValue()>maximum))
             throw new com.rigour.shared.core.exception.BusinessException(com.rigour.shared.core.api.ErrorCode.LOCATION_ACCURACY_INSUFFICIENT,"当前定位精度不满足政策，请到开阔处重新定位（要求不超过"+maximum+"米）",List.of());
         var row=pools.visibleStore(s,store);
         var conversions=new ArrayList<NearbyModels.Origin>(2);
@@ -56,7 +62,7 @@ public class StoreWorkService {
             if(prior!=null)return prior;
             if("WGS84".equals(row.coordinateSystem()) && row.longitude()!=null && row.latitude()!=null)
                 conversions.add(convert(s,row.longitude(),row.latitude()));
-            if("WGS84".equals(c.coordinateSystem()) && conversions.stream().noneMatch(p->
+            if(!missing && "WGS84".equals(c.coordinateSystem()) && conversions.stream().noneMatch(p->
                     p.gpsLongitude()==c.longitude().doubleValue() && p.gpsLatitude()==c.latitude().doubleValue()))
                 conversions.add(convert(s,c.longitude(),c.latitude()));
         }

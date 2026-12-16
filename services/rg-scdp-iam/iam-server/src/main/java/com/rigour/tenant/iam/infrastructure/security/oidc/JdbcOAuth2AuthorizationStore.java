@@ -416,9 +416,10 @@ public final class JdbcOAuth2AuthorizationStore implements OAuth2AuthorizationSe
             }
             jdbcTemplate.update("""
                             UPDATE iam_auth_session
-                               SET last_seen_at = ?
+                               SET last_seen_at = ?,
+                                   expires_at = CASE WHEN client_type='NATIVE_APP' THEN ? ELSE expires_at END
                              WHERE id = ? AND status = 'ACTIVE' AND expires_at > ?
-                            """, now, UuidBinaryCodec.encode(sessionId), now);
+                            """, now, utc(refreshToken.getExpiresAt()), UuidBinaryCodec.encode(sessionId), now);
         }
     }
 

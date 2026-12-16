@@ -2291,4 +2291,22 @@ class HrApplicationTests {
             jdbcTemplate.execute("ALTER TABLE hr_employee_city_history CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
         }
     }
+
+    @org.junit.jupiter.api.Test
+    void crmDeparturesRequireTenantLeftAndEffectiveDate() {
+        var tenant=java.util.UUID.randomUUID().toString();
+        jdbcTemplate.update("""
+                INSERT INTO hr_employee(tenant_id,employee_code,employee_name,employment_status,leave_date,deleted)
+                VALUES (?,'DONE','已离职','LEFT',UTC_TIMESTAMP()-INTERVAL 1 DAY,0),
+                   (?,'STILL','在职','ACTIVE',UTC_TIMESTAMP()-INTERVAL 1 DAY,0),
+                   (?,'LATER','未生效','LEFT',UTC_TIMESTAMP()+INTERVAL 1 DAY,0),
+                   (?,'MISSING','无离职时间','LEFT',NULL,0),
+                   (?,'REMOVED','删除','LEFT',UTC_TIMESTAMP()-INTERVAL 1 DAY,1)
+                """,tenant,tenant,tenant,tenant,tenant);
+        var ids=jdbcTemplate.queryForList("SELECT id FROM hr_employee WHERE tenant_id=? ORDER BY id",Long.class,tenant);
+        var store=new com.rigour.hr.infrastructure.persistence.repository.JdbcHrOrganizationStore(jdbcTemplate,
+                new org.springframework.jdbc.datasource.DataSourceTransactionManager(jdbcTemplate.getDataSource()),null,null,null);
+        org.assertj.core.api.Assertions.assertThat(store.departed(tenant,ids)).containsExactly(ids.getFirst());
+        org.assertj.core.api.Assertions.assertThat(store.departed("other",ids)).isEmpty();
+    }
 }

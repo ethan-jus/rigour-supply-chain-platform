@@ -462,4 +462,17 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
     private static byte[] bin(UUID value) {
         return value == null ? null : SalesUuidCodec.encode(value);
     }
+
+    @Override public int offlineCheckout(UUID tenant, UUID profile, UUID capture, Instant end) {
+        return jdbc.update("""
+                UPDATE sales_visit v JOIN sales_work_day d ON d.id=v.work_day_id AND d.tenant_id=v.tenant_id
+                   AND d.sales_profile_id=v.sales_profile_id
+                SET v.status='CHECKED_OUT',v.checked_out_at=?,v.submitted_at=?,v.offline_checkout=1,
+                    v.version=v.version+1,v.updated_at=UTC_TIMESTAMP(6)
+                WHERE v.tenant_id=? AND v.sales_profile_id=? AND v.id=? AND v.status='CHECKED_IN'
+                  AND v.crm_visit_id IS NOT NULL AND v.checked_in_at<? AND (d.checked_out_at IS NULL OR d.checked_out_at>=?)
+                  AND EXISTS(SELECT 1 FROM sales_location_session ls WHERE ls.tenant_id=v.tenant_id AND ls.work_day_id=v.work_day_id
+                    AND ls.started_at<=v.checked_in_at AND (ls.ended_at IS NULL OR ls.ended_at>=?))
+                """,timestamp(end),timestamp(end),bin(tenant),bin(profile),bin(capture),timestamp(end),timestamp(end),timestamp(end));
+    }
 }

@@ -32,6 +32,7 @@ public class StoreFactService {
             throw new RequestValidationException("取消拜访参数无效");
         if(e.interruptionReason()!=null && (e.cancelledAt()!=null || switch(e.interruptionReason()) {
             case "WORK_DAY_CUTOFF" -> e.checkedOutAt()!=null;
+            case "OFFLINE_CHECKOUT" -> e.checkedOutAt()==null;
             case "PERMISSION_LOST" -> e.checkedOutAt()==null;
             default -> true;
         }))

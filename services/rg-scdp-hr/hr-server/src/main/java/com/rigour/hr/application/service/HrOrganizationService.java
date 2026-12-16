@@ -198,4 +198,11 @@ public class HrOrganizationService {
     private static BusinessException bad(String message) {
         return new BusinessException(ErrorCode.BAD_REQUEST, message, List.of());
     }
+
+    public List<Long> departed(List<Long> ids) {
+        var actor = identityActor();
+        if (ids == null || ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(id -> id == null || id <= 0))
+            throw bad("离职核验员工范围无效");
+        return store.departed(actor.tenantId().toString(), ids);
+    }
 }

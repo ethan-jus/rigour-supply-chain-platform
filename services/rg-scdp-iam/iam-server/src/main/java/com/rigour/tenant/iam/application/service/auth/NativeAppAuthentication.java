@@ -23,7 +23,14 @@ public interface NativeAppAuthentication {
 
     final class Failure extends RuntimeException {
         private final Kind kind;
-        public Failure(Kind kind) { super(kind.name()); this.kind = kind; }
+        private final PasswordAuthenticationAttempt.Failure rejection;
+        public Failure(Kind kind) { this(kind, null); }
+        public Failure(Kind kind, PasswordAuthenticationAttempt.Failure rejection) {
+            super(kind.name());
+            this.kind = kind;
+            this.rejection = rejection;
+        }
+        public PasswordAuthenticationAttempt.Failure rejection() { return rejection; }
         public Kind kind() { return kind; }
     }
 

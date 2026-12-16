@@ -24,9 +24,9 @@ public class StorePoolController {
     @GetMapping("/intake/location")
     public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem));}
     @GetMapping("/intake/company-search")
-    public ApiResponse<List<SearchMatch>> companySearch(@RequestParam String keyword, @RequestParam(defaultValue="") String areaCode,
+    public ApiResponse<List<SearchMatch>> companySearch(@RequestParam(defaultValue="") String keyword, @RequestParam(defaultValue="false") boolean recent, @RequestParam(defaultValue="") String areaCode,
             @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="PUBLIC") String view) {
-        return ApiResponse.success(service.companySearch(keyword, areaCode, page, view));
+        return ApiResponse.success(service.companySearch(keyword, areaCode, page, view, recent));
     }
     @GetMapping("/intake/discover")
     public ApiResponse<IntakeResult> discover(@ModelAttribute IntakeQuery query,@RequestParam(defaultValue="false") boolean ownership){return ApiResponse.success(service.discover(query,ownership));}
@@ -122,4 +122,26 @@ public class StorePoolController {
     public ApiResponse<List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy>> policyHistory(){return ApiResponse.success(service.poolPolicyHistory());}
     @PutMapping("/policy")
     public ApiResponse<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> publishPolicy(@RequestBody com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command){return ApiResponse.success(service.publishPoolPolicy(command));}
+
+    @PostMapping("/{id}/handover")
+    public ApiResponse<Void> handover(@PathVariable String id,@RequestBody Release command) {
+        service.handover(id,command);
+        return ApiResponse.success(null);
+    }
+    @PostMapping("/{id}/alias")
+    public ApiResponse<Void> alias(@PathVariable String id,@RequestBody Release command) {
+        service.alias(id,command);
+        return ApiResponse.success(null);
+    }
+
+    @PostMapping("/{id}/transfer")
+    public ApiResponse<Void> offer(@PathVariable String id,@RequestBody Transfer command) {
+        service.offer(id,command);return ApiResponse.success(null);
+    }
+    @GetMapping("/transfers")
+    public ApiResponse<List<Offer>> offers() {return ApiResponse.success(service.offers());}
+    @PostMapping("/{id}/transfer/accept")
+    public ApiResponse<Void> accept(@PathVariable String id,@RequestBody Claim command) {
+        service.accept(id,command);return ApiResponse.success(null);
+    }
 }

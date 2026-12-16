@@ -4,6 +4,8 @@ import static com.rigour.tenant.iam.infrastructure.persistence.UuidBinaryCodec.e
 
 import com.rigour.shared.core.exception.RequestValidationException;
 import com.rigour.tenant.iam.application.port.out.PasswordHasher;
+import com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Failure;
+import com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Reason;
 import com.rigour.tenant.iam.application.port.out.SelfPasswordStore;
 import com.rigour.tenant.iam.infrastructure.security.session.PasswordAuthenticationProperties;
 import java.time.LocalDateTime;
@@ -46,7 +48,7 @@ public class JdbcSelfPasswordStore implements SelfPasswordStore {
             var credential = credentials.getFirst();
             var now = LocalDateTime.now(ZoneOffset.UTC);
             if (credential.lockedUntil() != null && credential.lockedUntil().isAfter(now))
-                return "密码验证已暂时锁定，请稍后重试";
+                return new Failure(Reason.CREDENTIAL_LOCKED, 0, credential.lockedUntil().toInstant(ZoneOffset.UTC)).message();
             if (!passwords.matches(currentPassword, credential.hash())) {
                 int failures = (credential.lockedUntil() == null ? credential.failures() : 0) + 1;
                 jdbc.update("""
@@ -54,7 +56,9 @@ public class JdbcSelfPasswordStore implements SelfPasswordStore {
                           version=version+1,updated_at=? WHERE tenant_id=? AND user_id=? AND credential_type='PASSWORD'
                         """, failures, now, failures >= policy.getMaximumFailedAttempts() ? now.plus(policy.getLockDuration()) : null,
                         now, encode(tenantId), encode(userId));
-                return failures >= policy.getMaximumFailedAttempts() ? "原密码错误次数过多，请稍后重试" : "原密码不正确";
+                return failures >= policy.getMaximumFailedAttempts()
+                        ? new Failure(Reason.CREDENTIAL_LOCKED, 0, now.plus(policy.getLockDuration()).toInstant(ZoneOffset.UTC)).message()
+                        : "原密码错误，还可尝试 " + (policy.getMaximumFailedAttempts() - failures) + " 次。";
             }
             jdbc.update("""
                     UPDATE iam_user_credential SET password_hash=?,algorithm='ARGON2ID',algorithm_version=1,

@@ -57,7 +57,8 @@ class JdbcSelfPasswordStoreTest {
     }
 
     @Test void wrongPasswordCountsPersistAndLockAfterRepeatedFailures() {
-        for(int i=0;i<5;i++) assertThatThrownBy(() -> service.change("TENANT",tenant,user,"wrong","New!5678")).isInstanceOf(RequestValidationException.class);
+        for (int i=1;i<=5;i++) assertThatThrownBy(() -> service.change("TENANT",tenant,user,"wrong","New!5678"))
+                .isInstanceOf(RequestValidationException.class).hasMessageContaining(i==5 ? "解锁" : "还可尝试 " + (5-i) + " 次");
         assertThat(jdbc.queryForObject("SELECT failed_attempts FROM iam_user_credential WHERE user_id=?",Integer.class,encode(user))).isEqualTo(5);
         assertThatThrownBy(() -> service.change("TENANT",tenant,user,"Old!1234","New!5678")).hasMessageContaining("锁定");
         assertThat(hash(user)).isEqualTo("old-hash");

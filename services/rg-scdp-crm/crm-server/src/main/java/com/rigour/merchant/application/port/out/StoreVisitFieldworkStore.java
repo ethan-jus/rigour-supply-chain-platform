@@ -11,4 +11,6 @@ public interface StoreVisitFieldworkStore {
     String syncStatus(String tenant,String visit);
     void validateCurrent(StoreScope scope,String store,String visit,Draft draft);
     void apply(Evidence evidence,Instant now);
+
+    boolean offline(String tenant,String visit);
 }

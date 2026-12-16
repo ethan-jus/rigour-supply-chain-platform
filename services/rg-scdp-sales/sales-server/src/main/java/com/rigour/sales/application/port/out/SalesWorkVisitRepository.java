@@ -105,4 +105,6 @@ public interface SalesWorkVisitRepository {
             BigDecimal longitude, BigDecimal latitude, BigDecimal accuracyMeters,
             BigDecimal distanceToTargetMeters, String evidenceStatus) {
     }
+
+    int offlineCheckout(UUID tenant, UUID profile, UUID capture, Instant end);
 }

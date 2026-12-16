@@ -525,4 +525,69 @@ class StoreLifecycleIntegrationTest {
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND request_id=?",Long.class,tenant,request)).isZero();
         assertThat(transaction(()->visits.checkIn(actor,store,new CheckIn(UUID.randomUUID().toString(),ownership,new BigDecimal("120.1"),new BigDecimal("30.1"),"GCJ02",BigDecimal.ONE),policy,t.plusSeconds(601))).id()).isNotBlank();
     }
+
+    @Test void departedHolderReleasesEvenCooperatedStoreThenAnotherSellerFindsAndClaimsIt() {
+        db.update("UPDATE crm_store_master SET name='肆方汇棋牌台球俱乐部' WHERE tenant_id=? AND id=?",tenant,store);
+        db.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED' WHERE tenant_id=? AND store_id=?",tenant,store);
+        var old=lifecycle.current(tenant,store);
+        var hr=mock(CrmEmployeeClient.class);
+        var service=new com.rigour.merchant.application.service.EmployeeDepartureService(lifecycle,hr,Clock.systemUTC());
+        service.reconcile();
+        assertThat(lifecycle.current(tenant,store)).isNotNull();
+        when(hr.departed(eq(tenant),anyList())).thenReturn(List.of(1L));
+        transaction(()->{service.reconcile();return null;});
+        assertThat(lifecycle.current(tenant,store)).isNull();
+        var other=scope("crm:pool:public-read","2");
+        assertThat(pool.companySearch(other,"四方台球俱乐部","330100",1,true))
+            .singleElement().satisfies(match->{assertThat(match.storeId()).isEqualTo(store);assertThat(match.releasedAt()).isNotNull();});
+        assertThat(pool.companySearch(other,"不相干的名字","330100",1)).isEmpty();
+        assertThat(pool.companySearch(other,"","330100",1,true)).extracting(match -> match.storeId()).contains(store);
+        var query=new Query("PUBLIC","四方台球俱乐部",null,null,null,null,null,null,null,null,null,20);
+        assertThat(pool.count(other,query,java.util.Set.of())).isEqualTo(1);
+        db.update("UPDATE crm_store_master SET name='四方朋友·AI智慧KTV' WHERE tenant_id=? AND id=?",tenant,store);
+        assertThat(pool.companySearch(other,"四方台球俱乐部","330100",1)).isEmpty();
+        assertThat(pool.count(other,query,java.util.Set.of())).isZero();
+        db.update("UPDATE crm_store_master SET name='肆方汇棋牌台球俱乐部' WHERE tenant_id=? AND id=?",tenant,store);
+        var row=pool.detail(other,store);
+        transaction(()->{pool.claim(scope("crm:pool:claim","2"),store,new Claim(UUID.randomUUID().toString(),row.revision()));return null;});
+        assertThat(transaction(()->lifecycle.releaseDeparted(old,Instant.now()))).isFalse();
+        assertThat(lifecycle.current(tenant,store).employeeId()).isEqualTo("2");
+        assertThat(pool.ownerships(scope("crm:store:history-read","2"),store)).hasSize(2);
+    }
+
+    @Test void offlineWithoutFixKeepsTimesAndCreatesOneReviewEvenWhenEvidenceWouldPass() {
+        var owner=scope("crm:store:visit-write","1");
+        var policy=new Policy("fixture",500,0,1,true,600,30,false,false,false,null);
+        var capture=UUID.randomUUID().toString();
+        var command=new CheckIn(UUID.randomUUID().toString(),ownership,null,null,"GCJ02",null,capture,t.plusSeconds(100));
+        var v=transaction(()->visits.checkIn(owner,store,command,policy,t.plusSeconds(1500)));
+        assertThat(v.visitedAt()).isEqualTo(t.plusSeconds(100));
+        assertThat(transaction(()->visits.checkIn(owner,store,command,policy,t.plusSeconds(1501))).id()).isEqualTo(v.id());
+        for(int revision=1;revision<=2;revision++) {
+            var end=t.plusSeconds(1200);
+            var e=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(tenant,store,ownership,v.id(),capture,
+                "E1","fixture",revision,t.plusSeconds(1800),v.visitedAt(),end,end,"CONTACTED","沟通",1,900000L,"TECHNICALLY_VERIFIED",null,null,false);
+            transaction(()->{source().acceptEvidence(e,t.plusSeconds(1800));return null;});
+        }
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",Integer.class,tenant,v.id())).isEqualTo(1);
+        assertThat(db.queryForObject("SELECT status_code FROM crm_visit WHERE tenant_id=? AND id=? AND checkin_longitude IS NULL",String.class,tenant,v.id())).isEqualTo("SUBMITTED");
+    }
+
+    @Test void transferNeedsNamedRecipientAndBecomesInvalidAfterHrRelease() {
+        db.update("UPDATE crm_store_ownership SET deadline_at=DATE_ADD(UTC_TIMESTAMP(),INTERVAL 1 DAY) WHERE id=?",ownership);
+        var from=scope("crm:pool:release","1");
+        var to=scope("crm:pool:claim","2");
+        var row=pool.detail(from,store);
+        transaction(()->{pool.offer(from,store,new Transfer(UUID.randomUUID().toString(),row.revision(),"E2"));return null;});
+        assertThat(pool.offers(scope("crm:pool:claim","3"))).isEmpty();
+        var offer=pool.offers(to).getFirst();
+        var command=new Claim(UUID.randomUUID().toString(),offer.revision());
+        assertThat(lifecycle.current(tenant,store).employeeId()).isEqualTo("1");
+        transaction(()->{pool.accept(to,store,command);pool.accept(to,store,command);return null;});
+        assertThat(lifecycle.current(tenant,store).employeeId()).isEqualTo("2");
+        var next=scope("crm:pool:release","2");
+        transaction(()->{pool.offer(next,store,new Transfer(UUID.randomUUID().toString(),pool.detail(next,store).revision(),"E3"));return null;});
+        transaction(()->lifecycle.releaseDeparted(lifecycle.current(tenant,store),Instant.now()));
+        assertThat(pool.offers(scope("crm:pool:claim","3"))).isEmpty();
+    }
 }

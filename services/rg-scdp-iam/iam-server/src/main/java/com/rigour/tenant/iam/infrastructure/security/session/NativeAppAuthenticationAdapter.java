@@ -80,6 +80,8 @@ public final class NativeAppAuthenticationAdapter implements NativeAppAuthentica
                     || result.getAuthorizationCode() == null) throw new Failure(Kind.UNAVAILABLE);
             var code = result.getAuthorizationCode();
             return new LoginResult(code.getTokenValue(), Duration.between(code.getIssuedAt(), code.getExpiresAt()).toSeconds(), result.getState());
+        } catch (IamPasswordAuthenticationProvider.FailureException invalid) {
+            throw new Failure(Kind.AUTHENTICATION_FAILED, invalid.failure());
         } catch (BadCredentialsException invalid) {
             throw new Failure(Kind.AUTHENTICATION_FAILED);
         } catch (Failure failure) {

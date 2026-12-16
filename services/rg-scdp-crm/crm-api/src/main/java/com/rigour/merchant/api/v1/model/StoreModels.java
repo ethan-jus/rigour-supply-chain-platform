@@ -84,7 +84,11 @@ public final class StoreModels {
         }
     }
     /** Public business identity only. A detail id is returned only for a permitted public or personal archive. */
-    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership) {}
+    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt) {
+        public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership) {
+            this(name,address,areaCode,state,storeId,poiId,ownership,null);
+        }
+    }
     public record IntakeResult(List<IntakeCandidate> items, String coordinateSystem) {}
     public record AmapAdmission(String requestId, String poiId) {}
     public record Admission(String storeId, String name) {}
@@ -132,4 +136,7 @@ public final class StoreModels {
     public record Coverage(long total, long publicCount, long privateCount, long cooperatedCount,
             long visitedCount, long connectedCount, long tierA, long tierB, long tierC,
             long unratedCount, long unknownVisitCount, long unknownWecomCount) {}
+
+    public record Transfer(String requestId,long revision,String targetCode) {}
+    public record Offer(String id,String name,String address,long revision) {}
 }

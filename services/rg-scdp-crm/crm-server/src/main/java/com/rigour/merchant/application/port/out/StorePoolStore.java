@@ -14,7 +14,10 @@ public interface StorePoolStore {
     List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> policyHistory(String tenant);
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy publishPolicy(StoreScope scope, com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command);
     List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode);
-    List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page);
+    List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page, boolean recent);
+    default List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page) {
+        return companySearch(scope,keyword,areaCode,page,false);
+    }
     List<IntakeCandidate> intakeCandidates(StoreScope scope, List<Poi> pois);
     StorefrontPhoto storefrontPhoto(StoreScope scope, String id);
     String duplicateStoreForSubmitter(StoreScope scope,String leadId);
@@ -50,4 +53,10 @@ public interface StorePoolStore {
     Lead review(StoreScope scope, String id, Review command);
     default Coverage coverage(StoreScope scope, Query query) {return coverage(scope, query, Set.of());}
     Coverage coverage(StoreScope scope, Query query, Set<String> typeCodes);
+
+    void alias(StoreScope scope,String id,Release command);
+
+    void offer(StoreScope scope,String id,Transfer command);
+    List<Offer> offers(StoreScope scope);
+    void accept(StoreScope scope,String id,Claim command);
 }

@@ -52,4 +52,7 @@ public interface HrOrganizationApi {
 
     @PostMapping("/api/v1/hr/employee-identities/resolve")
     ApiResponse<List<HrEmployeeIdentityView>> resolveIdentities(@RequestBody List<String> codes);
+
+    @PostMapping("/api/v1/hr/employee-identities/departed")
+    ApiResponse<List<Long>> departed(@RequestBody List<Long> ids);
 }

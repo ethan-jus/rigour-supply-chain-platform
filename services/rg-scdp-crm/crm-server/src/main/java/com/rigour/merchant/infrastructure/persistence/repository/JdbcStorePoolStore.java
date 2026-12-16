@@ -81,7 +81,13 @@ public class JdbcStorePoolStore implements StorePoolStore {
             args.addAll(typeCodes);
         }
         if(query.keyword()!=null&&!query.keyword().isBlank()) {
-            sql.append(" AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)");args.add(query.keyword().strip());args.add(query.keyword().strip());
+            if ("TEAM".equals(query.view()) && query.keyword().startsWith("工号:")) {
+                sql.append(" AND q.owner_employee_code=?");args.add(query.keyword().substring(3).strip());
+            } else if ("PUBLIC".equals(query.view())) {
+                sql.append(" AND ").append(publicNameMatch(query.keyword().strip(),args));
+            } else {
+                sql.append(" AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)");args.add(query.keyword().strip());args.add(query.keyword().strip());
+            }
         }
         if(cursor&&query.cursor()!=null&&!query.cursor().isBlank()){sql.append(" AND q.store_id<?");args.add(query.cursor());}
         return new Filter(sql.toString(),args);
@@ -434,12 +440,16 @@ public class JdbcStorePoolStore implements StorePoolStore {
         lock(scope,id);var current=detail(scope,id);
         if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_event WHERE tenant_id=? AND request_id=? AND event_type='RELEASED' AND store_id=? AND actor_user_id=?",Integer.class,scope.access().tenantId(),command.requestId(),id,scope.access().userId())>0)return;
         if(current.revision()!=command.revision())throw new StateConflictException("门店状态已变化，请刷新后重试");
-        if(!Objects.equals(current.ownerEmployeeId(),scope.access().employeeId()))throw new AuthorizationDeniedException("store-current-owner");
+        boolean handover="crm:pool:team-read".equals(scope.access().action()) && scope.access().permissions().contains("crm:store:manage");
+        if(handover && jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND ownership_id=? AND status_code='IN_PROGRESS' AND checked_out_at IS NULL",
+                Integer.class,scope.access().tenantId(),current.currentOwnershipId())>0)
+            throw new StateConflictException("销售正在拜访，结束后再交接");
+        if(!handover && !Objects.equals(current.ownerEmployeeId(),scope.access().employeeId()))throw new AuthorizationDeniedException("store-current-owner");
         var rows=jdbc.queryForList("SELECT o.id,p.return_cooldown_hours FROM crm_store_ownership o JOIN crm_pool_policy p ON p.tenant_id=o.tenant_id AND p.id=o.policy_id WHERE o.tenant_id=? AND o.store_id=? AND o.ended_at IS NULL FOR UPDATE",scope.access().tenantId(),id);
         if(rows.size()!=1)throw new StateConflictException("当前归属已变化");
         var o=rows.getFirst();long ownership=((Number)o.get("id")).longValue();Instant now=Instant.now();
-        jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason='VOLUNTARY_RETURN',cooldown_until=?,updated_at=?,updated_by=?,revision=revision+1 WHERE tenant_id=? AND id=?",
-                Timestamp.from(now),Timestamp.from(now.plusSeconds(((Number)o.get("return_cooldown_hours")).longValue()*3600)),Timestamp.from(now),scope.access().userId(),scope.access().tenantId(),ownership);
+        jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason=?,cooldown_until=?,updated_at=?,updated_by=?,revision=revision+1 WHERE tenant_id=? AND id=?",
+                Timestamp.from(now),handover?"TEAM_HANDOVER":"VOLUNTARY_RETURN",Timestamp.from(now.plusSeconds(((Number)o.get("return_cooldown_hours")).longValue()*3600)),Timestamp.from(now),scope.access().userId(),scope.access().tenantId(),ownership);
         jdbc.update("UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,ownership_revision=NULL,phase=NULL,deadline_at=NULL,revision=revision+1,updated_at=? WHERE tenant_id=? AND store_id=?",Timestamp.from(now),scope.access().tenantId(),id);
         event(scope,id,ownership,"OWNERSHIP",ownership,"RELEASED",command.requestId(),command.reason());
     }
@@ -781,7 +791,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         },args.toArray());
     }
     @Override @Transactional(readOnly=true)
-    public List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page) {
+    public List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page, boolean recent) {
         var codes = scope.catalog().nodes().stream().filter(n -> scope.permitsArea(n.code()))
                 .filter(n -> areaCode.isEmpty() || scope.ancestry(n.code()).stream().anyMatch(a -> areaCode.equals(a.code())))
                 .map(n -> n.code()).toList();
@@ -790,25 +800,28 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var args = new ArrayList<Object>();
         String tenant = scope.access().tenantId();
         Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
-        Collections.addAll(args, keyword, keyword, tenant, scope.catalog().version()); args.addAll(codes);
-        Collections.addAll(args, keyword, keyword, keyword, (page - 1L) * 20);
+        String nameMatch = publicNameMatch(keyword,args);
+        Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
+        Collections.addAll(args, keyword, keyword, keyword, keyword, (page - 1L) * 20);
         // Include held accounts even without an AMAP identity. Held stores expose an ownership summary without granting detail access.
         String sql = """
                 SELECT m.* FROM (
                   SELECT s.id,s.name,s.address,s.admin_area_code area,q.pool_type,q.owner_employee_id,
                     s.record_status,s.business_status,q.owner_employee_code,o.deadline_at,o.hold_reason,
                     (SELECT MIN(i.external_id) FROM crm_store_identity i WHERE i.tenant_id=s.tenant_id AND i.store_id=s.id
-                      AND i.provider_code='AMAP' AND i.identity_scope='CN' AND i.status_code='ACTIVE') poi
+                      AND i.provider_code='AMAP' AND i.identity_scope='CN' AND i.status_code='ACTIVE') poi,
+                    CASE WHEN q.pool_type='PUBLIC' THEN (SELECT MAX(prev.ended_at) FROM crm_store_ownership prev
+                      WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at
                   FROM crm_store_master s LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                   LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id AND o.store_id=q.store_id AND o.ended_at IS NULL
                   WHERE s.tenant_id=? AND s.admin_area_version=? AND s.admin_area_code IN (%s)
-                    AND s.record_status NOT IN ('MERGED','DELETED') AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)
+                    AND s.record_status NOT IN ('MERGED','DELETED') AND %s
                   UNION ALL
-                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL
+                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
                   FROM crm_store_lead l WHERE l.tenant_id=? AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (%s)
                     AND l.status_code='PENDING_REVIEW' AND (LOCATE(?,l.proposed_name)>0 OR LOCATE(?,l.proposed_address)>0)
-                ) m ORDER BY (m.name=?) DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
-                """.formatted(areas, areas);
+                ) m %s ORDER BY (m.name=?) DESC,(LOCATE(?,m.name)>0) DESC,m.released_at DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
+                """.formatted(areas, nameMatch, areas, recent ? "WHERE m.pool_type='PUBLIC' AND m.released_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND m.record_status='ACTIVE' AND m.business_status IN ('OPEN','UNKNOWN')" : "");
         var access = scope.access();
         return jdbc.query(sql,(rs,n) -> {
             String pool = rs.getString("pool_type");
@@ -824,7 +837,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
             }
             String id = Set.of("PUBLIC","MINE").contains(state) ? rs.getString("id") : null;
             return new SearchMatch(rs.getString("name"),rs.getString("address"),rs.getString("area"),state,id,rs.getString("poi"),
-                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null);
+                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null, "PUBLIC".equals(state)?instant(rs,"released_at"):null);
         },args.toArray());
     }
 
@@ -1317,5 +1330,99 @@ public class JdbcStorePoolStore implements StorePoolStore {
                             rs.getDouble("lng"),rs.getDouble("lat"),system,amount,rs.getLong("private_count"),rs.getLong("cooperated_count"),
                             new MapBounds(rs.getDouble("west"),rs.getDouble("south"),rs.getDouble("east"),rs.getDouble("north")),null,null);
                 },parameters.toArray());
+    }
+
+    private static String publicNameMatch(String keyword,List<Object> args) {
+        if (keyword.isBlank()) return "1=1";
+        Collections.addAll(args,keyword,keyword,keyword);
+        String match = """
+                (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0
+                  OR EXISTS (SELECT 1 FROM crm_store_event ev WHERE ev.tenant_id=s.tenant_id AND ev.store_id=s.id
+                    AND ev.event_type IN ('PROFILE_UPDATED','SEARCH_ALIAS')
+                    AND LOCATE(?,IF(ev.event_type='SEARCH_ALIAS',ev.reason,ev.before_data->>'$.name'))>0)
+                """;
+        String core = searchCore(keyword);
+        if (core.isEmpty()) return match + ")";
+        Collections.addAll(args,core,alternateNumerals(core));
+        String venue = keyword.matches(".*(?:台球|桌球|球房|球厅).*") ?
+                " AND s.name REGEXP '台球|桌球|球房|球厅|斯诺克|撞球'" : "";
+        return match + " OR ((LOCATE(?,s.name)>0 OR LOCATE(?,s.name)>0)" + venue + "))";
+    }
+    static String searchCore(String term) {
+        String core=term.replaceAll("[\\s　·•]+","").replaceFirst("(?:台球|桌球|棋牌|俱乐部|球房|球厅|会所|娱乐中心)+$","");
+        if (core.length()<2 || Set.of("台球","棋牌","俱乐部","桌球","球房","球厅").contains(core)) return "";
+        return core.equals(term) && alternateNumerals(core).equals(core) ? "" : core;
+    }
+    static String alternateNumerals(String core) {
+        String digits="一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾";
+        var result=new StringBuilder();
+        for(char ch:core.toCharArray()) {
+            int index=digits.indexOf(ch);
+            result.append(index<0 ? ch : digits.charAt((index+10)%20));
+        }
+        return result.toString();
+    }
+
+    @Override @Transactional
+    public void alias(StoreScope scope,String id,Release command) {
+        lock(scope,id);
+        var current=detail(scope,id);
+        if(current.revision()!=command.revision()) throw new StateConflictException("门店状态已变化，请刷新后重试");
+        event(scope,id,null,"STORE",Long.parseLong(id),"SEARCH_ALIAS",command.requestId(),command.reason().strip());
+        queryCache.changed(scope.access().tenantId());
+    }
+
+    @Override @Transactional
+    public void offer(StoreScope scope,String id,Transfer command) {
+        lock(scope,id);
+        var row=detail(scope,id);
+        if(!Objects.equals(row.ownerEmployeeId(),scope.access().employeeId()))
+            throw new AuthorizationDeniedException("store-current-owner");
+        if(row.revision()!=command.revision()) throw new StateConflictException("门店状态已变化，请刷新");
+        String tenant=scope.access().tenantId();
+        if(jdbc.update("UPDATE crm_store_ownership SET handover_to=? WHERE tenant_id=? AND id=? AND ended_at IS NULL",
+                command.targetCode(),tenant,row.currentOwnershipId())!=1) throw new StateConflictException("当前归属已变化");
+        jdbc.update("UPDATE crm_store_summary SET revision=revision+1,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND store_id=?",tenant,id);
+        var ownership=Long.parseLong(row.currentOwnershipId());
+        event(scope,id,ownership,"OWNERSHIP",ownership,"TRANSFER_OFFER",command.requestId(),
+                command.targetCode()==null?"撤回交接":"待接收员工 "+command.targetCode());
+        queryCache.changed(tenant);
+    }
+
+    @Override public List<Offer> offers(StoreScope scope) {
+        return jdbc.query("""
+                SELECT s.id,s.name,s.address,s.admin_area_code,q.revision FROM crm_store_ownership o
+                JOIN crm_store_summary q ON q.tenant_id=o.tenant_id AND q.current_ownership_id=o.id
+                JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id
+                WHERE o.tenant_id=? AND o.handover_to=? AND o.ended_at IS NULL AND s.record_status='ACTIVE'
+                  AND s.admin_area_version=? AND s.business_status IN ('OPEN','UNKNOWN')
+                ORDER BY s.id
+                """,(r,n)->scope.permitsArea(r.getString(4))?new Offer(r.getString(1),r.getString(2),r.getString(3),r.getLong(5)):null,
+                scope.access().tenantId(),scope.access().employeeCode(),scope.catalog().version()).stream().filter(Objects::nonNull).toList();
+    }
+
+    @Override @Transactional
+    public void accept(StoreScope scope,String id,Claim command) {
+        lock(scope,id);
+        var tenant=scope.access().tenantId();
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_ownership WHERE tenant_id=? AND request_id=? AND store_id=? AND owner_employee_id=?",
+                Integer.class,tenant,command.requestId(),id,scope.access().employeeId())>0) return;
+        var offer=offers(scope).stream().filter(o->o.id().equals(id)).findFirst()
+                .orElseThrow(()->new StateConflictException("交接已失效，请刷新"));
+        if(offer.revision()!=command.revision()) throw new StateConflictException("门店资料已更新，请刷新");
+        if(jdbc.update("""
+                UPDATE crm_store_ownership o SET ended_at=UTC_TIMESTAMP(6),end_reason='TRANSFER',updated_by=?,
+                  updated_at=UTC_TIMESTAMP(6),revision=revision+1
+                WHERE tenant_id=? AND store_id=? AND ended_at IS NULL AND handover_to=? AND deadline_at>UTC_TIMESTAMP(6)
+                  AND NOT EXISTS(SELECT 1 FROM crm_visit v WHERE v.tenant_id=o.tenant_id AND v.ownership_id=o.id
+                    AND v.status_code='IN_PROGRESS' AND v.checked_out_at IS NULL)
+                """,scope.access().userId(),tenant,id,scope.access().employeeCode())!=1)
+            throw new StateConflictException("原归属已到期或仍在拜访中");
+        jdbc.update("""
+                UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,
+                    ownership_revision=NULL,phase=NULL,deadline_at=NULL WHERE tenant_id=? AND store_id=?
+                """,tenant,id);
+        claim(scope,id,command);
+        jdbc.update("UPDATE crm_store_ownership SET acquire_type='TRANSFER' WHERE tenant_id=? AND request_id=?",tenant,command.requestId());
     }
 }

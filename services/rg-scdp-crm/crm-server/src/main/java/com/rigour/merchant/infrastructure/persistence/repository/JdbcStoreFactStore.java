@@ -36,7 +36,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
     public void acceptEvidence(Evidence e,Instant now) {
         queryCache.changed(e.tenantId());
         lock(e.tenantId(),e.storeId());
-        var rows=jdbc.query("SELECT v.*,o.deadline_at,o.ended_at AS ownership_ended_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
+        var rows=jdbc.query("SELECT v.*,CAST(v.offline_capture AS UNSIGNED) offline_flag,o.deadline_at,o.ended_at AS ownership_ended_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
             var row=new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(rs,n);
             row.put("checkin_accepted_at",rs.getTimestamp("checkin_accepted_at"));
             row.put("deadline_at",rs.getTimestamp("deadline_at"));
@@ -72,7 +72,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
             refresh(e.tenantId(),e.storeId(),now);
             return;
         }
-        if(e.interruptionReason()!=null && "IN_PROGRESS".equals(v.get("status_code"))) {
+        if(e.interruptionReason()!=null && !"OFFLINE_CHECKOUT".equals(e.interruptionReason()) && "IN_PROGRESS".equals(v.get("status_code"))) {
             jdbc.update("UPDATE crm_visit SET verification_state='INSUFFICIENT',status_code='SUBMITTED',review_source=?,review_reason=?,checked_out_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",e.interruptionReason(),e.interruptionReason(),e.checkedOutAt()==null?null:ts(e.checkedOutAt()),ts(now),e.tenantId(),e.visitId());
             jdbc.update("UPDATE crm_store_summary SET revision=revision+1,visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
             jdbc.update("INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,actor_user_id,occurred_at,reason,request_id,event_seq) VALUES(?,?,?,?,'VISIT',?,'VISIT_INTERRUPTED','SALES_EVIDENCE',?,?,?,1)",IdWorker.getId(),e.tenantId(),e.storeId(),e.ownershipId(),e.visitId(),ts(now),e.interruptionReason(),UUID.randomUUID().toString());
@@ -107,6 +107,20 @@ public class JdbcStoreFactStore implements StoreFactStore {
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);
         String status="PASSED".equals(verification)?"EFFECTIVE":"SUBMITTED";
         String reason=late?"SUBMISSION_AFTER_DEADLINE":anomalies.isEmpty()?"AUTO_EVIDENCE_COMPLETE":String.join(",",anomalies);
+        boolean offline = e.checkedOutAt()!=null && ("OFFLINE_CHECKOUT".equals(e.interruptionReason())
+                || ((Number)v.get("offline_flag")).intValue()==1);
+        if (offline) {
+            verification="INSUFFICIENT";
+            status="SUBMITTED";
+            reason="OFFLINE_LOCATION_REVIEW";
+            jdbc.update("""
+                    INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,
+                      original_state,original_reason,submitted_at,recording_review_required)
+                    VALUES(?,?,?,?,?,?,?,'INSUFFICIENT',?,?,?)
+                    """,IdWorker.getId(),e.tenantId(),e.storeId(),e.visitId(),v.get("salesperson_id"),"offline-"+e.visitId(),
+                    "离线拜访，请核对现场照片、录音和到离店时间"+(anomalies.isEmpty()?"":"，另有 "+String.join(",",anomalies)),
+                    reason,ts(now),voiceRisk);
+        }
         boolean changed=!verification.equals(v.get("verification_state")) || !status.equals(v.get("status_code")) || !reason.equals(v.get("review_reason"))
                 || !Objects.equals(e.checkedOutAt(),instant(v.get("checked_out_at"))) || !Objects.equals(e.submittedAt(),instant(v.get("submitted_at")));
         if(!changed) return;

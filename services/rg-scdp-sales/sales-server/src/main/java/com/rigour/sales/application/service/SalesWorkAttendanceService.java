@@ -293,6 +293,14 @@ public class SalesWorkAttendanceService {
                     != 1) {
                 throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
             }
+            inserts.stream()
+                    .filter(item -> "ACCEPTED".equals(item.qualityStatus()))
+                    .map(NewLocationPoint::clientOccurredAt)
+                    .max(Instant::compareTo)
+                    .ifPresent(latestAcceptedAt -> recoverSessionInterruptions(
+                            caller.tenantId(), sessionId,
+                            List.of("LOCATION_SERVICE_DISABLED", "LOCATION_PERMISSION_REVOKED", "LOCATION_NOT_AUTHORIZED"),
+                            latestAcceptedAt, receivedAt));
             repository.incrementWorkDayVersion(caller.tenantId(), workDay.id());
             appendOutbox(
                     caller,
@@ -381,7 +389,6 @@ public class SalesWorkAttendanceService {
             return replayWorkDay(caller, identity.profile().id(), reservation);
         throwIfNotReserved(reservation);
         validatePunchLocation(command.location(), policy);
-        admission.checkAction(caller.tenantId(), identity.profile());
         if (!"ACTIVE".equals(workDay.status())) {
             throw new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
         }
@@ -1208,13 +1215,29 @@ public class SalesWorkAttendanceService {
             case "MICROPHONE_PERMISSION_DENIED" -> "手机检测到麦克风未授权";
             default -> throw badRequest("无法识别的设备权限状态");
         };
+        if (command.episodeId().startsWith("reconcile:")) {
+            if (command.endedAt() != null) {
+                recoverSessionInterruptions(tenant, session.id(), List.of(type), command.endedAt(), received);
+            }
+            return;
+        }
         UUID id = UUID.nameUUIDFromBytes((tenant + ":" + day.id() + ":" + session.id() + ":" + type + ":" + command.episodeId())
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         repository.savePermissionInterruption(id,tenant,day.id(),session.id(),type,start,command.endedAt(),received);
         String evidenceKey = "permission:" + id;
         cases.detect(tenant,profile,day.id(),null,evidenceKey,type,title,writeJson(Map.of(
                 "observedAt",start.toString(),"receivedAt",received.toString(),"sessionId",session.id().toString())),received);
-        if (command.endedAt() != null) cases.recordRecovery(tenant,evidenceKey,command.endedAt(),received);
+        if (command.endedAt() != null) {
+            cases.recordRecovery(tenant,evidenceKey,command.endedAt(),received);
+            recoverSessionInterruptions(tenant, session.id(), List.of(type), command.endedAt(), received);
+        }
+    }
+
+    private void recoverSessionInterruptions(UUID tenant, UUID sessionId, List<String> types,
+            Instant recoveredAt, Instant receivedAt) {
+        for (UUID closedId : repository.recoverOpenInterruptions(tenant, sessionId, types, recoveredAt)) {
+            cases.recordRecovery(tenant, "permission:" + closedId, recoveredAt, receivedAt);
+        }
     }
 
     private static void validateInterruptionCommand(UUID workDayId, InterruptionCommand command) {

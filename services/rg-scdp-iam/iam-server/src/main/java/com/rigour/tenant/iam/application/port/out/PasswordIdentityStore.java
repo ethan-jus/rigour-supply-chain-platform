@@ -14,6 +14,8 @@ public interface PasswordIdentityStore {
     Optional<PasswordIdentity> findForAuthentication(
             PrincipalScope principalScope, String tenantCode, String username);
 
+    void auditLoginFailure(String tenantCode, String username, String summary);
+
     void recordFailure(
             PrincipalScope principalScope,
             UUID credentialId,

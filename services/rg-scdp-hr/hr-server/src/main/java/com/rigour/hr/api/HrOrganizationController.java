@@ -80,4 +80,9 @@ public final class HrOrganizationController implements HrOrganizationApi {
     public ApiResponse<List<HrEmployeeIdentityView>> resolveIdentities(List<String> codes) {
         return ApiResponse.success(service.resolveIdentities(codes));
     }
+
+    @Override
+    public ApiResponse<List<Long>> departed(List<Long> ids) {
+        return ApiResponse.success(service.departed(ids));
+    }
 }

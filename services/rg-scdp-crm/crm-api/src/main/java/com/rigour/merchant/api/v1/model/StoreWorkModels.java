@@ -7,7 +7,10 @@ import java.util.List;
 public final class StoreWorkModels {
     private StoreWorkModels() {}
     public record CheckIn(String requestId, String ownershipId, BigDecimal longitude,
-            BigDecimal latitude, String coordinateSystem, BigDecimal accuracyMeters, String captureRef) {
+            BigDecimal latitude, String coordinateSystem, BigDecimal accuracyMeters, String captureRef, Instant offlineStartedAt) {
+        public CheckIn(String requestId,String ownershipId,BigDecimal longitude,BigDecimal latitude,String coordinateSystem,BigDecimal accuracyMeters,String captureRef){
+            this(requestId,ownershipId,longitude,latitude,coordinateSystem,accuracyMeters,captureRef,null);
+        }
         public CheckIn(String requestId,String ownershipId,BigDecimal longitude,BigDecimal latitude,String coordinateSystem,BigDecimal accuracyMeters){this(requestId,ownershipId,longitude,latitude,coordinateSystem,accuracyMeters,null);}
     }
     public record SubmitVisit(long revision, String resultSummary, List<String> photoRefs) {}

@@ -220,18 +220,12 @@ public class IamAuthorizationServerSecurityConfiguration {
                 response.setHeader("Cache-Control", "no-store");
                 response.setStatus(401);
                 response.setContentType("application/json;charset=UTF-8");
-                var reason = exception instanceof com.rigour.tenant.iam.infrastructure.security.session.IamPasswordAuthenticationProvider.FailureException fe
-                        ? fe.reason()
-                        : com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS;
-                String code = reason.name();
-                String message = switch (reason) {
-                    case CREDENTIAL_LOCKED -> {
-                        long minutes = Math.max(1L, passwordProperties.getLockDuration().toMinutes());
-                        yield "密码连续输错次数过多，账号已暂时锁定 " + minutes + " 分钟，请稍后重试或联系企业管理员重置。";
-                    }
-                    case PRINCIPAL_UNAVAILABLE -> "当前账号已停用或不可用，请联系企业管理员。";
-                    case INVALID_CREDENTIALS -> "用户名或密码不正确，请重新输入。";
-                };
+                var failure = exception instanceof com.rigour.tenant.iam.infrastructure.security.session.IamPasswordAuthenticationProvider.FailureException fe
+                        ? fe.failure()
+                        : new com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Failure(
+                                com.rigour.tenant.iam.application.service.auth.PasswordAuthenticationAttempt.Reason.INVALID_CREDENTIALS);
+                String code = failure.reason().name();
+                String message = failure.message();
                 response.getWriter().write("{\"code\":\"" + code + "\",\"message\":\"" + message + "\"}");
             } else {
                 failureHandler.onAuthenticationFailure(request, response, exception);

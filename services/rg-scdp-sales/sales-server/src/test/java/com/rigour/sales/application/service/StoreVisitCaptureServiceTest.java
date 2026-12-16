@@ -76,7 +76,7 @@ class StoreVisitCaptureServiceTest {
         var captureService=new StoreVisitCaptureService(context,days,store,crm,midnight,visits,admission);
         var evidence=mock(SalesWorkManagementRepository.class);
         org.springframework.test.util.ReflectionTestUtils.setField(captureService,"evidence",evidence);
-        when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200"));
+        when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200",null));
         var draft=mock(Draft.class);
         for(var invalid:List.of(LocalDate.of(2026,12,31),LocalDate.of(2027,1,1))) {
             when(draft.nextContactDate()).thenReturn(invalid);
@@ -116,4 +116,20 @@ class StoreVisitCaptureServiceTest {
         verify(store,never()).create(any(),any(),any(),any(),any(),any(),any());
     }
 
+
+    @Test void offlineFollowupUsesTheLocalCompletionDayEvenWhenReplayedAfterMidnight() {
+        var capture=UUID.randomUUID();
+        var midnight=Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"),ZoneOffset.UTC);
+        var service=new StoreVisitCaptureService(context,days,store,crm,midnight,visits,admission);
+        var evidence=mock(SalesWorkManagementRepository.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"evidence",evidence);
+        when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200",midnight.instant().minusSeconds(60)));
+        var draft=mock(Draft.class);
+        when(draft.nextContactDate()).thenReturn(LocalDate.of(2027,1,1));
+        var facts=mock(SalesWorkManagementRepository.VisitAssessmentRow.class);
+        when(facts.verifiedStorefrontPhotoCount()).thenReturn(1L);
+        when(evidence.findVisitAssessment(tenant,capture)).thenReturn(Optional.of(facts));
+        when(crm.validateFieldwork("100","300",draft)).thenReturn(new Accepted(draft,user.toString(),null,Map.of(),List.of()));
+        assertThat(service.saveFieldwork(tenant,capture,draft)).isTrue();
+    }
 }

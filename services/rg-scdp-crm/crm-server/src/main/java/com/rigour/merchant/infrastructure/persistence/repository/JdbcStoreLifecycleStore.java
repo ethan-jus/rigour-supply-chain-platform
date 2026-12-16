@@ -142,4 +142,38 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
     }
     private static Instant instant(Object t){return t==null?null:t instanceof Timestamp stamp?stamp.toInstant():((java.time.LocalDateTime)t).toInstant(java.time.ZoneOffset.UTC);}
     private static Timestamp ts(Instant i) { return i==null?null:Timestamp.from(i); }
+
+    @Override public List<Holder> holders() {
+        return jdbc.query("SELECT DISTINCT tenant_id,owner_employee_id FROM crm_store_summary WHERE current_ownership_id IS NOT NULL AND owner_employee_id IS NOT NULL ORDER BY tenant_id,owner_employee_id",
+                (r,n) -> new Holder(r.getString(1), r.getLong(2)));
+    }
+
+    @Override public List<Cycle> holdings(Holder holder) {
+        return jdbc.query(CYCLES+" WHERE o.tenant_id=? AND o.owner_employee_id=? AND o.ended_at IS NULL ORDER BY o.store_id",
+                this::cycle, holder.tenant(), holder.employee());
+    }
+
+    @Override @Transactional
+    public boolean releaseDeparted(Cycle cycle, Instant now) {
+        jdbc.queryForList("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? FOR UPDATE",cycle.tenant(),cycle.storeId());
+        int ended = jdbc.update("""
+                UPDATE crm_store_ownership SET ended_at=?,end_reason='EMPLOYEE_LEFT',cooldown_until=NULL,
+                  hold_reason=NULL,hold_until=NULL,updated_at=?,updated_by='CRM_LIFECYCLE',revision=revision+1
+                WHERE tenant_id=? AND store_id=? AND id=? AND owner_employee_id=? AND ended_at IS NULL
+                """,ts(now),ts(now),cycle.tenant(),cycle.storeId(),cycle.id(),cycle.employeeId());
+        if (ended == 0) return false;
+        if (jdbc.update("""
+                UPDATE crm_store_summary SET current_ownership_id=NULL,owner_employee_id=NULL,owner_employee_code=NULL,
+                  ownership_revision=NULL,phase=NULL,deadline_at=NULL,revision=revision+1,updated_at=?
+                WHERE tenant_id=? AND store_id=? AND current_ownership_id=? AND owner_employee_id=?
+                """,ts(now),cycle.tenant(),cycle.storeId(),cycle.id(),cycle.employeeId()) != 1)
+            throw new IllegalStateException("离职交接时门店归属不一致");
+        jdbc.update("""
+                INSERT INTO crm_store_event(id,tenant_id,store_id,ownership_id,object_type,object_id,event_type,
+                  actor_user_id,occurred_at,reason,request_id,event_seq)
+                VALUES(?,?,?,?,'OWNERSHIP',?,'RELEASED','CRM_LIFECYCLE',?,'HR 离职生效，自动退回公海',?,1)
+                """,IdWorker.getId(),cycle.tenant(),cycle.storeId(),cycle.id(),cycle.id(),ts(now),"left-"+cycle.id());
+        queryCache.changed(cycle.tenant());
+        return true;
+    }
 }

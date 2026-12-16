@@ -225,7 +225,9 @@ public final class SalesWorkApiModels {
         public VisitResultCommand(String contactOutcome,String kpName,String kpPhone,String intentionLevel,String resultNote){this(contactOutcome,kpName,kpPhone,intentionLevel,resultNote,null);}
     }
 
-    public record CompleteVisitCommand(VisitResultCommand result, CheckOutVisitCommand checkout) {}
+    public record CompleteVisitCommand(VisitResultCommand result, CheckOutVisitCommand checkout, Instant offlineEndedAt) {
+        public CompleteVisitCommand(VisitResultCommand result,CheckOutVisitCommand checkout) { this(result,checkout,null); }
+    }
     public record CancelVisitCommand(String reason, LocationEvidence location, Instant locationAt) {
         public CancelVisitCommand(String reason) { this(reason, null, null); }
     }

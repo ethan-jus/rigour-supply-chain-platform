@@ -177,4 +177,14 @@ public final class HttpCrmEmployeeClient implements CrmEmployeeClient {
         h.put(RequestHeaders.CONTEXT_SIGNATURE, signed.signature());
         return h;
     }
+
+    @Override
+    public List<Long> departed(String tenant, List<Long> ids) {
+        var uri = URI.create(base + "/api/v1/hr/employee-identities/departed");
+        var result = client.post().uri(uri).headers(h -> headers(tenant, uri, "POST").forEach(h::set))
+                .body(ids).retrieve().body(new ParameterizedTypeReference<ApiResponse<List<Long>>>() {});
+        if (result == null || !"OK".equals(result.code()) || result.data() == null || !ids.containsAll(result.data()))
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "离职员工核验失败");
+        return result.data();
+    }
 }

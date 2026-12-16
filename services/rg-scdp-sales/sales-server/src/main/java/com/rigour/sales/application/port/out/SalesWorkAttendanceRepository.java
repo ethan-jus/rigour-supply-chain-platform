@@ -85,6 +85,7 @@ public interface SalesWorkAttendanceRepository {
 
     void savePermissionInterruption(UUID id, UUID tenant, UUID day, UUID session, String type,
                                     Instant observed, Instant recovered, Instant received);
+    List<UUID> recoverOpenInterruptions(UUID tenant, UUID session, List<String> types, Instant recovered);
     boolean hasOpenPermissionInterruption(UUID tenant, UUID profile);
 
     int incrementInterruptionCount(UUID tenantId, UUID workDayId, UUID locationSessionId);

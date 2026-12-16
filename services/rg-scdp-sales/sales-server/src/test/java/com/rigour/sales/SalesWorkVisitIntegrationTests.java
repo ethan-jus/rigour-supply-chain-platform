@@ -1979,4 +1979,52 @@ class SalesWorkVisitIntegrationTests {
     private static String utcJdbcUrl(MySQLContainer container) {
         return container.getJdbcUrl() + "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
     }
+
+    @Test
+    void offlineCaptureWithoutGpsAcceptsEvidenceAndSubmitsOnce() {
+        var policy=UUID.randomUUID();
+        var day=attendanceService.checkIn(new CheckInCommand("offline-day-test","crm-test-client",Instant.now(),location("120.1","30.2"),null,"ONLINE"));
+        var capture=UUID.randomUUID();
+        var start=Instant.now().minusSeconds(750).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var end=start.plusSeconds(720);
+        jdbc.update("UPDATE sales_work_day SET checked_in_at=? WHERE tenant_id=? AND id=?",
+                java.sql.Timestamp.from(start.minusSeconds(60)),bin(tenantId),bin(day.id()));
+        jdbc.update("UPDATE sales_location_session SET started_at=? WHERE tenant_id=? AND work_day_id=?",
+                java.sql.Timestamp.from(start.minusSeconds(60)),bin(tenantId),bin(day.id()));
+        var snapshot=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context("200","100","300","TEST1",
+                capture.toString(),policy.toString(),start,"地下球房","B1",new BigDecimal("120.1"),new BigDecimal("30.2"),
+                "GCJ02",null,1,"IN_PROGRESS",new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy(policy.toString(),500));
+        for(int i=0;i<2;i++) captureStore.create(tenantId,profileId,day.id(),capture,snapshot,null,null,end);
+        assertThat(visitService.visit(capture).checkedOutAt()).isEqualTo(end);
+        assertThat(visitService.visit(capture).checkpoints()).isEmpty();
+        assertThat(captureStore.link(tenantId,capture).offlineEndedAt()).isEqualTo(end);
+        org.mockito.Mockito.when(crmVisit.context("100","200")).thenReturn(snapshot);
+        var result=preparedFieldwork(capture,"100","200",null);
+        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand(result,null,end);
+        assertThat(visitService.completeVisit(capture,command).resultSubmittedAt()).isNotNull();
+        assertThat(visitService.completeVisit(capture,command).checkedInAt()).isEqualTo(start);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_visit WHERE tenant_id=? AND id=?",Integer.class,bin(tenantId),bin(capture))).isEqualTo(1);
+    }
+
+    @Test
+    void onlineStartAndBasementCompletionRequiresReview() {
+        var day=attendanceService.checkIn(new CheckInCommand("offline-finish","client",Instant.now(),location("120.1","30.2"),null,"ONLINE"));
+        var capture=UUID.randomUUID();
+        var policy=UUID.randomUUID().toString();
+        var arrival=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var snapshot=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context("200","100","300","TEST1",
+                capture.toString(),policy,arrival,"地下球房","B1",new BigDecimal("120.1"),new BigDecimal("30.2"),
+                "GCJ02",BigDecimal.ONE,1,"IN_PROGRESS",new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy(policy,500));
+        captureStore.create(tenantId,profileId,day.id(),capture,snapshot,location("120.1","30.2"),null);
+        org.mockito.Mockito.when(crmVisit.context("100","200")).thenReturn(snapshot);
+        var visit=visitService.visit(capture);
+        var link=captureStore.link(tenantId,capture);
+        var fieldwork=preparedFieldwork(capture,link.storeId(),link.visitId(),null);
+        var end=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.CompleteVisitCommand(fieldwork,null,end);
+        assertThat(visitService.completeVisit(capture,command).checkedOutAt()).isEqualTo(end);
+        assertThat(visitService.completeVisit(capture,command).checkedInAt()).isEqualTo(visit.checkedInAt());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sales_outbox_event WHERE aggregate_id=? AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.interruptionReason'))='OFFLINE_CHECKOUT'",
+                Integer.class,bin(capture))).isPositive();
+    }
 }

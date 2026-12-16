@@ -321,6 +321,35 @@ VALUES (?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, 'PENDING', UTC_TIMESTAMP(6), UTC_TIMES
     }
 
     @Override
+    public List<UUID> recoverOpenInterruptions(UUID tenant, UUID session, List<String> types, Instant recovered) {
+        if (session == null || types == null || types.isEmpty() || recovered == null) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(types.size(), "?"));
+        var queryArgs = new ArrayList<Object>(types.size() + 3);
+        queryArgs.add(bin(tenant));
+        queryArgs.add(bin(session));
+        queryArgs.add(Timestamp.from(recovered));
+        queryArgs.addAll(types);
+        List<UUID> openIds = jdbc.query(
+                "SELECT id FROM sales_work_interruption "
+                        + "WHERE tenant_id=? AND location_session_id=? AND ended_at IS NULL AND started_at<=? "
+                        + "AND interruption_type IN (" + placeholders + ")",
+                (rs, row) -> SalesUuidCodec.decode(rs.getBytes("id")),
+                queryArgs.toArray());
+        if (openIds.isEmpty()) return List.of();
+        var recoveredTs = Timestamp.from(recovered);
+        List<UUID> closed = new ArrayList<>(openIds.size());
+        for (UUID id : openIds) {
+            int updated = jdbc.update("""
+                    UPDATE sales_work_interruption
+                       SET ended_at=?,duration_seconds=GREATEST(0,TIMESTAMPDIFF(SECOND,started_at,?))
+                     WHERE tenant_id=? AND id=? AND ended_at IS NULL AND started_at<=?
+                    """, recoveredTs, recoveredTs, bin(tenant), bin(id), recoveredTs);
+            if (updated == 1) closed.add(id);
+        }
+        return closed;
+    }
+
+    @Override
     public boolean hasOpenPermissionInterruption(UUID tenant, UUID profile) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM sales_work_day d JOIN sales_location_session s

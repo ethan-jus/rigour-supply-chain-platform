@@ -64,9 +64,12 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
         if(Set.of("TEMP_CLOSED","CLOSED").contains(row.businessStatus()))throw new StateConflictException("门店已停业或暂停营业，请先核实经营状态，不能开始新作业");
         if(row.longitude()==null||row.latitude()==null)throw new StateConflictException("请先补全门店定位");
         var target=gcjPoint(row.longitude(),row.latitude(),row.coordinateSystem(),conversions);
-        var arrival=gcjPoint(c.longitude(),c.latitude(),c.coordinateSystem(),conversions);
-        double distance=distance(arrival.longitude(),arrival.latitude(),target.longitude(),target.latitude());
-        if (distance > policy.radiusMeters()) {
+        boolean offline=c.offlineStartedAt()!=null;
+        Instant arrivalTime=offline?c.offlineStartedAt():now;
+        if(offline && arrivalTime.isBefore(cycle.startedAt())) throw new StateConflictException("拜访早于当前认领时间");
+        var arrival=c.longitude()==null?null:gcjPoint(c.longitude(),c.latitude(),c.coordinateSystem(),conversions);
+        Double distance=arrival==null?null:distance(arrival.longitude(),arrival.latitude(),target.longitude(),target.latitude());
+        if (distance != null && distance > policy.radiusMeters() + (offline && c.accuracyMeters()!=null ? Math.min(200,c.accuracyMeters().doubleValue()) : 0)) {
             String operationId = c.requestId() != null && MOBILE_OPERATION.matcher(c.requestId()).matches() ? c.requestId() : null;
             log.info("CRM_STORE_VISIT_OUTSIDE_RADIUS tenantId={} storeId={} operationId={} distanceMeters={} allowedRadiusMeters={}",
                     tenant(s), row.id(), operationId, distance, policy.radiusMeters());
@@ -74,7 +77,7 @@ public class JdbcStoreVisitStore implements StoreVisitStore {
         }
         if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND ownership_id=? AND status_code='IN_PROGRESS' AND checked_out_at IS NULL",Long.class,tenant(s),cycle.id())>0)throw new StateConflictException("本轮已有未完成拜访，请先处理原记录");
         long id=IdWorker.getId();
-        jdbc.update("INSERT INTO crm_visit(id,tenant_id,created_at,updated_at,created_by,updated_by,store_id,ownership_id,salesperson_id,department_id_snapshot,visited_at,accepted_at,checkin_accepted_at,checkin_longitude,checkin_latitude,checkin_coordinate_system,accuracy_meters,distance_meters,store_snapshot,validation_policy_version,request_id,capture_ref,employee_code_snapshot) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,JSON_OBJECT('name',?,'address',?,'longitude',?,'latitude',?,'coordinateSystem',?,'gcjLongitude',?,'gcjLatitude',?,'areaCode',?,'areaVersion',?),?,?,?,?)",id,tenant(s),ts(now),ts(now),s.access().userId(),s.access().userId(),store,cycle.id(),cycle.employeeId(),s.access().departmentId(),ts(now),ts(now),ts(now),c.longitude(),c.latitude(),c.coordinateSystem(),c.accuracyMeters(),BigDecimal.valueOf(distance),row.name(),row.address(),row.longitude(),row.latitude(),row.coordinateSystem(),target.longitude(),target.latitude(),row.areaCode(),s.catalog().version(),policy.id(),c.requestId(),c.captureRef(),s.access().employeeCode());
+        jdbc.update("INSERT INTO crm_visit(id,tenant_id,created_at,updated_at,created_by,updated_by,store_id,ownership_id,salesperson_id,department_id_snapshot,visited_at,accepted_at,checkin_accepted_at,checkin_longitude,checkin_latitude,checkin_coordinate_system,accuracy_meters,distance_meters,store_snapshot,validation_policy_version,request_id,capture_ref,employee_code_snapshot,offline_capture) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,JSON_OBJECT('name',?,'address',?,'longitude',?,'latitude',?,'coordinateSystem',?,'gcjLongitude',?,'gcjLatitude',?,'areaCode',?,'areaVersion',?),?,?,?,?,?)",id,tenant(s),ts(now),ts(now),s.access().userId(),s.access().userId(),store,cycle.id(),cycle.employeeId(),s.access().departmentId(),ts(arrivalTime),ts(now),ts(arrivalTime),c.longitude(),c.latitude(),c.coordinateSystem(),c.accuracyMeters(),distance==null?null:BigDecimal.valueOf(distance),row.name(),row.address(),row.longitude(),row.latitude(),row.coordinateSystem(),target.longitude(),target.latitude(),row.areaCode(),s.catalog().version(),policy.id(),c.requestId(),c.captureRef(),s.access().employeeCode(),offline);
         jdbc.update("UPDATE crm_visit SET policy_snapshot=? WHERE tenant_id=? AND id=?",new tools.jackson.databind.ObjectMapper().writeValueAsString(policy),tenant(s),id);
         bump(cycle,now);event(s,store,cycle.id(),id,"VISIT_CHECKED_IN",null,now);
         return visit(s,store,Long.toString(id));

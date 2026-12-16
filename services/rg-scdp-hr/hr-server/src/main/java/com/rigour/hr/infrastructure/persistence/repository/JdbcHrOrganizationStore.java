@@ -897,4 +897,16 @@ FROM hr_employee_assignment a JOIN hr_employee e
     private int count(String sql, Object... args) {
         return Optional.ofNullable(jdbc.queryForObject(sql, Integer.class, args)).orElse(0);
     }
+
+    @Override
+    public List<Long> departed(String tenant, List<Long> ids) {
+        var args = new java.util.ArrayList<Object>();
+        args.add(tenant);
+        args.addAll(ids);
+        return jdbc.queryForList("""
+                SELECT id FROM hr_employee WHERE tenant_id=? AND deleted=0
+                  AND employment_status='LEFT' AND leave_date<=UTC_TIMESTAMP(6) AND id IN (%s)
+                """.formatted(String.join(",", java.util.Collections.nCopies(ids.size(), "?"))),
+                Long.class, args.toArray());
+    }
 }

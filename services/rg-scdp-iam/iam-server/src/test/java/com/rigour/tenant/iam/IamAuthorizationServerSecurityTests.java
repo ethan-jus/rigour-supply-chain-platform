@@ -723,7 +723,7 @@ class IamAuthorizationServerSecurityTests {
         var jwt = jwtDecoder.decode(body.get("access_token").asString());
         assertThat(jwt.getClaimAsString("principalScope")).isEqualTo("TENANT");
         assertThat(jdbcTemplate.queryForObject("SELECT client_type FROM iam_auth_session WHERE id=?", String.class, uuid(UUID.fromString(jwt.getClaimAsString("sessionId"))))).isEqualTo("NATIVE_APP");
-        assertThat(jdbcTemplate.queryForObject("SELECT TIMESTAMPDIFF(SECOND,issued_at,expires_at) FROM iam_auth_session WHERE id=?", Long.class, uuid(UUID.fromString(jwt.getClaimAsString("sessionId"))))).isEqualTo(28800L);
+        assertThat(jdbcTemplate.queryForObject("SELECT TIMESTAMPDIFF(SECOND,issued_at,expires_at) FROM iam_auth_session WHERE id=?", Long.class, uuid(UUID.fromString(jwt.getClaimAsString("sessionId"))))).isEqualTo(604800L);
         mockMvc.perform(get("/api/v1/me").secure(true).header("Authorization", "Bearer " + body.get("access_token").asString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.username").value(USERNAME));
     }
@@ -732,11 +732,23 @@ class IamAuthorizationServerSecurityTests {
     void nativeLoginKeepsPasswordFailureCountsAndLockout() throws Exception {
         long before = nativeSessions();
         try {
-            for (int attempt = 0; attempt < 5; attempt++) nativeLogin(nativeRequest("incorrect-password"))
-                    .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("IAM_LOGIN_FAILED"));
+            resetNativeCredential();
+            for (int remaining = 4; remaining > 0; remaining--) {
+                nativeLogin(nativeRequest("incorrect-password")).andExpect(status().isUnauthorized())
+                        .andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"))
+                        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("还可尝试 " + remaining + " 次")));
+            }
+            var locked = json(nativeLogin(nativeRequest("incorrect-password")).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("CREDENTIAL_LOCKED")).andReturn()).get("message").asString();
+            assertThat(locked).contains("解锁","北京时间");
             assertThat(jdbcTemplate.queryForObject("SELECT c.failed_attempts FROM iam_user_credential c JOIN iam_user u ON u.id=c.user_id WHERE u.username=?", Integer.class, USERNAME)).isEqualTo(5);
             nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized())
-                    .andExpect(jsonPath("$.code").value("IAM_LOGIN_FAILED"));
+                    .andExpect(jsonPath("$.code").value("CREDENTIAL_LOCKED")).andExpect(jsonPath("$.message").value(locked));
+            jdbcTemplate.update("UPDATE iam_user_credential c JOIN iam_user u ON u.id=c.user_id SET c.locked_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND WHERE u.username=?",USERNAME);
+            nativeLogin(nativeRequest("incorrect-password")).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("还可尝试 4 次")));
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM iam_app_audit WHERE action_code='LOGIN_FAILED' AND target_id=? AND result='FAILURE' AND summary LIKE '%App%解锁%'",
+                    Long.class, USERNAME)).isGreaterThanOrEqualTo(2L);
             assertThat(nativeSessions()).isEqualTo(before);
         } finally { resetNativeCredential(); }
     }
@@ -745,14 +757,22 @@ class IamAuthorizationServerSecurityTests {
     void nativeLoginRejectsUnavailableUserTenantAndCredential() throws Exception {
         long before = nativeSessions();
         try {
+            jdbcTemplate.update("UPDATE iam_user SET status='LOCKED' WHERE username=?", USERNAME);
+            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("PRINCIPAL_LOCKED"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("联系管理员解锁")));
             jdbcTemplate.update("UPDATE iam_user SET status='DISABLED' WHERE username=?", USERNAME);
-            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized());
+            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("PRINCIPAL_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("停用")));
             jdbcTemplate.update("UPDATE iam_user SET status='ACTIVE' WHERE username=?", USERNAME);
             jdbcTemplate.update("UPDATE iam_tenant SET status='SUSPENDED' WHERE tenant_code='browser-scdp'");
-            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized());
+            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("TENANT_UNAVAILABLE"));
             jdbcTemplate.update("UPDATE iam_tenant SET status='ACTIVE' WHERE tenant_code='browser-scdp'");
             jdbcTemplate.update("UPDATE iam_user_credential c JOIN iam_user u ON u.id=c.user_id SET c.status='DISABLED' WHERE u.username=?", USERNAME);
-            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized());
+            nativeLogin(nativeRequest(PASSWORD)).andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("PASSWORD_DISABLED"));
             assertThat(nativeSessions()).isEqualTo(before);
         } finally {
             jdbcTemplate.update("UPDATE iam_user SET status='ACTIVE' WHERE username=?", USERNAME);
@@ -1129,5 +1149,17 @@ class IamAuthorizationServerSecurityTests {
                 throw new IllegalStateException(exception);
             }
         }
+    }
+
+    @Test
+    void nativeSessionRenewsForSevenDaysWhileWebKeepsEightHours() throws Exception {
+        var tokens = nativeTokens();
+        var sid = uuid(UUID.fromString(jwtDecoder.decode(tokens.get("access_token").asString()).getClaimAsString("sessionId")));
+        assertThat(jdbcTemplate.queryForObject("SELECT TIMESTAMPDIFF(SECOND,issued_at,expires_at) FROM iam_auth_session WHERE id=?", Long.class, sid)).isEqualTo(604800L);
+        jdbcTemplate.update("UPDATE iam_auth_session SET expires_at=UTC_TIMESTAMP(6)+INTERVAL 5 MINUTE WHERE id=?", sid);
+        nativeRefresh(tokens.get("refresh_token").asString()).andExpect(status().isOk());
+        assertThat(jdbcTemplate.queryForObject("SELECT TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(6),expires_at) FROM iam_auth_session WHERE id=?", Long.class, sid)).isBetween(604770L,604800L);
+        issueRefreshToken();
+        assertThat(jdbcTemplate.queryForObject("SELECT TIMESTAMPDIFF(SECOND,issued_at,expires_at) FROM iam_auth_session WHERE client_type='WEB' ORDER BY issued_at DESC LIMIT 1", Long.class)).isEqualTo(28800L);
     }
 }

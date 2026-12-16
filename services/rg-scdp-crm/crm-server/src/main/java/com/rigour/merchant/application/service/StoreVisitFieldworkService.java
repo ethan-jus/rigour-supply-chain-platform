@@ -49,7 +49,12 @@ public class StoreVisitFieldworkService {
         boolean contacted="CONTACTED".equals(d.contactOutcome());
         var selected=contacts.list(scope,id).stream().filter(c->d.contactIds().contains(c.id())&&"ACTIVE".equals(c.status())).toList();
         if(contacted){
-            if(selected.isEmpty())bad("请选择接待人");
+            if(selected.isEmpty()) {
+                if(blank(d.offlineReceptionName()) || !store.offline(scope.access().tenantId(),visit))bad("请选择接待人");
+                limit(d.offlineReceptionName(),64,"现场接待人");
+                labels.put("OFFLINE_RECEPTION_NAME",d.offlineReceptionName());
+            } else if(!blank(d.offlineReceptionName())) bad("已有接待人，不能重复填写");
+
             if(selected.size()!=d.contactIds().size())bad("接待人已变更，请重新选择");
             if(d.noIntention()&&!d.businesses().isEmpty())bad("暂无合作意向时请清除业务进展");
             if(!d.noIntention()&&d.businesses().isEmpty())bad("请填写业务进展，或选择暂无合作意向");
@@ -63,7 +68,7 @@ public class StoreVisitFieldworkService {
                 }else select(options,labels,"CUSTOMER_INTENTION_LEVEL",b.intentionLevel(),"请选择业务意向等级");
             }
         }else{
-            if(!d.contactIds().isEmpty()||!d.businesses().isEmpty()||d.noIntention())bad("未接触时不能提交接待人或合作进展");
+            if(!d.contactIds().isEmpty()||!d.businesses().isEmpty()||d.noIntention()||!blank(d.offlineReceptionName()))bad("未接触时不能提交接待人或合作进展");
             select(options,labels,"VISIT_NO_CONTACT_REASON",d.noContactReason(),"请选择未接触原因");
             if("OTHER".equals(d.noContactReason())&&blank(d.noContactDetail()))bad("请补充未接触原因");
         }
