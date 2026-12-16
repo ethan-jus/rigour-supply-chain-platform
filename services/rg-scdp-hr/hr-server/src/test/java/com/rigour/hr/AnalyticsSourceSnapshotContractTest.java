@@ -109,6 +109,22 @@ class AnalyticsSourceSnapshotContractTest {
                             assertThat(row.get("department_path")).contains("10");
                             assertThat(row).doesNotContainKeys("phone", "id_card_no");
                         });
+        jdbc.execute("""
+                CREATE TABLE hr_employee_assignment(id BIGINT,tenant_id VARCHAR(64),employee_code VARCHAR(50),
+                   department_id BIGINT,effective_from DATETIME(6),effective_to DATETIME(6))
+                """);
+        jdbc.update("""
+                INSERT INTO hr_employee_assignment VALUES
+                  (1,?,'A',10,'2026-01-01',NULL),(2,?,'A',20,'2026-01-01',NULL)
+                """,tenant,other);
+        var history = controller.page("HR_EMPLOYEE_ASSIGNMENT", "");
+        assertThat(history.items()).singleElement().satisfies(row -> {
+            assertThat(row).containsEntry("department_id","10").containsEntry("tenant_id",tenant);
+            assertThat(row).containsKey("effective_to");
+        });
+        jdbc.update("UPDATE hr_employee_assignment SET effective_to='2026-07-01' WHERE tenant_id=?",tenant);
+        assertThat(store.version(tenant,"HR_EMPLOYEE_ASSIGNMENT")).isNotEqualTo(history.version());
+
         var beforeLeader = store.version(tenant,"HR_DEPARTMENT");
         jdbc.update("UPDATE hr_department SET leader_employee_code='A' WHERE tenant_id=?", tenant);
         var departments = controller.page("HR_DEPARTMENT", "");

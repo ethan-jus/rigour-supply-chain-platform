@@ -54,6 +54,25 @@ def compare(src, data, policy, today):
         if dep not in labels:
             labels[dep] = name if name not in labels.values() else f"{name}（部门 {dep}）"
 
+    # 保存员工部门层级，组织维表异常时仍可检测交易归零。客户地区只用于检查地区绑定。
+    departments = dict(policy.get("departments", {}))
+    for dep in cities:
+        parent = root(dep)
+        departments[str(dep)] = [parent, labels[parent]]
+    for row in data.get("departments", []):
+        path = json.loads(row["department_path"])
+        parent = next((i for i in reversed(path) if i in cities), None)
+        if parent is not None:
+            departments[str(row["department_id"])] = [parent, labels[parent]]
+    for dep, name in departments.values():
+        labels.setdefault(dep, name)
+
+    def performance(row, previous_region):
+        dep = row.get("performance_department") if row else None
+        if dep is None:
+            return previous_region
+        return departments.get(str(dep), [UNKNOWN])[0]
+
     def area(order):
         source_id = str(order["ClientAreaID"])
         candidates = bindings[source_id]
@@ -76,7 +95,9 @@ def compare(src, data, policy, today):
     confirmed = Counter()
     pending = defaultdict(Counter)
     pending_dates = defaultdict(set)
-    cash_regions = defaultdict(Counter)
+    payment_parts = defaultdict(Counter)
+    review_orders = []
+    review_payments = []
     allocations = defaultdict(list)
     stats = defaultdict(lambda: defaultdict(Counter))
     periods = {"全部": "", "本年": today[:4] + "-01-01", "本月": today[:7] + "-01"}
@@ -117,10 +138,25 @@ def compare(src, data, policy, today):
         issues.append(entry)
 
     recorded = {r["id"]: r for r in data["payments"] if not r["deleted"]}
-    projected = {r["payment_id"] for r in data["cash"]}
-    for ident in recorded.keys() - projected:
-        row = recorded[ident]
-        issue(row["source_document_no"] or row["payment_no"], "看板缺回款", "业务回款未进入看板", action="BI")
+    projected = {r["payment_id"]: r for r in data["cash"]}
+    for ident, row in recorded.items():
+        fact = projected.get(ident)
+        ref = (fact and fact["reference_no"]) or row["source_document_no"]
+        retained = regions.get(fact["region_code"], UNKNOWN) if fact else UNKNOWN
+        dep = performance(row, retained)
+        payment_parts[ref, row["payment_status_code"]][dep] += cents(row["paid_amount"])
+        if row.get("performance_department") is None:
+            review_payments.append(row["payment_no"])
+        if not fact:
+            issue(ref or row["payment_no"], "看板缺回款", "业务回款未进入看板", action="BI")
+        elif dep != UNKNOWN and dep != retained:
+            issue(ref or row["payment_no"], "回款归属", "看板与回款时员工部门不一致",
+                  dep, retained, dep, action="BI")
+        elif row.get("performance_department") is not None and (
+            row["performance_department"] != fact["performance_department_id"]
+        ):
+            issue(ref or row["payment_no"], "回款部门", "回款员工部门 ID 与看板不一致",
+                  row["performance_department"], fact["performance_department_id"], dep, action="BI")
     for row in data["cash"]:
         original = recorded.get(row["payment_id"])
         if not original or (
@@ -140,7 +176,6 @@ def compare(src, data, policy, today):
         amt = cents(row["paid_amount"])
         if row["payment_status_code"] == "CHECKED":
             confirmed[ident] += amt
-            cash_regions[ident][r] += amt
             allocations[ref].append([by_id.get(ident, {}).get("order_no", str(ident)), day, amt])
             total("已确认", r, day, amt)
         elif row["payment_status_code"] == "RECEIVED":
@@ -151,11 +186,9 @@ def compare(src, data, policy, today):
             issue(ref or row["payment_no"], "回款状态", "看板回款未找到可识别的确认状态")
 
     matched, source_ids = {}, {}
-    areas = {n: area(row) for n, row in src.get("closed_with_receipts", {}).items()}
     ar, drafts, draft_count = 0, 0, 0
     for no, order in src["orders"].items():
         expected, paid = cents(order["DiscountTotal"]), cents(order["AccountPaid"])
-        region = areas[no] = area(order)
         day = datetime.fromtimestamp(int(order["OrderDate"]), CN).date().isoformat()
         active = [
             by_id[i]
@@ -172,6 +205,11 @@ def compare(src, data, policy, today):
             else None
         )
         is_draft = order["OrderStatus"] == "pending"
+        fact = board.get(x["id"]) if x else None
+        retained = regions.get(fact["region_code"], UNKNOWN) if fact else UNKNOWN
+        region = performance(x, retained)
+        if x and not is_draft and (x.get("performance_department") is None or region == UNKNOWN):
+            review_orders.append(no)
         ar += expected
         if is_draft:
             drafts += expected
@@ -183,7 +221,7 @@ def compare(src, data, policy, today):
             issue(
                 no, "部门绑定丢失", "本轮缺少上次确认的地区与部门 ID 绑定", region, None, region, action="BI"
             )
-        if region == UNKNOWN and expected and not is_draft:
+        if area(order) == UNKNOWN and expected and not is_draft:
             # 同名只能提示核对方向，不能写入绑定或用于自动补偿。
             name = (order.get("ClientAreaName") or "").strip()
             candidates = [i for i, city in cities.items() if name and city["city_name"] == name]
@@ -259,37 +297,20 @@ def compare(src, data, policy, today):
                     actual_order,
                     replay,
                 )
-            fact = board.get(ident)
             if not fact or (fact["order_status_code"], fact["payable_amount"], fact["order_date"]) != (
                 x["order_status_code"],
                 x["payable_amount"],
                 x["order_date"],
             ):
                 issue(no, "看板订单", "业务订单与看板的记录、金额、日期或状态不一致", action="BI")
-            if fact and not is_draft and expected and regions.get(fact["region_code"], UNKNOWN) != region:
-                actual_region = regions.get(fact["region_code"], UNKNOWN)
-                issue(
-                    no,
-                    "战区归属",
-                    "看板战区与订货宝原单地区绑定不一致",
-                    region,
-                    actual_region,
-                    region,
-                    actual_order,
-                    (
-                        "BI"
-                        if missing_binding
-                        or any(
-                            b["area_code"] == x["region_code"]
-                            and b["department_id"] in cities
-                            and root(b["department_id"]) == region
-                            for b in data["areas"]
-                        )
-                        else replay
-                    )
-                    if region != UNKNOWN
-                    else None,
-                )
+            if fact and not is_draft and expected and region != UNKNOWN and retained != region:
+                issue(no, "战区归属", "看板与成交时员工部门不一致",
+                      region, retained, region, actual_order, "BI")
+            elif fact and not is_draft and x.get("performance_department") is not None and (
+                x["performance_department"] != fact["performance_department_id"]
+            ):
+                issue(no, "成交部门", "成交员工部门 ID 与看板不一致",
+                      x["performance_department"], fact["performance_department_id"], region, actual_order, "BI")
             if confirmed[ident] != paid:
                 issue(
                     no,
@@ -300,17 +321,6 @@ def compare(src, data, policy, today):
                     region,
                     actual_order,
                 )
-            for actual_region, amt in cash_regions[ident].items():
-                if amt and actual_region != region:
-                    issue(
-                        no,
-                        "回款归属",
-                        "已确认回款分配到了其他战区",
-                        region,
-                        actual_region,
-                        region,
-                        actual_order,
-                    )
 
     for ident, fact in board.items():
         if fact["order_status_code"] in INACTIVE:
@@ -329,15 +339,23 @@ def compare(src, data, policy, today):
                 "看板有效单未匹配本轮来源，需核对取消或独立业务来源",
             )
     all_refs = {r["source_document_no"] for r in data["payments"]}
+    def split(ref, status, amount):
+        parts = payment_parts[ref, status]
+        if parts and sum(parts.values()) == amount:
+            return parts
+        return {next(iter(parts)) if len(parts) == 1 else UNKNOWN: amount}
+
     flows = defaultdict(list)
     for ref, voucher in src["confirmed"].items():
         no, day = voucher["OrdersNum"], receipt_day(voucher)
         if voucher["TypeId"] == "Refund_Red_Reversal":
             continue
-        region = areas.get(no, UNKNOWN)
         amount = cents(voucher["Amount"])
-        flows[no].append((day, amount))
-        total("来源当期已确认凭证票面", region, day, amount)
+        distribution = split(ref, "CHECKED", amount)
+        region = next(iter(distribution)) if len(distribution) == 1 else UNKNOWN
+        for dep, value in distribution.items():
+            flows[no].append((day, value, dep))
+            total("来源当期已确认凭证票面", dep, day, value)
         parts = sorted(allocations[ref])
         target = by_id[matched[no]]["order_no"] if no in matched else None
         if sum(a for _, _, a in parts) == amount and all(n == target and d == day for n, d, _ in parts):
@@ -376,13 +394,15 @@ def compare(src, data, policy, today):
     # Mixed periods retain the amount and order number requiring financial confirmation.
     for no, order in src["orders"].items():
         paid = cents(order["AccountPaid"])
-        region = areas[no]
         entries = flows[no]
-        adjustment = paid - sum(v for _, v in entries)
-        dates = [day for day, _ in entries]
+        deps = {dep for _, _, dep in entries}
+        region = next(iter(deps)) if len(deps) == 1 else UNKNOWN
+        adjustment = paid - sum(v for _, v, _ in entries)
+        dates = [day for day, _, _ in entries]
+        for day, value, dep in entries:
+            total("来源已确认", dep, day, value)
         for label, start in periods.items():
             z = stats[label][region]
-            z["来源已确认"] += sum(v for day, v in entries if start <= day <= today)
             if not adjustment:
                 continue
             if not start or dates and min(dates) >= start and max(dates) <= today:
@@ -399,9 +419,11 @@ def compare(src, data, policy, today):
                 )
     for ref, voucher in src["pending"].items():
         no = voucher["OrdersNum"]
-        region = areas.get(no, UNKNOWN)
         expected = cents(voucher["Amount"])
-        total("来源待确认", region, receipt_day(voucher), expected)
+        distribution = split(ref, "RECEIVED", expected)
+        region = next(iter(distribution)) if len(distribution) == 1 else UNKNOWN
+        for dep, value in distribution.items():
+            total("来源待确认", dep, receipt_day(voucher), value)
         actual = pending.pop(ref, Counter())
         safe = (
             not actual
@@ -410,7 +432,7 @@ def compare(src, data, policy, today):
             and no not in historical
             and not any(matched[no] == oid for values in pending.values() for oid, _ in values)
         )
-        if actual != Counter({(matched.get(no), region): expected}) or (
+        if actual != Counter({(matched.get(no), dep): v for dep, v in distribution.items()}) or (
             expected and pending_dates[ref] != {receipt_day(voucher)}
         ):
             issue(
@@ -447,6 +469,9 @@ def compare(src, data, policy, today):
         draft_orders=draft_count,
         regions={period: {labels[r]: values for r, values in rows.items()} for period, rows in stats.items()},
         bindings=reference,
+        departments=departments,
+        review_orders=review_orders,
+        review_payments=review_payments,
         department_ids={label: i for i, label in labels.items() if i != UNKNOWN},
         receipt_count=len(src["pending"]) + len(src["confirmed"]) + src.get("cancelled_receipts", 0),
         issues=issues,
