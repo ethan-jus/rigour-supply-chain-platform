@@ -39,6 +39,13 @@ public class JdbcAnalyticsSourceSnapshotStore implements AnalyticsSourceSnapshot
 
     private static final Map<String, Definition> DATASETS =
             Map.of(
+                    "HR_EMPLOYEE_ASSIGNMENT",
+                    new Definition(
+                            "hr_employee_assignment",
+                            List.of("id", "tenant_id", "employee_code", "department_id", "effective_from", "effective_to"),
+                            false,
+                            false,
+                            "CONCAT(COUNT(*),':',COALESCE(SUM(CRC32(JSON_ARRAY(id,employee_code,department_id,effective_from,effective_to))),0))"),
                     "HR_DEPARTMENT",
                     new Definition(
                             """

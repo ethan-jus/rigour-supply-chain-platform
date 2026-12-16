@@ -1297,13 +1297,21 @@ class BiSupplyScopeIntegrationTest {
         productionMapper.refreshCityDimension(tenant);
         fact(1,"A","GZ",10,11,100); // frozen Hangzhou department, Guangzhou customer region
         fact(2,"B","GZ",20,11,200);
-        fact(3,"C","GZ",30,11,300);
-        fact(4,"B","CITY-BJ",20,11,400); // current fact/HR city cannot fill an unknown source city
+        fact(3,"C","CITY-JH",30,11,300);
+        fact(4,"B","CITY-BJ",20,11,400); // No assignment at this date: retain the published department.
         jdbc.update("INSERT INTO bi_source_order_order_sales_order(id,tenant_id,region_code,owner_employee_code) VALUES(1,?,'CITY-BJ','A'),(2,?,'HZ','B'),(3,?,'CITY-BJ','C'),(4,?,'UNMAPPED','B')",tenant,tenant,tenant,tenant);
         jdbc.update("UPDATE bi_order_authority SET attribution_state='REVIEW',department_id=NULL,department_path=JSON_ARRAY() WHERE tenant_id=? AND order_id IN(2,3,4)",tenant);
         jdbc.update("INSERT INTO bi_source_hr_hr_employee(id,tenant_id,employee_code,employee_name,employment_status,department_id,department_path) VALUES (1,?,'A','A','ACTIVE',20,JSON_ARRAY(1,20)),(2,?,'B','B','ACTIVE',30,JSON_ARRAY(1,30)),(3,?,'C','C','ACTIVE',40,JSON_ARRAY(40))",tenant,tenant,tenant);
         jdbc.update("INSERT INTO bi_sales_payment_fact(tenant_id,payment_id,order_id,payment_time,paid_amount,synced_time) VALUES(?,1,2,'2026-09-15',50,UTC_TIMESTAMP(6))",tenant);
         jdbc.update("INSERT INTO bi_sales_order_line_fact(tenant_id,order_id,order_line_id,order_date,synced_time) VALUES(?,2,1,'2026-08-01',UTC_TIMESTAMP(6))",tenant);
+        jdbc.update("UPDATE bi_source_order_order_sales_order SET order_date=IF(id=4,'2026-06-30','2026-08-01'),deleted=0 WHERE tenant_id=?",tenant);
+        jdbc.update("""
+                INSERT INTO bi_hr_employee_assignment(tenant_id,id,employee_code,department_id,effective_from,effective_to)
+                VALUES (?,1,'A',20,'2026-07-01',NULL),(?,2,'B',20,'2026-07-01','2026-08-01'),
+                       (?,3,'B',10,'2026-08-01',NULL),(?,4,'C',20,'2026-07-01',NULL),(?,5,'C',10,'2026-07-01',NULL),
+                       (?,6,'D',30,'2026-09-01','2026-10-01'),(?,7,'D',20,'2026-10-01',NULL)
+                """,tenant,tenant,tenant,tenant,tenant,tenant,tenant);
+        jdbc.update("INSERT INTO bi_source_order_order_payment_record(tenant_id,id,order_id,payment_owner_code,payment_owner_evidence,payment_owner_department_id,payment_time,deleted) VALUES(?,1,2,'D','snapshot',30,'2026-09-15',0)",tenant);
         for (int repeat=0;repeat<3;repeat++) {
             jdbc.update("UPDATE bi_source_hr_hr_employee SET department_id=?,department_path=JSON_ARRAY(1,?) WHERE tenant_id=?",repeat==0 ? 30 : 20,repeat==0 ? 30 : 20,tenant);
             productionMapper.clearCityDimension(tenant);
@@ -1311,10 +1319,19 @@ class BiSupplyScopeIntegrationTest {
             productionMapper.alignOperatingOrderCities(tenant);
             productionMapper.alignOperatingOrderLineCities(tenant);
             productionMapper.alignOperatingPaymentCities(tenant);
-            assertThat(jdbc.queryForList("SELECT region_code FROM bi_sales_order_fact WHERE tenant_id=? ORDER BY order_id",String.class,tenant)).containsExactly("CITY-HZ","CITY-HZ","CITY-BJ","UNKNOWN");
-            assertThat(jdbc.queryForObject("SELECT region_code FROM bi_sales_payment_fact WHERE tenant_id=?",String.class,tenant)).isEqualTo("CITY-HZ");
+            assertThat(jdbc.queryForList("SELECT region_code FROM bi_sales_order_fact WHERE tenant_id=? ORDER BY order_id",String.class,tenant)).containsExactly("CITY-HZ","CITY-HZ","CITY-JH","CITY-BJ");
+            assertThat(jdbc.queryForList("SELECT department_basis FROM bi_sales_order_fact WHERE tenant_id=? ORDER BY order_id",String.class,tenant)).containsExactly("FROZEN","ASSIGNMENT","REVIEW","REVIEW");
+            assertThat(jdbc.queryForObject("SELECT region_code FROM bi_sales_payment_fact WHERE tenant_id=?",String.class,tenant)).isEqualTo("CITY-JH");
             assertThat(jdbc.queryForObject("SELECT region_code FROM bi_sales_order_line_fact WHERE tenant_id=?",String.class,tenant)).isEqualTo("CITY-HZ");
         }
+        jdbc.update("UPDATE bi_source_order_order_payment_record SET payment_owner_department_id=20 WHERE tenant_id=?",tenant);
+        productionMapper.alignOperatingPaymentCities(tenant);
+        assertThat(jdbc.queryForMap("SELECT region_code,department_basis FROM bi_sales_payment_fact WHERE tenant_id=?",tenant))
+                .containsEntry("region_code","CITY-JH").containsEntry("department_basis","REVIEW");
+        jdbc.update("DELETE FROM bi_hr_employee_assignment WHERE tenant_id=?",tenant);
+        productionMapper.alignOperatingOrderCities(tenant);
+        assertThat(jdbc.queryForMap("SELECT performance_department_id,department_basis,region_code FROM bi_sales_order_fact WHERE tenant_id=? AND order_id=2",tenant))
+                .containsEntry("performance_department_id",10L).containsEntry("department_basis","REVIEW").containsEntry("region_code","CITY-HZ");
         assertThat(jdbc.queryForList("SELECT region_code FROM bi_source_order_order_sales_order WHERE tenant_id=? ORDER BY id",String.class,tenant)).containsExactly("CITY-BJ","HZ","CITY-BJ","UNMAPPED");
         assertThat(jdbc.queryForObject("SELECT SUM(payable_amount) FROM bi_sales_order_fact WHERE tenant_id=?",java.math.BigDecimal.class,tenant)).isEqualByComparingTo("1000");
         assertThat(jdbc.queryForObject("SELECT region_code FROM bi_order_authority WHERE tenant_id=? AND order_id=1",String.class,tenant)).isEqualTo("GZ");
@@ -1331,7 +1348,7 @@ class BiSupplyScopeIntegrationTest {
     }
 
     @Test
-    void frozenCitiesUseFrozenRegionsOnlyWhenDepartmentIsMissingAndAmbiguousCitiesRemainUnknown() {
+    void missingDepartmentEvidencePreservesPublishedCitiesEvenWhenSourceRegionDiffers() {
         department(1,null,"SALES","销售部");
         department(10,1L,"CITY-HZ","杭州市");
         department(20,1L,"CITY-BJ","北京市");
@@ -1347,7 +1364,7 @@ class BiSupplyScopeIntegrationTest {
         jdbc.update("INSERT INTO bi_source_order_order_sales_order(id,tenant_id,region_code) VALUES(1,?,'CITY-BJ'),(2,?,'CITY-BJ'),(3,?,'AMBIGUOUS')",tenant,tenant,tenant);
         productionMapper.alignOperatingOrderCities(tenant);
         assertThat(jdbc.queryForList("SELECT region_code FROM bi_sales_order_fact WHERE tenant_id=? ORDER BY order_id",String.class,tenant))
-                .containsExactly("CITY-HZ","OUTSIDE_CITY","UNKNOWN","UNKNOWN");
+                .containsExactly("CITY-HZ","OUTSIDE_CITY","CITY-HZ","CITY-HZ");
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -1408,7 +1425,7 @@ class BiSupplyScopeIntegrationTest {
         assertThat(original.get("owner_staff_name")).isNull();
         assertThat(original.get("collector_staff_code")).isEqualTo(collector);
         assertThat(original.get("collector_staff_name")).isEqualTo(collectorSnapshot);
-        assertThat(original.get("region_code")).isEqualTo("HZ");
+        assertThat(original.get("region_code")).isEqualTo("UNKNOWN");
         assertThat(original.get("payment_time")).isEqualTo(java.time.LocalDateTime.parse("2026-09-01T08:30:00"));
         assertThat((java.math.BigDecimal)original.get("paid_amount")).isEqualByComparingTo("125.375");
         var repository=new com.rigour.analytics.infrastructure.persistence.repository.MybatisPlusSupplyDashboardRepository(productionMapper,hrTargets());

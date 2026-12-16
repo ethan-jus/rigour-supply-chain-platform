@@ -174,19 +174,32 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
         var parties = new LinkedHashSet<UUID>();
         for (var row : rows) if (row.targetId != null) parties.add(uuid(row.targetId));
         var customers = internalCustomersByPartyId(tenant, parties);
+        // 只在核对列表提示地区差异，不改变订单映射或阻断业务员回款归属。
+        var areas = customers.isEmpty() ? Map.<SourceAreaKey, CustomerAreaEntity>of() : reviewAreas(tenant, connector);
         var result = new ArrayList<com.rigour.merchant.api.v1.model.CustomerSourceReviewModels.Review>();
         for (var row : rows) {
             if (customerSyncExcluded(row)) continue;
             var customer = row.targetId == null ? null : customers.get(uuid(row.targetId));
             String problem = customerMappingProblem(row, customer);
-            if (problem == null) continue;
+            var fields = jsonMap(row.sourceFieldsJson);
+            if (problem == null) {
+                var areaId = clean(value(fields, "clientArea"));
+                var area = areas.get(new SourceAreaKey(uuid(row.connectorId), areaId));
+                if (area == null || Objects.equals(area.areaCode, customer.getRegionCode())) continue;
+                result.add(new com.rigour.merchant.api.v1.model.CustomerSourceReviewModels.Review(
+                        uuid(row.connectorId), row.sourceObjectId, first(row.sourceCode, row.sourceObjectId),
+                        row.sourceName, value(fields, "staffName"), area.areaName, "CUSTOMER_REGION_MISMATCH",
+                        "订货宝地区 " + area.areaName + "（ID " + areaId + "）与客户归属地区 "
+                                + first(customer.getRegionName(), customer.getRegionCode()) + " 不一致，已保留原归属",
+                        row.revision == null ? 0 : row.revision));
+                continue;
+            }
             problem = switch (Objects.toString(row.resolutionErrorCode, "")) {
                 case "CUSTOMER_EMPLOYEE_MAPPING_REQUIRED" -> "业务员尚未关联本系统员工";
                 case "CUSTOMER_AREA_MAPPING_REQUIRED" -> "归属地区尚未关联本系统地区";
                 case "CUSTOMER_IDENTITY_REVIEW_REQUIRED", "CUSTOMER_IDENTITY_DUPLICATE" -> "存在同名客户，请核对是否同一客户";
                 default -> problem;
             };
-            var fields = jsonMap(row.sourceFieldsJson);
             boolean absentOwner = "CUSTOMER_EMPLOYEE_MAPPING_REQUIRED".equals(row.resolutionErrorCode)
                     && (clean(value(fields, "staffID")) == null || "0".equals(value(fields, "staffID")));
             if (absentOwner) problem = "订货宝客户未填写业务员，请在订货宝完善后同步客户";
@@ -195,6 +208,24 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
                     value(fields, "staffName"), first(value(fields,"clientAreaName"), value(fields,"clientCity")),
                     absentOwner ? "CUSTOMER_OWNER_REQUIRED" : Boolean.TRUE.equals(row.independentConfirmed) && "UNRESOLVED".equals(row.bindingStatus) ? "CUSTOMER_REVIEW_SAVED" : "CUSTOMER_IDENTITY_DUPLICATE".equals(row.resolutionErrorCode) ? "CUSTOMER_IDENTITY_REVIEW_REQUIRED" : first(row.resolutionErrorCode, "CUSTOMER_PROFILE_INCOMPLETE"),
                     problem, row.revision == null ? 0 : row.revision));
+        }
+        return result;
+    }
+
+    private record SourceAreaKey(UUID connector, String sourceAreaId) {}
+
+    private Map<SourceAreaKey, CustomerAreaEntity> reviewAreas(UUID tenant, UUID connector) {
+        var bindings = bindingMapper.selectList(Wrappers.<SourceBindingEntity>query()
+                .eq("tenant_id", bytes(tenant)).eq(connector != null, "connector_id", connector == null ? null : bytes(connector))
+                .eq("source_system", SOURCE_SYSTEM).eq("source_object_type", "CUSTOMER_AREA")
+                .eq("source_presence", "PRESENT").eq("binding_status", "RESOLVED")
+                .eq("deleted", 0).isNotNull("target_id"));
+        var areas = customerAreasById(tenant, bindings.stream().map(b -> uuid(b.targetId)).toList());
+        var result = new LinkedHashMap<SourceAreaKey, CustomerAreaEntity>();
+        for (var binding : bindings) {
+            var area = areas.get(uuid(binding.targetId));
+            if (area != null && "ACTIVE".equals(area.status))
+                result.put(new SourceAreaKey(uuid(binding.connectorId), binding.sourceObjectId), area);
         }
         return result;
     }
@@ -1014,10 +1045,8 @@ public class MybatisPlusCrmRepository implements CrmMasterDataStore, CrmCustomer
     }
 
     private void fillMissingCustomerRegion(UUID tenantId, UUID connectorId, byte[] partyId, SourceRecord record) {
-        responsibilities.fillMissingRegion(tenantId.toString(), partyId, value(record.sourceFields(), "clientAreaName"),
-                () -> customerAreaCode(tenantId,
-                sourceTarget(tenantId, connectorId, CrmMasterDataObjectType.CUSTOMER_AREA,
-                        value(record.sourceFields(), "clientArea"))));
+        responsibilities.fillMissingRegion(tenantId.toString(), partyId, connectorId.toString(),
+                value(record.sourceFields(), "clientArea"));
     }
 
     private void upsertInternalCustomer(

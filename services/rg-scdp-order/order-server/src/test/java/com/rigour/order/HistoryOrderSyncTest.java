@@ -104,7 +104,7 @@ class HistoryOrderSyncTest {
                         mock(OrderAttributionClient.class),
                         mock(
                                 com.rigour.order.application.port.out.OrderSalesPaymentRecordStore
-                                        .class), salesOrders);
+                                        .class), salesOrders, mock(com.rigour.order.infrastructure.persistence.repository.PaymentOwnerResolver.class));
     }
 
     javax.sql.DataSource dataSource() {

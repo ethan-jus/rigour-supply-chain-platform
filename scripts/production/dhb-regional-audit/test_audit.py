@@ -40,12 +40,14 @@ class AuditTest(unittest.TestCase):
                     payable_amount=Decimal("59.40"),
                     deleted=0,
                     attribution=None,
+                    performance_department=10,
                     region_code="sub",
                 )
             ],
             board=[
                 dict(
                     order_id=1,
+                    performance_department_id=10,
                     order_date=STAMP,
                     order_status_code="COMPLETED",
                     payable_amount=Decimal("59.40"),
@@ -83,12 +85,91 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(result["regions"]["本月"]["深圳战区"]["交易"], 5940)
 
     def test_missing_city_catalog_cannot_erase_both_sides_of_comparison(self):
+        self.policy["departments"] = self.result()["departments"]
         self.policy["bindings"] = self.result()["bindings"]
         self.data["cities"] = []
         result = self.result()
         self.assertIn("部门绑定丢失", {i["kind"] for i in result["issues"]})
         self.assertIn("交易归零", {i["kind"] for i in result["issues"]})
         self.assertEqual(result["regions"]["本年"]["深圳战区"]["来源交易"], 5940)
+
+    def test_cross_region_customer_does_not_move_order_or_replay(self):
+        self.data["cities"].append(
+            dict(department_id=81, department_path="[81,1]", city_name="西安战区", region_code="other")
+        )
+        self.data["areas"][0]["department_id"] = 81
+        self.assertFalse(self.result()["issues"])
+        self.data["orders"][0]["performance_department"] = None
+        result = self.result()
+        self.assertEqual(result["review_orders"], [DOC])
+        self.assertFalse(result["issues"])
+        self.assertEqual(result["regions"]["本月"]["深圳战区"]["来源交易"], 5940)
+        self.data["orders"][0]["performance_department"] = 81
+        issue = next(i for i in self.result()["issues"] if i["kind"] == "战区归属")
+        self.assertEqual(issue["action"], "BI")
+
+    def test_receipts_follow_payment_owner_separately_from_trade(self):
+        self.data["cities"].append(
+            dict(department_id=81, department_path="[81,1]", city_name="西安战区", region_code="other")
+        )
+        self.data["departments"] = [dict(department_id=82, department_path="[82,81,1]")]
+        self.order["AccountPaid"] = "5.00"
+        for i, status in enumerate(["CHECKED", "RECEIVED"], 1):
+            ref = "FR." + str(i)
+            self.src["confirmed" if i == 1 else "pending"][ref] = dict(
+                OrdersNum=DOC, Amount="5.00", ReceiptsDate="2026-12-08", TypeId="Offline"
+            )
+            fields = dict(order_id=1, payment_no=ref, source_document_no=ref,
+                          paid_amount=Decimal("5.00"), payment_status_code=status)
+            self.data["payments"].append(dict(id=i, deleted=0, performance_department=82, **fields))
+            self.data["cash"].append(dict(payment_id=i, reference_no=ref, region_code="other", performance_department_id=82,
+                                          cash_at=STAMP, **fields))
+        result = self.result()
+        self.assertFalse(result["issues"])
+        self.assertEqual(result["regions"]["本月"]["西安战区"]["来源已确认"], 500)
+        self.assertEqual(result["regions"]["本月"]["西安战区"]["来源待确认"], 500)
+        missing = self.data["cash"].pop(0)
+        result = self.result()
+        self.assertEqual(result["regions"]["本月"]["西安战区"]["已确认差"], -500)
+        self.assertIn("看板缺回款", {i["kind"] for i in result["issues"]})
+        self.data["cash"].insert(0, missing)
+        self.data["cash"][0]["region_code"] = "sub"
+        self.assertEqual(self.result()["issues"][0]["kind"], "回款归属")
+        self.data["payments"][0]["performance_department"] = None
+        self.assertEqual(self.result()["review_payments"], ["FR.1"])
+
+    def test_same_region_department_mismatch_only_refreshes_bi(self):
+        self.data["board"][0]["performance_department_id"] = 40
+        result = self.result()
+        self.assertEqual([(i["kind"], i["action"]) for i in result["issues"]], [("成交部门", "BI")])
+
+    def test_historical_void_only_locates_source_after_exact_review(self):
+        self.order["AccountPaid"] = "4.00"
+        self.src["confirmed"]["FR.1"] = dict(
+            OrdersNum=DOC, Amount="5.00", TypeId="Offline", ReceiptsDate="2026-12-08"
+        )
+        self.data["payments"] = [dict(deleted=1, source_document_no="FR.1", archived_department=10)]
+        self.policy["voucher_frames"] = {"FR.1": dict(
+            order=DOC, amount=500, type="Offline", day="2026-12-08", ledger_day="2026-12-08",
+            allocations=[], reason="核定作废",
+        )}
+        result = self.result()["regions"]["本月"]["深圳战区"]
+        self.assertEqual((result["来源已确认"], result["已确认"]), (400, 0))
+        self.src["confirmed"]["FR.1"]["Amount"] = "5.01"
+        self.assertEqual(self.result()["regions"]["本月"]["深圳战区"]["来源已确认"], 0)
+
+    def test_status_lag_keeps_source_and_actual_in_same_payment_department(self):
+        self.order["AccountPaid"] = "4.00"
+        self.src["confirmed"]["FR.1"] = dict(
+            OrdersNum=DOC, Amount="5.00", TypeId="Offline", ReceiptsDate="2026-12-08"
+        )
+        fields = dict(order_id=1, payment_no="P1", source_document_no="FR.1",
+                      paid_amount=Decimal("5.00"), payment_status_code="RECEIVED")
+        self.data["payments"] = [dict(id=1, deleted=0, performance_department=10, **fields)]
+        self.data["cash"] = [dict(payment_id=1, reference_no="FR.1", cash_at=STAMP,
+                                  performance_department_id=10, region_code="sub", **fields)]
+        result = self.result()["regions"]["本月"]["深圳战区"]
+        self.assertEqual((result["已确认差"], result["待确认差"]), (-400, 500))
 
     def test_identical_department_names_stay_separate(self):
         self.data["cities"].append(
@@ -145,8 +226,8 @@ class AuditTest(unittest.TestCase):
             "FR.1": dict(OrdersNum=DOC, Amount="5.00", ReceiptsDate="2026-11-30", TypeId="Offline")
         }
         result = self.result()
-        self.assertEqual(result["regions"]["本月"]["深圳战区"]["来源已确认"], 0)
-        self.assertEqual(result["regions"]["本年"]["深圳战区"]["来源已确认"], 400)
+        self.assertEqual(result["regions"]["本月"]["来源无明确战区"]["来源已确认"], 0)
+        self.assertEqual(result["regions"]["本年"]["来源无明确战区"]["来源已确认"], 400)
 
     def test_same_value_wrong_receipt_allocation_is_detected(self):
         self.order["AccountPaid"] = "5.00"

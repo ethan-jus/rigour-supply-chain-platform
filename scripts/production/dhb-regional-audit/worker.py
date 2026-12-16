@@ -12,7 +12,7 @@ from model import CN, compare
 from source import Source
 
 STATE = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/rigour-dhb-audit"))
-TABLES = ("orders", "history", "cash", "cities", "areas", "board", "payments", "work", "manual")
+TABLES = ("orders", "history", "cash", "cities", "departments", "areas", "board", "payments", "work", "manual")
 
 
 def encode(value):
@@ -143,7 +143,9 @@ def run(db):
         "select result from runs where refresh is not null order by finished desc limit 1"
     ).fetchone()
     if prior:
-        policy["bindings"] = json.loads(prior[0]).get("bindings", policy.get("bindings", {}))
+        last = json.loads(prior[0])
+        policy["bindings"] = last.get("bindings", policy.get("bindings", {}))
+        policy["departments"] = last.get("departments", {})
     result = compare(source, data, policy, datetime.now(CN).date().isoformat())
     started = (
         (job["started_at"] - timedelta(minutes=2))

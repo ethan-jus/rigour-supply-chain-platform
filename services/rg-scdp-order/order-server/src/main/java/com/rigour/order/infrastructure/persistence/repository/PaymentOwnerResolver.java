@@ -5,12 +5,14 @@ import com.rigour.shared.context.AuthorizationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
-/** 首次同步按客户当前主责冻结回款人；只补空值，已确认快照不会随客户变更漂移。 */
+/** 首次同步冻结客户主责，业绩部门取回款时的任职，已确认的快照不随调职改变。 */
 @Component
 public class PaymentOwnerResolver {
     private final JdbcTemplate jdbc;
     private final OrderAttributionClient owners;
-    public PaymentOwnerResolver(JdbcTemplate jdbc, OrderAttributionClient owners) {
+    private final OrderRegisterDepartmentWriter departments;
+    public PaymentOwnerResolver(JdbcTemplate jdbc, OrderAttributionClient owners, OrderRegisterDepartmentWriter departments) {
+        this.departments=departments;
         this.jdbc=jdbc; this.owners=owners;
     }
     public void requireStableBasis(String tenant,long id,Long customer,java.time.Instant at) {
@@ -34,8 +36,12 @@ public class PaymentOwnerResolver {
                     || owner.customerId() != ((Number) row.get("customer_id")).longValue()
                     || owner.employeeCode() == null || owner.employeeCode().isBlank()
                     || owner.employeeName() == null || owner.employeeName().isBlank()) return;
+            var assignment=departments.assignmentAt(tenant,owner.employeeCode(),instant(row.get("payment_time")));
+            String evidence=currentEvidence(owner)+(assignment==null ? "，回款时部门待核" : "，回款时任职#"+assignment.id());
             jdbc.update("UPDATE order_payment_record SET payment_owner_code=?,payment_owner_name=?,payment_owner_evidence=?,payment_owner_department_id=?,payment_owner_department_name=?,payment_owner_region_code=?,updated_time=?,revision=revision+1 WHERE tenant_id=? AND id=? AND customer_id=? AND payment_time=? AND payment_owner_evidence IS NULL AND deleted=0",
-                owner.employeeCode(),owner.employeeName(),currentEvidence(owner),owner.departmentId(),owner.departmentName(),owner.regionCode(),java.time.LocalDateTime.ofInstant(java.time.Instant.now(),java.time.ZoneOffset.UTC),tenant,id,row.get("customer_id"),row.get("payment_time"));
+                owner.employeeCode(),owner.employeeName(),evidence,
+                assignment==null ? null : assignment.departmentId(),
+                assignment==null ? null : assignment.departmentName(),owner.regionCode(),java.time.LocalDateTime.ofInstant(java.time.Instant.now(),java.time.ZoneOffset.UTC),tenant,id,row.get("customer_id"),row.get("payment_time"));
         } catch (RuntimeException failure) {
             org.slf4j.LoggerFactory.getLogger(getClass()).warn("回款归属暂无法核实，保留待确认 paymentId={} errorType={}",id,failure.getClass().getSimpleName());
         }

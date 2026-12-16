@@ -30,11 +30,14 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
     private final com.rigour.order.application.port.out.OrderSalesPaymentRecordStore payments;
     private final com.rigour.order.application.service.sales.OrderSalesOrderService salesOrders;
 
+    private final PaymentOwnerResolver paymentOwners;
+
     public JdbcOrderHistorySyncStore(
             JdbcTemplate jdbc,
             com.rigour.order.application.port.out.OrderAttributionClient owners,
             com.rigour.order.application.port.out.OrderSalesPaymentRecordStore payments,
-            com.rigour.order.application.service.sales.OrderSalesOrderService salesOrders) {
+            com.rigour.order.application.service.sales.OrderSalesOrderService salesOrders, PaymentOwnerResolver paymentOwners) {
+        this.paymentOwners = paymentOwners;
         this.jdbc = jdbc;
         this.owners = owners;
         this.payments = payments;
@@ -2043,7 +2046,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
         for (long id:ids) {
             if(row.get("employee_code")!=null && row.get("owner_evidence")!=null && row.get("owner_actor")!=null && !"SYSTEM".equals(row.get("owner_actor"))) {
                 jdbc.update("UPDATE order_payment_record SET payment_owner_code=?,payment_owner_name=?,payment_owner_evidence=?,updated_time=?,revision=revision+1 WHERE tenant_id=? AND id=? AND customer_id=? AND payment_time=? AND payment_owner_evidence IS NULL",row.get("employee_code"),row.get("employee_name"),"人工确认："+row.get("owner_evidence"),ts(Instant.now()),t,id,row.get("customer_id"),row.get("occurred_at"));
-            } else new PaymentOwnerResolver(jdbc,owners).resolve(t,id);
+            } else paymentOwners.resolve(t,id);
         }
     }
 

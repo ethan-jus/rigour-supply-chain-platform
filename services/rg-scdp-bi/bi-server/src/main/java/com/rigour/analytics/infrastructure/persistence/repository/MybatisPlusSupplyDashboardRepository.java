@@ -975,7 +975,7 @@ public class MybatisPlusSupplyDashboardRepository
         int affected =
                 mapper.upsertSalesOrderFactFromSource(
                         tenantId, localFrom, localTo, local(syncedAt));
-        // 来源地区与看板部门使用不同编码，须在事实写入事务内完成转换。
+        // 在事实写入事务内按成交时的员工部门归属业绩。
         affected += mapper.alignOperatingOrderCities(tenantId);
         return sourceResult("ORDER_SALES_ORDER", "销售订单", summary, affected);
     }

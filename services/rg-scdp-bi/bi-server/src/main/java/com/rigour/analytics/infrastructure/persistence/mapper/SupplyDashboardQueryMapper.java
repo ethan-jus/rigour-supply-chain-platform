@@ -5062,7 +5062,7 @@ INSERT INTO bi_sales_order_fact (
 SELECT o.tenant_id, o.id, o.order_no, COALESCE(o.source_system_code, 'MANUAL'), o.source_order_no,
        o.customer_id, COALESCE(o.customer_code_snapshot, c.customer_code),
        COALESCE(o.customer_name_snapshot, c.customer_name), c.customer_type_code, ct.type_name, c.status_code,
-       NULLIF(o.region_code, ''), ca.area_name,
+       'UNKNOWN', '销售归属待核对',
        IF(frozen.order_id IS NULL, NULLIF(o.owner_employee_code, ''), frozen.employee_code),
        IF(frozen.order_id IS NULL, COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name), frozen.employee_name),
        o.order_date, o.payment_time, o.shipment_time,
@@ -5202,7 +5202,7 @@ INSERT INTO bi_sales_order_line_fact (
 SELECT l.tenant_id, l.id, l.order_id, o.order_no, COALESCE(o.source_system_code, 'MANUAL'), o.source_order_no,
        o.customer_id, COALESCE(o.customer_code_snapshot, c.customer_code),
        COALESCE(o.customer_name_snapshot, c.customer_name), c.customer_type_code, ct.type_name, c.status_code,
-       NULLIF(o.region_code, ''), ca.area_name,
+       'UNKNOWN', '销售归属待核对',
        IF(frozen.order_id IS NULL, NULLIF(o.owner_employee_code, ''), frozen.employee_code),
        IF(frozen.order_id IS NULL, COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name), frozen.employee_name),
        o.order_date, o.payment_time, o.shipment_time,
@@ -5395,7 +5395,7 @@ SELECT p.tenant_id, p.id, p.payment_no, p.order_id, COALESCE(p.sales_order_no_sn
        COALESCE(p.customer_code_snapshot, o.customer_code_snapshot, c.customer_code),
        COALESCE(p.customer_name_snapshot, o.customer_name_snapshot, c.customer_name),
        c.customer_type_code, ct.type_name,
-       COALESCE(NULLIF(p.payment_owner_region_code,''),NULLIF(o.region_code, '')), ca.area_name,
+       'UNKNOWN', '销售归属待核对',
        """ + OWNER + "," + NAME + """
 ,
        p.collector_staff_code, p.collector_name_snapshot,
@@ -5456,9 +5456,7 @@ UPDATE bi_sales_order_fact o
 INNER JOIN bi_order_authority snapshot
   ON snapshot.tenant_id=o.tenant_id AND snapshot.order_id=o.order_id
  AND snapshot.attribution_state='FROZEN'
-   SET o.region_name=IF(o.region_code <=> snapshot.region_code,o.region_name,snapshot.region_code),
-       o.region_code=snapshot.region_code,
-       o.owner_staff_code=snapshot.employee_code,
+   SET o.owner_staff_code=snapshot.employee_code,
        o.owner_staff_name=snapshot.employee_name,
        o.synced_time=#{syncedAt},o.updated_time=#{syncedAt}
  WHERE o.tenant_id=#{tenantId}
@@ -5474,9 +5472,7 @@ UPDATE bi_sales_order_line_fact l
 INNER JOIN bi_order_authority snapshot
   ON snapshot.tenant_id=l.tenant_id AND snapshot.order_id=l.order_id
  AND snapshot.attribution_state='FROZEN'
-   SET l.region_name=IF(l.region_code <=> snapshot.region_code,l.region_name,snapshot.region_code),
-       l.region_code=snapshot.region_code,
-       l.owner_staff_code=snapshot.employee_code,
+   SET l.owner_staff_code=snapshot.employee_code,
        l.owner_staff_name=snapshot.employee_name,
        l.synced_time=#{syncedAt},l.updated_time=#{syncedAt}
  WHERE l.tenant_id=#{tenantId}
@@ -5490,43 +5486,35 @@ INNER JOIN bi_order_authority snapshot
     int alignPaymentOrderAttribution(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
 
-    /** 经营城市取订单冻结归属或原始订单地区，人员调动不重写历史城市。 */
+    /** 业绩按冻结部门或成交时唯一任职归属。缺证据时保留已发布的部门，不用客户地区推算。 */
     @Update("""
 UPDATE bi_sales_order_fact o
 LEFT JOIN bi_order_authority a ON a.tenant_id=o.tenant_id AND a.order_id=o.order_id
-LEFT JOIN bi_source_order_order_sales_order source_order
- ON source_order.tenant_id=o.tenant_id AND source_order.id=o.order_id
-LEFT JOIN bi_sales_contact_city_dim frozen_city ON frozen_city.tenant_id=o.tenant_id
  AND a.attribution_state='FROZEN'
- AND frozen_city.department_id=(
+LEFT JOIN (
+ SELECT s.tenant_id,s.id,MIN(h.department_id) AS department_id
+ FROM bi_source_order_order_sales_order s
+ JOIN bi_hr_employee_assignment h ON h.tenant_id=s.tenant_id COLLATE utf8mb4_general_ci
+  AND h.employee_code=s.owner_employee_code COLLATE utf8mb4_general_ci
+  AND h.effective_from<=s.order_date AND (h.effective_to IS NULL OR h.effective_to>s.order_date)
+ WHERE s.tenant_id=#{tenantId} AND s.deleted=0
+ GROUP BY s.tenant_id,s.id HAVING COUNT(*)=1
+) hist ON hist.tenant_id=o.tenant_id AND hist.id=o.order_id AND a.order_id IS NULL
+LEFT JOIN bi_source_hr_hr_department d ON d.tenant_id=o.tenant_id AND d.id=hist.department_id
+LEFT JOIN bi_sales_contact_city_dim city ON city.tenant_id=o.tenant_id
+ AND city.department_id=(
    SELECT candidate.department_id FROM bi_sales_contact_city_dim candidate
     WHERE candidate.tenant_id=o.tenant_id
-      AND (candidate.department_id=a.department_id
-           OR JSON_CONTAINS(a.department_path,CAST(candidate.department_id AS JSON)))
-    ORDER BY (candidate.department_id=a.department_id) DESC,JSON_LENGTH(candidate.department_path) DESC
+      AND (candidate.department_id=COALESCE(a.department_id,hist.department_id)
+           OR JSON_CONTAINS(IF(a.department_id IS NULL,d.department_path,a.department_path),CAST(candidate.department_id AS JSON)))
+    ORDER BY (candidate.department_id=COALESCE(a.department_id,hist.department_id)) DESC,JSON_LENGTH(candidate.department_path) DESC
     LIMIT 1)
-LEFT JOIN (
- SELECT tenant_id,source_code,MIN(region_code) AS region_code,MIN(city_name) AS city_name
- FROM (
-  SELECT tenant_id,region_code AS source_code,region_code,city_name FROM bi_sales_contact_city_dim
-  UNION
-  SELECT tenant_id,source_region_code AS source_code,region_code,city_name
-  FROM bi_sales_contact_city_dim WHERE source_region_code IS NOT NULL
-  UNION
-  SELECT c.tenant_id,area.area_code,c.region_code,c.city_name
-  FROM bi_sales_contact_city_dim c
-  JOIN bi_operating_area_department binding ON binding.tenant_id=UUID_TO_BIN(c.tenant_id) AND binding.department_id=c.department_id
-  JOIN bi_source_crm_crm_customer_area area ON area.tenant_id=binding.tenant_id
-   AND area.id=binding.area_id AND area.deleted=0 AND area.status='ACTIVE'
- ) city_codes
- GROUP BY tenant_id,source_code HAVING COUNT(*)=1
-) historical_city ON historical_city.tenant_id=o.tenant_id
- AND historical_city.source_code=CASE WHEN a.attribution_state='FROZEN' THEN a.region_code ELSE source_order.region_code END
- AND (COALESCE(a.attribution_state,'')<>'FROZEN' OR a.department_id IS NULL)
-SET o.region_code=COALESCE(frozen_city.region_code,historical_city.region_code,
-      CASE WHEN a.attribution_state='FROZEN' AND a.department_id IS NOT NULL THEN 'OUTSIDE_CITY' ELSE 'UNKNOWN' END),
-    o.region_name=COALESCE(frozen_city.city_name,historical_city.city_name,
-      CASE WHEN a.attribution_state='FROZEN' AND a.department_id IS NOT NULL THEN '非城市销售部门' ELSE '销售归属待核对' END)
+SET o.region_code=CASE WHEN COALESCE(a.department_id,hist.department_id) IS NULL THEN COALESCE(o.region_code,'UNKNOWN')
+                       ELSE COALESCE(city.region_code,'OUTSIDE_CITY') END,
+    o.region_name=CASE WHEN COALESCE(a.department_id,hist.department_id) IS NULL THEN COALESCE(o.region_name,'销售归属待核对')
+                       ELSE COALESCE(city.city_name,'非城市销售部门') END,
+    o.performance_department_id=COALESCE(a.department_id,hist.department_id,o.performance_department_id),
+    o.department_basis=CASE WHEN a.department_id IS NOT NULL THEN 'FROZEN' WHEN hist.department_id IS NOT NULL THEN 'ASSIGNMENT' ELSE 'REVIEW' END
 WHERE o.tenant_id=#{tenantId}
 """)
     int alignOperatingOrderCities(@Param("tenantId") String tenantId);
@@ -5538,8 +5526,35 @@ SET l.region_code=o.region_code,l.region_name=o.region_name WHERE l.tenant_id=#{
     int alignOperatingOrderLineCities(@Param("tenantId") String tenantId);
 
     @Update("""
-UPDATE bi_sales_payment_fact p LEFT JOIN bi_sales_order_fact o ON o.tenant_id=p.tenant_id AND o.order_id=p.order_id
-SET p.region_code=COALESCE(o.region_code,'UNKNOWN'),p.region_name=COALESCE(o.region_name,'销售归属待核对')
+UPDATE bi_sales_payment_fact p
+LEFT JOIN (
+ SELECT pay.tenant_id,pay.id,MIN(h.department_id) AS payment_owner_department_id
+ FROM bi_source_order_order_payment_record pay
+ LEFT JOIN bi_cash_application alloc ON alloc.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci AND alloc.id=pay.id
+ LEFT JOIN bi_cash_receipt receipt ON receipt.tenant_id=alloc.tenant_id AND receipt.id=UNHEX(alloc.cash_key)
+ JOIN bi_hr_employee_assignment h ON h.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci
+  AND h.employee_code=pay.payment_owner_code COLLATE utf8mb4_general_ci
+  AND h.effective_from<=COALESCE(receipt.cash_at,pay.payment_time)
+  AND (h.effective_to IS NULL OR h.effective_to>COALESCE(receipt.cash_at,pay.payment_time))
+ WHERE pay.tenant_id=#{tenantId} AND pay.deleted=0
+   AND NULLIF(TRIM(pay.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(pay.payment_owner_code),'') IS NOT NULL
+ GROUP BY pay.tenant_id,pay.id HAVING COUNT(*)=1 AND MIN(h.department_id)=MIN(pay.payment_owner_department_id)
+) r ON r.tenant_id=p.tenant_id AND r.id=p.payment_id
+LEFT JOIN bi_source_hr_hr_department d ON d.tenant_id=p.tenant_id AND d.id=r.payment_owner_department_id
+LEFT JOIN bi_sales_contact_city_dim city ON city.tenant_id=p.tenant_id
+ AND city.department_id=(
+   SELECT candidate.department_id FROM bi_sales_contact_city_dim candidate
+    WHERE candidate.tenant_id=p.tenant_id
+      AND (candidate.department_id=r.payment_owner_department_id
+           OR JSON_CONTAINS(d.department_path,CAST(candidate.department_id AS JSON)))
+    ORDER BY (candidate.department_id=r.payment_owner_department_id) DESC,JSON_LENGTH(candidate.department_path) DESC
+    LIMIT 1)
+SET p.region_code=CASE WHEN r.payment_owner_department_id IS NULL THEN COALESCE(p.region_code,'UNKNOWN')
+                       ELSE COALESCE(city.region_code,'OUTSIDE_CITY') END,
+    p.region_name=CASE WHEN r.payment_owner_department_id IS NULL THEN COALESCE(p.region_name,'销售归属待核对')
+                       ELSE COALESCE(city.city_name,'非城市销售部门') END,
+    p.performance_department_id=COALESCE(r.payment_owner_department_id,p.performance_department_id),
+    p.department_basis=IF(r.payment_owner_department_id IS NULL,'REVIEW','PAYMENT')
 WHERE p.tenant_id=#{tenantId}
 """)
     int alignOperatingPaymentCities(@Param("tenantId") String tenantId);
