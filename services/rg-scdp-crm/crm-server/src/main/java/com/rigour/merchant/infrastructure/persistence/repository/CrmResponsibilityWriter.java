@@ -27,9 +27,9 @@ public final class CrmResponsibilityWriter {
         return owner;
     }
 
-    /** 仅补空归属；同名有效地区须唯一，地区父链完整，已有地区不跟随员工调岗。 */
-    public void fillMissingRegion(String tenant, byte[] partyId, String sourceAreaName,
-            java.util.function.Supplier<String> mappedSourceRegion) {
+    /** 仅按同租户、同连接器绑定的订货宝地区 ID 补空，地区名称只用于展示。 */
+    public void fillMissingRegion(String tenant, byte[] partyId, String connector, String sourceAreaId) {
+        if (sourceAreaId == null || sourceAreaId.isBlank()) return;
         var customers = jdbc.queryForList("SELECT id,owner_employee_code,owner_employee_name_snapshot,region_code,revision"
                 + " FROM crm_customer WHERE tenant_id=? AND party_id=? AND deleted=0"
                 + " AND (region_code IS NULL OR TRIM(region_code)='') FOR UPDATE", tenant, partyId);
@@ -37,23 +37,24 @@ public final class CrmResponsibilityWriter {
             String code = (String)customer.get("owner_employee_code");
             if (code == null || code.isBlank()) continue;
             var owner = employees.owner(tenant, code);
-            if (owner == null || !owner.usable() || !code.equals(owner.code()) || owner.departmentId() == null
-                    || owner.departmentName() == null || owner.departmentName().isBlank()) continue;
-            // 跨城经营时，客户已绑定的来源地区优先于业务员所在城市。
-            String mapped = mappedSourceRegion.get();
-            List<Map<String, Object>> areas = List.of();
-            String reason = "归属地区为空，按订货宝已关联的经营归属地区补齐";
-            if (mapped != null && sourceAreaName != null && !sourceAreaName.isBlank()) {
-                areas = jdbc.queryForList("SELECT area_code,area_name FROM crm_customer_area WHERE tenant_id=UUID_TO_BIN(?)"
-                        + " AND area_code=? AND area_name=? AND status='ACTIVE' AND deleted=0", tenant, mapped, sourceAreaName.strip());
-            }
-            if (areas.isEmpty()) {
-                String department = owner.departmentName().strip();
-                String cityAlias = department.endsWith("市") ? department.substring(0, department.length() - 1) : department + "市";
-                areas = jdbc.queryForList("SELECT area_code,area_name FROM crm_customer_area WHERE tenant_id=UUID_TO_BIN(?)"
-                        + " AND area_name IN (?,?) AND status='ACTIVE' AND deleted=0", tenant, department, cityAlias);
-                reason = "归属地区为空，按业务员所属部门默认：" + department;
-            }
+            if (owner == null || !owner.usable() || !code.equals(owner.code())) continue;
+            var areas = jdbc.queryForList("""
+                    SELECT a.area_code,a.area_name FROM crm_source_binding b
+                    JOIN crm_customer_area a ON a.tenant_id=b.tenant_id AND a.id=b.target_id
+                      AND a.status='ACTIVE' AND a.deleted=0
+                    WHERE b.tenant_id=UUID_TO_BIN(?) AND b.connector_id=UUID_TO_BIN(?)
+                      AND b.source_system='DINGHUOBAO' AND b.source_object_type='CUSTOMER_AREA'
+                      AND b.source_object_id=? AND b.binding_status='RESOLVED'
+                      AND b.source_presence='PRESENT' AND b.deleted=0
+                      AND NOT EXISTS (
+                        SELECT 1 FROM crm_source_binding other
+                        WHERE other.tenant_id=b.tenant_id AND other.connector_id=b.connector_id
+                          AND other.source_system=b.source_system AND other.source_object_type='CUSTOMER'
+                          AND other.target_id=? AND other.primary_customer_source_id IS NOT NULL
+                          AND other.deleted=0 AND other.source_presence='PRESENT'
+                          AND COALESCE(TRIM(other.source_fields_json->>'$.clientArea'),'') COLLATE utf8mb4_general_ci
+                              <> b.source_object_id COLLATE utf8mb4_general_ci)
+                    """, tenant, connector, sourceAreaId.strip(), partyId);
             if (areas.size() != 1) continue;
             String region = (String)areas.getFirst().get("area_code"), next = region;
             var seen = new HashSet<String>();
@@ -73,7 +74,7 @@ public final class CrmResponsibilityWriter {
                     areas.getFirst().get("area_name"), tenant, id, customer.get("revision"));
             if (changed == 1) changed(tenant, id, code, (String)customer.get("owner_employee_name_snapshot"),
                     (String)customer.get("region_code"), code, (String)customer.get("owner_employee_name_snapshot"),
-                    region, "SYSTEM", "SYSTEM", reason, false);
+                    region, "SYSTEM", "SYSTEM", "归属地区为空，按订货宝地区 ID " + sourceAreaId.strip() + " 补齐", false);
         }
     }
 

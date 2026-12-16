@@ -16,13 +16,14 @@ import java.util.*;
 class CustomerSourceReviewTest {
     final UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
     final SourceBindingMapper bindings = mock(SourceBindingMapper.class);
+    final CustomerAreaMapper areas = mock(CustomerAreaMapper.class);
     final InternalCustomerMapper customers = mock(InternalCustomerMapper.class);
     final CustomerIdentityGuard identities = mock(CustomerIdentityGuard.class);
     final CrmDataScope scopes = mock(CrmDataScope.class);
     final MybatisPlusCrmRepository store =
             new MybatisPlusCrmRepository(
                     null,
-                    null,
+                    areas,
                     null,
                     null,
                     null,
@@ -160,6 +161,43 @@ class CustomerSourceReviewTest {
                         "deleted")
                 .doesNotContain("connector_id");
         verifyNoInteractions(identities);
+        verify(bindings, never()).update(any(), any());
+    }
+
+    @Test
+    void differingMappedAreaIsOnlyAReviewAndUsesTheCorrectConnector() {
+        source.connectorId = CrmUuidCodec.encode(connector);
+        source.sourceFieldsJson = "{\"clientArea\":\"44096\",\"clientAreaName\":\"旧名称\"}";
+        source.targetId = customer.getPartyId();
+        source.bindingStatus = "RESOLVED";
+        source.resolutionErrorCode = null;
+        customer.setRegionCode("WX");
+        customer.setRegionName("无锡市");
+        customer.setOwnerEmployeeCode("E1");
+        customer.setOwnerEmployeeNameSnapshot("业务员");
+        var local = new CustomerAreaEntity();
+        local.id = CrmUuidCodec.encode(UUID.randomUUID());
+        local.status = "ACTIVE";
+        local.areaName = "苏州市";
+        local.areaCode = "SZ";
+        var mapping = new SourceBindingEntity();
+        mapping.connectorId = source.connectorId;
+        mapping.sourceObjectId = "44096";
+        mapping.targetId = local.id;
+        when(customers.selectList(any())).thenReturn(List.of(customer));
+        when(areas.selectList(any())).thenReturn(List.of(local));
+        when(bindings.selectList(any())).thenReturn(List.of(source), List.of(mapping),
+                List.of(source), List.of(mapping), List.of(source), List.of(mapping));
+
+        var issue = store.customerReviews(tenant, null).getFirst();
+        assertThat(issue.issueCode()).isEqualTo("CUSTOMER_REGION_MISMATCH");
+        assertThat(issue.issueMessage()).contains("苏州市", "44096", "无锡市");
+        customer.setRegionCode("SZ");
+        assertThat(store.customerReviews(tenant, null)).isEmpty();
+        customer.setRegionCode("WX");
+        mapping.connectorId = CrmUuidCodec.encode(UUID.randomUUID());
+        assertThat(store.customerReviews(tenant, null)).isEmpty();
+        verify(customers, never()).update(any(), any());
         verify(bindings, never()).update(any(), any());
     }
 

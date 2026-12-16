@@ -80,15 +80,16 @@ class CrmApplicationTests {
     private com.rigour.merchant.application.port.out.AnalyticsSourceSnapshotStore sourceSnapshot;
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"西安市,西安市", "石家庄,石家庄市"})
-    void sourceSyncDefaultsMissingRegionFromEmployeeDepartmentAndPreservesExisting(String department, String areaName) {
+    @org.junit.jupiter.params.provider.CsvSource({"西安市,乌鲁木齐市", "石家庄,唐山市"})
+    void sourceSyncFillsFromAreaIdAndPreservesExisting(String department, String areaName) {
         UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
-        queryStore.createCustomerArea(tenant, "CITY", new CrmCustomerAreaCommand(areaName, null, "ACTIVE", 0, 1), actor);
+        seedHistoricalArea(tenant, connector, actor, "CITY", areaName);
+        queryStore.createCustomerArea(tenant, "EMP-CITY", new CrmCustomerAreaCommand(department, null, "ACTIVE", 0, 1), actor);
         org.mockito.Mockito.when(employeeClient.owner(tenant.toString(), "EMP-PRIMARY"))
                 .thenReturn(new com.rigour.merchant.application.port.out.CrmEmployeeClient.Owner(
                         "EMP-PRIMARY", "本系统员工", true, null, 1, 12L, department, List.of(), 1, 1));
         var type = CrmMasterDataObjectType.CUSTOMER;
-        var record = customerRecord("默认归属测试");
+        var record = customerRecordWithTypeArea("TYPE-1", "CITY");
         UUID run = start(tenant, connector, actor, type);
         finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, record));
         var first = jdbcTemplate.queryForMap("SELECT * FROM crm_customer WHERE tenant_id=?", tenant.toString());
@@ -112,21 +113,50 @@ class CrmApplicationTests {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"OTHER_TENANT", "AMBIGUOUS", "INACTIVE_PARENT"})
-    void defaultRegionRequiresUniqueActiveAreaInSameTenant(String problem) {
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"OTHER_TENANT", "NO_MAPPING", "INACTIVE_PARENT", "ABSENT"})
+    void regionRequiresPresentIdMappingAndActiveParentsInSameTenant(String problem) {
         UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
         UUID areaTenant = "OTHER_TENANT".equals(problem) ? UUID.randomUUID() : tenant;
         queryStore.createCustomerArea(areaTenant, "PARENT", new CrmCustomerAreaCommand("陕西省", null, "ACTIVE", 0, 1), actor);
-        queryStore.createCustomerArea(areaTenant, "CITY", new CrmCustomerAreaCommand("西安市", "PARENT", "ACTIVE", 0, 1), actor);
-        if ("AMBIGUOUS".equals(problem))
-            queryStore.createCustomerArea(tenant, "ALIAS", new CrmCustomerAreaCommand("西安", null, "ACTIVE", 0, 1), actor);
+        seedHistoricalArea(areaTenant, connector, actor, "CITY", "西安市");
+        jdbcTemplate.update("UPDATE crm_customer_area SET parent_area_code='PARENT' WHERE tenant_id=UUID_TO_BIN(?) AND area_code='CITY'", areaTenant.toString());
+        if ("ABSENT".equals(problem))
+            jdbcTemplate.update("UPDATE crm_source_binding SET source_presence='ABSENT' WHERE tenant_id=UUID_TO_BIN(?) AND source_object_id='CITY'", tenant.toString());
         if ("INACTIVE_PARENT".equals(problem)) jdbcTemplate.update("UPDATE crm_customer_area SET status='INACTIVE' WHERE tenant_id=UUID_TO_BIN(?) AND area_code='PARENT'", tenant.toString());
         org.mockito.Mockito.when(employeeClient.owner(tenant.toString(), "EMP-PRIMARY"))
                 .thenReturn(new com.rigour.merchant.application.port.out.CrmEmployeeClient.Owner(
                         "EMP-PRIMARY", "本系统员工", true, null, 1, 12L, "西安市", List.of(), 1, 1));
         var type = CrmMasterDataObjectType.CUSTOMER; UUID run = start(tenant, connector, actor, type);
-        finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, customerRecord("地区暂不可选")));
+        finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, customerRecordWithTypeArea("TYPE-1", "NO_MAPPING".equals(problem) ? "UNKNOWN" : "CITY")));
         assertThat(jdbcTemplate.queryForObject("SELECT region_code FROM crm_customer WHERE tenant_id=?", String.class, tenant.toString())).isNull();
+    }
+
+    @Test
+    void mergedCustomerWithDifferentSourceAreaIdsStaysUnassignedOnReplay() {
+        UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
+        seedHistoricalArea(tenant, connector, actor, "44096", "苏州市");
+        seedHistoricalArea(tenant, connector, actor, "44947", "无锡市");
+        var record = customerRecordWithTypeArea("TYPE-1", "44096");
+        var type = CrmMasterDataObjectType.CUSTOMER;
+        var run = start(tenant, connector, actor, type);
+        finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, record));
+        jdbcTemplate.update("UPDATE crm_customer SET region_code=NULL,region_name=NULL WHERE tenant_id=?", tenant.toString());
+        jdbcTemplate.update("""
+                INSERT INTO crm_source_binding(id,tenant_id,connector_id,source_system,source_object_type,
+                    source_object_id,target_type,target_id,binding_status,primary_customer_source_id,
+                    source_fields_json,source_payload_hash,synced_at,created_time,updated_time)
+                VALUES(UUID_TO_BIN(?),UUID_TO_BIN(?),UUID_TO_BIN(?),'DINGHUOBAO','CUSTOMER',
+                    'SECONDARY','PARTY',?,'RESOLVED',?,JSON_OBJECT('clientArea','44947'),REPEAT('0',64),
+                    UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))
+                """, UUID.randomUUID().toString(), tenant.toString(), connector.toString(),
+                customerTargetId(tenant, connector), record.sourceId());
+        org.mockito.Mockito.when(employeeClient.owner(tenant.toString(), "EMP-PRIMARY"))
+                .thenReturn(new com.rigour.merchant.application.port.out.CrmEmployeeClient.Owner(
+                        "EMP-PRIMARY", "本系统员工", true, null, 1, 34L, "无锡市", List.of(), 1, 1));
+        run = start(tenant, connector, actor, type);
+        finish(tenant, connector, run, type, store.importRecord(tenant, connector, run, type, record));
+        assertThat(jdbcTemplate.queryForObject("SELECT region_code FROM crm_customer WHERE tenant_id=?",
+                String.class, tenant.toString())).isNull();
     }
 
     @Test
@@ -1434,11 +1464,11 @@ SELECT COUNT(*) FROM crm_contact c
     }
 
     @Test
-    void customerSyncStillRequiresEmployeeButDoesNotTakeRegionFromSource() {
+    void customerSyncStillRequiresEmployeeAndPreservesLocalRegionWhenAreaIsUnmapped() {
         UUID tenant = UUID.randomUUID(), connector = UUID.randomUUID(), actor = UUID.randomUUID();
         var type = CrmMasterDataObjectType.CUSTOMER;
         UUID run = start(tenant, connector, actor, type);
-        var good = customerRecord("本系统关联客户");
+        var good = customerRecordWithTypeArea("TYPE-1", "UNKNOWN");
         var fields = new LinkedHashMap<String,Object>(good.sourceFields());
         fields.put("_employeeBySourceId", Map.of());
         var unresolvedEmployee = new SourceRecord(good.sourceId(), good.sourceCode(), good.sourceName(), good.sourceStatus(), good.sourceCreatedAt(), good.sourceUpdatedAt(), fields);
