@@ -43,21 +43,32 @@ public class JdbcSalesVoiceProfileRepository implements SalesVoiceProfileReposit
                 WHERE tenant_id=? AND sales_profile_id=? AND status IN ('QUEUED','PROCESSING','RETRYING')
                 """, bin(tenant),bin(profile));
     }
-    private static final String PENDING = """
-            SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,c.model,
-                (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id) registry_version
+    private static final String PENDING_KEYS = """
+            SELECT c.tenant_id,c.visit_id,COALESCE(r.revision,0) registry_version
             FROM sales_visit_speaker_context c
-            WHERE c.version>0 AND (c.speaker_match_revision<3 OR c.voice_registry_version IS NULL OR c.voice_registry_version<>
-                (SELECT COALESCE(SUM(p.revision),0) FROM sales_voice_profile p WHERE p.tenant_id=c.tenant_id))
+            LEFT JOIN (
+                SELECT tenant_id,SUM(revision) revision FROM sales_voice_profile GROUP BY tenant_id
+            ) r ON r.tenant_id=c.tenant_id
+            WHERE c.version>0 AND (c.speaker_match_revision<3 OR c.voice_registry_version IS NULL
+                OR c.voice_registry_version<>COALESCE(r.revision,0))
+            """;
+
+    // Keep profiles_json out of MySQL filesort. A single visit can exceed the sort buffer.
+    private static final String LOAD_PROFILES = """
+            SELECT c.tenant_id,c.visit_id,c.version,c.profiles_json,c.model,p.registry_version
+            FROM (%s) p
+            JOIN sales_visit_speaker_context c ON c.tenant_id=p.tenant_id AND c.visit_id=p.visit_id
             """;
 
     void identifyVisit(UUID tenant, UUID visit) {
-        identify(jdbc.queryForList(PENDING + " AND c.tenant_id=? AND c.visit_id=?", bin(tenant), bin(visit)));
+        String keys = PENDING_KEYS + " AND c.tenant_id=? AND c.visit_id=?";
+        identify(jdbc.queryForList(LOAD_PROFILES.formatted(keys), bin(tenant), bin(visit)));
     }
 
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=10000)
     public void identifyVisits() {
-        identify(jdbc.queryForList(PENDING + " ORDER BY c.updated_at LIMIT 25"));
+        String keys = PENDING_KEYS + " ORDER BY c.updated_at,c.tenant_id,c.visit_id LIMIT 25";
+        identify(jdbc.queryForList(LOAD_PROFILES.formatted(keys)));
     }
 
     private void identify(java.util.List<java.util.Map<String,Object>> candidates) {

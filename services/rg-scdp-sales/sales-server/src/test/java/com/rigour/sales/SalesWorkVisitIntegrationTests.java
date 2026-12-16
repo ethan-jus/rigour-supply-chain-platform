@@ -191,6 +191,28 @@ class SalesWorkVisitIntegrationTests {
     @Autowired private com.rigour.sales.api.InternalStoreHistoryController historyEndpoint;
 
     @Test
+    @org.springframework.transaction.annotation.Transactional
+    void speakerBatchSortsOnlyKeysBeforeLoadingLargeProfiles() {
+        jdbc.update("DELETE FROM sales_visit_speaker_context");
+        var voices = new com.rigour.sales.infrastructure.persistence.JdbcSalesVoiceProfileRepository(
+                jdbc, new tools.jackson.databind.ObjectMapper());
+        // One real-sized profile exceeds the default MySQL 8.4 sort buffer (256 KiB).
+        String large = "[{\"id\":1,\"embedding\":[1.0],\"samples\":[[" + "0.1,".repeat(25000) + "1.0]]}]";
+        for (int i = 26; i >= 1; i--) {
+            jdbc.update("""
+                    INSERT INTO sales_visit_speaker_context(tenant_id,visit_id,version,profiles_json,model,updated_at)
+                    VALUES(?,?,1,?,'test','2026-01-01')
+                    """, bin(tenantId), bin(new UUID(0, i)), i == 1 ? large : "[]");
+        }
+        voices.identifyVisits();
+        String pending = "SELECT COUNT(*) FROM sales_visit_speaker_context WHERE tenant_id=? AND voice_registry_version IS NULL";
+        assertThat(count(pending, tenantId)).isEqualTo(1);
+        assertThat(count(pending + " AND visit_id=?", tenantId, new UUID(0, 26))).isEqualTo(1);
+        voices.identifyVisits();
+        assertThat(count(pending, tenantId)).isZero();
+    }
+
+    @Test
     void crmHistoryUsesLiveSalesResultCountsAndScopedAttachments() {
         var id=UUID.randomUUID();var second=UUID.randomUUID();var attachment=UUID.randomUUID();
         jdbc.update("UPDATE sales_profile SET employee_id=NULL,platform_user_id=?,hr_employee_id=755,hr_employee_code='H755' WHERE tenant_id=? AND id=?",bin(userId),bin(tenantId),bin(profileId));
