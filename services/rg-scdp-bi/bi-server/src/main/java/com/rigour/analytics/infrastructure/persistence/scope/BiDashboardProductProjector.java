@@ -8,7 +8,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 
-/** 看板商品预计算：整批替换，历史修正/删除也重算；失败保留上一个完整版本。 */
+/** 看板商品预计算：输入变化时整批替换，历史修正/删除也重算；失败保留上一个完整版本。 */
 @Component
 public class BiDashboardProductProjector {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -55,8 +55,34 @@ public class BiDashboardProductProjector {
         }
     }
 
+    // 三张事实表的 updated_time 均由 MySQL ON UPDATE 维护。使用同一数据库时钟，
+    // 不用外部订单日期判断历史修正。每日核对及手工刷新始终重算。
     @Transactional
-    public long refresh(String tenant, long runId, Instant syncedAt) {
+    public long refresh(String tenant, long runId, Instant syncedAt, boolean incremental) {
+        LocalDateTime started = jdbc.queryForObject("SELECT CURRENT_TIMESTAMP(6)", LocalDateTime.class);
+        if (incremental && Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM bi_dashboard_product_snapshot s
+                  JOIN bi_source_snapshot_checkpoint c ON c.tenant_id=s.tenant_id
+                    AND c.dataset='DASHBOARD_ALLOCATIONS' AND c.source_version=TRIM(CAST(s.run_id AS CHAR(32)))
+                  WHERE s.tenant_id=? AND c.projected_at<?
+                    AND s.order_product_count=(SELECT COUNT(*) FROM bi_dashboard_order_product WHERE tenant_id=s.tenant_id)
+                    AND s.payment_product_count=(SELECT COUNT(*) FROM bi_dashboard_payment_product WHERE tenant_id=s.tenant_id)
+                    AND NOT EXISTS (SELECT 1 FROM bi_sales_order_fact WHERE tenant_id=s.tenant_id AND updated_time>=c.projected_at)
+                    AND NOT EXISTS (SELECT 1 FROM bi_sales_order_line_fact WHERE tenant_id=s.tenant_id AND updated_time>=c.projected_at)
+                    AND NOT EXISTS (SELECT 1 FROM bi_sales_payment_fact WHERE tenant_id=s.tenant_id AND updated_time>=c.projected_at))
+                """, Boolean.class, tenant, started))) {
+            return 0;
+        }
+        long written = rebuild(tenant, runId, syncedAt);
+        jdbc.update("""
+                INSERT INTO bi_source_snapshot_checkpoint(tenant_id,dataset,source_version,projected_at)
+                VALUES(?,'DASHBOARD_ALLOCATIONS',?,?)
+                ON DUPLICATE KEY UPDATE source_version=VALUES(source_version),projected_at=VALUES(projected_at)
+                """, tenant, Long.toString(runId), started);
+        return written;
+    }
+
+    private long rebuild(String tenant, long runId, Instant syncedAt) {
         queryCache.changed(tenant);
         var at = LocalDateTime.ofInstant(syncedAt, ZoneOffset.UTC);
         jdbc.update("DELETE FROM bi_dashboard_customer_history WHERE tenant_id=?", tenant);

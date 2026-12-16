@@ -781,8 +781,8 @@ public class MybatisPlusSupplyDashboardRepository
     private com.rigour.analytics.infrastructure.persistence.scope.BiDashboardProductProjector dashboardProducts;
 
     @Override
-    public long refreshDashboardProductFacts(String tenant, long runId, Instant syncedAt) {
-        return dashboardProducts.refresh(tenant, runId, syncedAt);
+    public long refreshDashboardProductFacts(String tenant, long runId, Instant syncedAt, boolean incremental) {
+        return dashboardProducts.refresh(tenant, runId, syncedAt, incremental);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -882,6 +882,17 @@ public class MybatisPlusSupplyDashboardRepository
     }
 
     @Override
+    public boolean scheduledTargetMissing(String tenantId, String sourceCode, Instant from) {
+        // 经营城市、冻结归属和撤单是转换后的结果。日间只补窗口外漏行，完整核对留给每日批次。
+        return switch (sourceCode) {
+            case "ORDER_SALES_ORDER" -> getBaseMapper().missingOrder(tenantId, local(from));
+            case "ORDER_SALES_ORDER_LINE" -> getBaseMapper().missingOrderLine(tenantId, local(from));
+            case "ORDER_PAYMENT_RECORD" -> getBaseMapper().missingPayment(tenantId, local(from));
+            default -> refreshTargetNeedsBackfill(tenantId, sourceCode);
+        };
+    }
+
+    @Override
     public boolean refreshTargetNeedsBackfill(String tenantId, String sourceCode) {
         SupplyDashboardQueryMapper mapper = getBaseMapper();
         return switch (sourceCode) {
@@ -942,8 +953,8 @@ public class MybatisPlusSupplyDashboardRepository
         int affected =
                 mapper.upsertCustomerDimFromSource(tenantId, localFrom, localTo, localSyncedAt);
         affected += mapper.backfillCustomerContactSnapshots(tenantId, localSyncedAt);
-        // 当前属性全量替换，包含历史补录/清空；与客户主投影共用事务，失败不会留下半份快照。
-        mapper.clearCustomerAttributes(tenantId);
+        // 仅移除上游消失的属性，保留历史补录及清空。
+        mapper.removeMissingCustomerAttributes(tenantId);
         affected += mapper.refreshCustomerAttributes(tenantId, localSyncedAt);
         mapper.completeCustomerAttributes(tenantId, localSyncedAt);
         // 销售部城市目录每小时同步，包含零成交城市，独立于销售拜访。

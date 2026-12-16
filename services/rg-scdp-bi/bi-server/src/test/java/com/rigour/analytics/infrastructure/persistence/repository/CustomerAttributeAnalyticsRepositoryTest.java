@@ -70,7 +70,7 @@ class CustomerAttributeAnalyticsRepositoryTest {
         try (var session = new SqlSessionFactoryBuilder().build(config).openSession(true)) {
             var mapper = session.getMapper(SupplyDashboardQueryMapper.class);
             var synced = LocalDateTime.parse("2026-09-15T00:00:00");
-            mapper.clearCustomerAttributes("T");
+            mapper.removeMissingCustomerAttributes("T");
             assertThat(mapper.refreshCustomerAttributes("T", synced)).isEqualTo(3);
             mapper.completeCustomerAttributes("T", synced);
             assertThat(store.read("T", from, to, "BJ", "E1").sources())
@@ -105,7 +105,7 @@ class CustomerAttributeAnalyticsRepositoryTest {
                         + " tenant_id='T' AND id=1");
             jdbc.update(
                     "UPDATE bi_source_crm_crm_customer SET deleted=1 WHERE tenant_id='T' AND id=2");
-            mapper.clearCustomerAttributes("T");
+            mapper.removeMissingCustomerAttributes("T");
             mapper.refreshCustomerAttributes("T", synced.plusMinutes(1));
             mapper.completeCustomerAttributes("T", synced.plusMinutes(1));
             assertThat(store.read("T", from, to, "BJ", "E1").sources())

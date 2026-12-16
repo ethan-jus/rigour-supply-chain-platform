@@ -86,7 +86,7 @@ public class BiSourceSnapshotProjector {
             changed = true;
             String expected =
                     d.binaryTenant() ? tenant.replace("-", "").toUpperCase(Locale.ROOT) : tenant;
-            mapper.clearDataset(tenant, d.code());
+            Object previousKey = null;
             Set<String> columns =
                     new HashSet<>(d.columns().stream().map(BiSourceDatasets.Column::name).toList());
             String cursor = "";
@@ -122,9 +122,13 @@ public class BiSourceSnapshotProjector {
                                         ? null
                                         : col.binary() ? HexFormat.of().parseHex(value) : value);
                     }
+                    if (!d.binaryKey()) values.put("id", new java.math.BigInteger(next));
                     batch.add(values);
                 }
+                Object lastKey = batch.size() < 1000 ? null : batch.getLast().get("id");
+                mapper.removeMissing(tenant, d.code(), previousKey, lastKey, batch);
                 if (!batch.isEmpty()) mapper.insertRows(d.code(), batch);
+                previousKey = lastKey;
                 rowCount += batch.size();
                 if (page.items().size() < 1000) break;
             }

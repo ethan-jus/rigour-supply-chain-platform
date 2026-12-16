@@ -14,12 +14,18 @@ public final class BiSourceSnapshotSql {
                 .orElseThrow(() -> new IllegalArgumentException("未知 BI 源数据集"));
     }
 
-    public static String clear(Map<String, Object> parameters) {
+    // 上游按主键严格递增。按页清除缺失的键，最后一页同时覆盖尾部和空集。
+    public static String removeMissing(Map<String, Object> parameters) {
         var d = dataset(parameters);
-        return "DELETE FROM "
-                + d.table()
-                + " WHERE tenant_id="
-                + (d.binaryTenant() ? "UUID_TO_BIN(#{tenant})" : "#{tenant}");
+        String tenant = d.binaryTenant() ? "UUID_TO_BIN(#{tenant})" : "#{tenant}";
+        String sql = "DELETE FROM " + d.table() + " WHERE tenant_id=" + tenant;
+        if (parameters.get("previous") != null) sql += " AND id &gt; #{previous}";
+        if (parameters.get("last") != null) sql += " AND id &lt;= #{last}";
+        if (!((List<?>) parameters.get("rows")).isEmpty()) {
+            sql += " AND id NOT IN <foreach collection='rows' item='row' open='(' separator=',' close=')'>"
+                    + "#{row.id}</foreach>";
+        }
+        return "<script>" + sql + "</script>";
     }
 
     public static String insert(Map<String, Object> parameters) {
@@ -34,6 +40,11 @@ public final class BiSourceSnapshotSql {
                 d.columns().stream()
                         .map(c -> "#{row." + c.name() + "}")
                         .collect(Collectors.joining(","));
+        String updates = d.columns().stream()
+                .map(BiSourceDatasets.Column::name)
+                .filter(name -> !name.equals("tenant_id") && !name.equals("id"))
+                .map(name -> name + "=VALUES(" + name + ")")
+                .collect(Collectors.joining(","));
         return "<script>INSERT INTO "
                 + d.table()
                 + " ("
@@ -41,6 +52,6 @@ public final class BiSourceSnapshotSql {
                 + ") VALUES "
                 + "<foreach collection='rows' item='row' separator=','>("
                 + values
-                + ")</foreach></script>";
+                + ")</foreach> ON DUPLICATE KEY UPDATE " + updates + "</script>";
     }
 }

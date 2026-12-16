@@ -554,6 +554,31 @@ class SupplyDashboardQueryServiceTest {
     }
 
     @Test
+    void scheduledCheckUsesShanghaiBoundaryAndRetriesFailureBeforeReturningToIncremental() {
+        FakeStore store = new FakeStore();
+        String tenant = TENANT_ID.toString();
+        Instant boundary = Instant.parse("2026-08-25T19:00:00Z");
+        var before = new SupplyDashboardRefreshService(
+                store, employeeStore(), contactStore(), Clock.fixed(boundary.minusSeconds(1), ZoneOffset.UTC),
+                true, Duration.ofHours(2), Duration.ofMinutes(55));
+        var after = new SupplyDashboardRefreshService(
+                store, employeeStore(), contactStore(), Clock.fixed(boundary, ZoneOffset.UTC),
+                true, Duration.ofHours(2), Duration.ofMinutes(55));
+        before.refreshConfiguredTenant(tenant);
+        assertThat(store.orderFrom).isEqualTo(Instant.EPOCH);
+        before.refreshConfiguredTenant(tenant);
+        assertThat(store.orderFrom).isEqualTo(boundary.minusSeconds(21 + 7200));
+        store.failingSources.add("CRM_CUSTOMER");
+        assertThat(after.refreshConfiguredTenant(tenant).statusCode()).isEqualTo("FAILED");
+        assertThat(store.orderFrom).isEqualTo(Instant.EPOCH);
+        store.failingSources.clear();
+        assertThat(after.refreshConfiguredTenant(tenant).statusCode()).isEqualTo("SUCCESS");
+        assertThat(store.orderFrom).isEqualTo(Instant.EPOCH);
+        after.refreshConfiguredTenant(tenant);
+        assertThat(store.orderFrom).isEqualTo(boundary.minusSeconds(20 + 7200));
+    }
+
+    @Test
     void refreshContinuesOtherSourcesWhenOneSourceFails() {
         FakeStore store = new FakeStore();
         store.failingSources.add("CRM_CUSTOMER");
@@ -1374,7 +1399,7 @@ class SupplyDashboardQueryServiceTest {
         }
 
         @Override
-        public long refreshDashboardProductFacts(String tenantId, long runId, Instant syncedAt) {
+        public long refreshDashboardProductFacts(String tenantId, long runId, Instant syncedAt, boolean incremental) {
             return 0;
         }
 

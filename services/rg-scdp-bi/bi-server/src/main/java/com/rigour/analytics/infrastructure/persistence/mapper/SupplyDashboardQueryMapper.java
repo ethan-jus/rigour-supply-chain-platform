@@ -78,8 +78,41 @@ SELECT <choose><when test="city">region_code</when><otherwise>owner_staff_code</
     @Insert(com.rigour.analytics.infrastructure.persistence.scope.OperatingCitySql.INSERT)
     int insertOperatingCities(@Param("tenantId") String tenantId);
 
-    @Delete("DELETE FROM bi_customer_attribute_current WHERE tenant_id = #{tenantId}")
-    int clearCustomerAttributes(@Param("tenantId") String tenantId);
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM bi_source_order_order_sales_order o
+              WHERE o.tenant_id=#{tenantId} AND o.updated_time<=#{from} AND o.order_date IS NOT NULL
+                AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
+                AND NOT EXISTS (SELECT 1 FROM bi_sales_order_fact f
+                    WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0))
+            """)
+    boolean missingOrder(@Param("tenantId") String tenantId, @Param("from") LocalDateTime from);
+
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM bi_source_order_order_sales_order_line l
+              JOIN bi_source_order_order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id
+              WHERE l.tenant_id=#{tenantId} AND l.updated_time<=#{from} AND o.updated_time<=#{from}
+                AND l.deleted=0 AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
+                AND NOT EXISTS (SELECT 1 FROM bi_sales_order_line_fact f
+                    WHERE f.tenant_id=l.tenant_id AND f.order_line_id=l.id AND f.deleted=0))
+            """)
+    boolean missingOrderLine(@Param("tenantId") String tenantId, @Param("from") LocalDateTime from);
+
+    @Select("""
+            SELECT EXISTS (SELECT 1 FROM bi_source_order_order_payment_record p
+              LEFT JOIN bi_source_order_order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+              WHERE p.tenant_id=#{tenantId} AND p.updated_time<=#{from} AND p.deleted=0
+                AND (o.id IS NULL OR (o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')))
+                AND NOT EXISTS (SELECT 1 FROM bi_sales_payment_fact f
+                    WHERE f.tenant_id=p.tenant_id AND f.payment_id=p.id AND f.deleted=0))
+            """)
+    boolean missingPayment(@Param("tenantId") String tenantId, @Param("from") LocalDateTime from);
+
+    @Delete("""
+            DELETE FROM bi_customer_attribute_current WHERE tenant_id=#{tenantId}
+              AND NOT EXISTS (SELECT 1 FROM bi_source_crm_crm_customer c
+                WHERE c.tenant_id=#{tenantId} AND c.id=bi_customer_attribute_current.customer_id AND c.deleted=0)
+            """)
+    int removeMissingCustomerAttributes(@Param("tenantId") String tenantId);
 
     @Insert(
             """
@@ -88,6 +121,11 @@ SELECT <choose><when test="city">region_code</when><otherwise>owner_staff_code</
             SELECT tenant_id, id, NULLIF(TRIM(customer_source_name), ''),
                    NULLIF(TRIM(business_category_name), ''), #{syncedAt}
               FROM bi_source_crm_crm_customer WHERE tenant_id = #{tenantId} AND deleted = 0
+            ON DUPLICATE KEY UPDATE
+                synced_time=CASE WHEN COALESCE(bi_customer_attribute_current.customer_source_name,'')=COALESCE(VALUES(customer_source_name),'')
+                    AND COALESCE(bi_customer_attribute_current.business_category_name,'')=COALESCE(VALUES(business_category_name),'')
+                    THEN bi_customer_attribute_current.synced_time ELSE VALUES(synced_time) END,
+                customer_source_name=VALUES(customer_source_name),business_category_name=VALUES(business_category_name)
             """)
     int refreshCustomerAttributes(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
@@ -4810,10 +4848,12 @@ ON DUPLICATE KEY UPDATE
     customer_type_name = VALUES(customer_type_name),
     status_code = VALUES(status_code),
     payment_term_days = VALUES(payment_term_days),
+    synced_time = IF(bi_customer_dim.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_customer_dim.deleted <=> VALUES(deleted), bi_customer_dim.synced_time, VALUES(synced_time)),
+    updated_time = IF(bi_customer_dim.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_customer_dim.deleted <=> VALUES(deleted), bi_customer_dim.updated_time, VALUES(updated_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = VALUES(deleted),
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertCustomerDimFromSource(
             @Param("tenantId") String tenantId,
@@ -4962,10 +5002,12 @@ LEFT JOIN bi_source_crm_crm_customer_policy policy
                 brand_name = VALUES(brand_name),
                 shelf_status_code = VALUES(shelf_status_code),
                 submit_status_code = VALUES(submit_status_code),
+                synced_time = IF(bi_product_dim.source_updated_time <=> VALUES(source_updated_time)
+                    AND bi_product_dim.deleted <=> VALUES(deleted), bi_product_dim.synced_time, VALUES(synced_time)),
+                updated_time = IF(bi_product_dim.source_updated_time <=> VALUES(source_updated_time)
+                    AND bi_product_dim.deleted <=> VALUES(deleted), bi_product_dim.updated_time, VALUES(updated_time)),
                 source_updated_time = VALUES(source_updated_time),
-                synced_time = VALUES(synced_time),
-                deleted = VALUES(deleted),
-                updated_time = VALUES(updated_time)
+                deleted = VALUES(deleted)
             """)
     int upsertProductDimFromSource(
             @Param("tenantId") String tenantId,
@@ -5021,8 +5063,8 @@ SELECT o.tenant_id, o.id, o.order_no, COALESCE(o.source_system_code, 'MANUAL'), 
        o.customer_id, COALESCE(o.customer_code_snapshot, c.customer_code),
        COALESCE(o.customer_name_snapshot, c.customer_name), c.customer_type_code, ct.type_name, c.status_code,
        NULLIF(o.region_code, ''), ca.area_name,
-       NULLIF(o.owner_employee_code, ''),
-       COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name),
+       IF(frozen.order_id IS NULL, NULLIF(o.owner_employee_code, ''), frozen.employee_code),
+       IF(frozen.order_id IS NULL, COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name), frozen.employee_name),
        o.order_date, o.payment_time, o.shipment_time,
        COALESCE(policy.payment_term_days, 30),
        DATE_ADD(o.order_date, INTERVAL COALESCE(policy.payment_term_days, 30) DAY),
@@ -5035,6 +5077,8 @@ SELECT o.tenant_id, o.id, o.order_no, COALESCE(o.source_system_code, 'MANUAL'), 
                 COALESCE(policy.updated_time, o.updated_time)),
        #{syncedAt}, CASE WHEN o.order_status_code IN ('CANCELLED','DELETED') THEN 1 ELSE o.deleted END, #{syncedAt}, #{syncedAt}
   FROM bi_source_order_order_sales_order o
+  LEFT JOIN bi_order_authority frozen
+    ON frozen.tenant_id=o.tenant_id AND frozen.order_id=o.id AND frozen.attribution_state='FROZEN'
   LEFT JOIN bi_source_crm_crm_customer c
     ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
   LEFT JOIN bi_source_crm_crm_customer_area ca
@@ -5063,8 +5107,6 @@ ON DUPLICATE KEY UPDATE
     customer_type_code = VALUES(customer_type_code),
     customer_type_name = VALUES(customer_type_name),
     customer_status_code = VALUES(customer_status_code),
-    region_code = VALUES(region_code),
-    region_name = VALUES(region_name),
     owner_staff_code = VALUES(owner_staff_code),
     owner_staff_name = VALUES(owner_staff_name),
     order_date = VALUES(order_date),
@@ -5080,10 +5122,10 @@ ON DUPLICATE KEY UPDATE
     payable_amount = VALUES(payable_amount),
     paid_amount = VALUES(paid_amount),
     unpaid_amount = VALUES(unpaid_amount),
+    synced_time = IF(bi_sales_order_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_sales_order_fact.deleted <=> VALUES(deleted), bi_sales_order_fact.synced_time, VALUES(synced_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = VALUES(deleted),
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertSalesOrderFactFromSource(
             @Param("tenantId") String tenantId,
@@ -5161,8 +5203,8 @@ SELECT l.tenant_id, l.id, l.order_id, o.order_no, COALESCE(o.source_system_code,
        o.customer_id, COALESCE(o.customer_code_snapshot, c.customer_code),
        COALESCE(o.customer_name_snapshot, c.customer_name), c.customer_type_code, ct.type_name, c.status_code,
        NULLIF(o.region_code, ''), ca.area_name,
-       NULLIF(o.owner_employee_code, ''),
-       COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name),
+       IF(frozen.order_id IS NULL, NULLIF(o.owner_employee_code, ''), frozen.employee_code),
+       IF(frozen.order_id IS NULL, COALESCE(o.owner_employee_name_snapshot, o.owner_sales_name), frozen.employee_name),
        o.order_date, o.payment_time, o.shipment_time,
        o.order_status_code, o.payment_status_code, o.outbound_status_code, o.order_type_code,
        l.product_id, l.product_variant_id, COALESCE(l.product_code_snapshot, p.product_code),
@@ -5207,6 +5249,8 @@ SELECT l.tenant_id, l.id, l.order_id, o.order_no, COALESCE(o.source_system_code,
   FROM bi_source_order_order_sales_order_line l
   INNER JOIN bi_source_order_order_sales_order o
     ON o.tenant_id = l.tenant_id AND o.id = l.order_id
+  LEFT JOIN bi_order_authority frozen
+    ON frozen.tenant_id=o.tenant_id AND frozen.order_id=o.id AND frozen.attribution_state='FROZEN'
   LEFT JOIN bi_source_crm_crm_customer c
     ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
   LEFT JOIN bi_source_crm_crm_customer_area ca
@@ -5222,17 +5266,18 @@ SELECT l.tenant_id, l.id, l.order_id, o.order_no, COALESCE(o.source_system_code,
   LEFT JOIN bi_source_erp_erp_product_category pc
     ON pc.tenant_id = p.tenant_id AND pc.id = p.category_id
   LEFT JOIN (
-        SELECT tenant_id, order_id, COALESCE(SUM(refund_amount), 0) AS refundAmount,
+        SELECT tenant_id, order_id,
+               SUM(CASE WHEN deleted=0 AND refund_status_code <> 'CANCELLED' THEN COALESCE(refund_amount,0) ELSE 0 END) AS refundAmount,
                MAX(updated_time) AS refundUpdatedTime
           FROM bi_source_order_order_refund_record
-         WHERE deleted = 0
-           AND refund_status_code <> 'CANCELLED'
+         WHERE tenant_id = #{tenantId}
          GROUP BY tenant_id, order_id
   ) rs ON rs.tenant_id = o.tenant_id AND rs.order_id = o.id
   LEFT JOIN (
-        SELECT tenant_id, order_id, COALESCE(SUM(line_amount), 0) AS orderLineAmount
+        SELECT tenant_id, order_id, SUM(CASE WHEN deleted=0 THEN COALESCE(line_amount,0) ELSE 0 END) AS orderLineAmount,
+               MAX(updated_time) AS lastLineChange
           FROM bi_source_order_order_sales_order_line
-         WHERE deleted = 0
+         WHERE tenant_id = #{tenantId}
          GROUP BY tenant_id, order_id
   ) ls ON ls.tenant_id = l.tenant_id AND ls.order_id = l.order_id
  WHERE l.tenant_id = #{tenantId}
@@ -5244,6 +5289,7 @@ SELECT l.tenant_id, l.id, l.order_id, o.order_no, COALESCE(o.source_system_code,
         OR v.updated_time > #{from} AND v.updated_time <= #{to}
         OR b.updated_time > #{from} AND b.updated_time <= #{to}
         OR rs.refundUpdatedTime > #{from} AND rs.refundUpdatedTime <= #{to}
+        OR (rs.refundAmount <> 0 AND ls.lastLineChange > #{from} AND ls.lastLineChange <= #{to})
         OR pc.updated_time > #{from} AND pc.updated_time <= #{to}
         OR ca.updated_time > #{from} AND ca.updated_time <= #{to}
         OR ct.updated_time > #{from} AND ct.updated_time <= #{to}
@@ -5259,8 +5305,6 @@ ON DUPLICATE KEY UPDATE
     customer_type_code = VALUES(customer_type_code),
     customer_type_name = VALUES(customer_type_name),
     customer_status_code = VALUES(customer_status_code),
-    region_code = VALUES(region_code),
-    region_name = VALUES(region_name),
     owner_staff_code = VALUES(owner_staff_code),
     owner_staff_name = VALUES(owner_staff_name),
     order_date = VALUES(order_date),
@@ -5295,10 +5339,10 @@ ON DUPLICATE KEY UPDATE
     estimated_gross_profit_amount = VALUES(estimated_gross_profit_amount),
     estimated_gross_profit_rate = VALUES(estimated_gross_profit_rate),
     cost_covered = VALUES(cost_covered),
+    synced_time = IF(bi_sales_order_line_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_sales_order_line_fact.deleted <=> VALUES(deleted), bi_sales_order_line_fact.synced_time, VALUES(synced_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = VALUES(deleted),
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertSalesOrderLineFactFromSource(
             @Param("tenantId") String tenantId,
@@ -5388,8 +5432,6 @@ ON DUPLICATE KEY UPDATE
     customer_name = VALUES(customer_name),
     customer_type_code = VALUES(customer_type_code),
     customer_type_name = VALUES(customer_type_name),
-    region_code = VALUES(region_code),
-    region_name = VALUES(region_name),
     owner_staff_code = VALUES(owner_staff_code),
     owner_staff_name = VALUES(owner_staff_name),
     collector_staff_code = VALUES(collector_staff_code),
@@ -5397,10 +5439,10 @@ ON DUPLICATE KEY UPDATE
     payment_time = VALUES(payment_time),
     payment_method_code = VALUES(payment_method_code),
     paid_amount = VALUES(paid_amount),
+    synced_time = IF(bi_sales_payment_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_sales_payment_fact.deleted <=> VALUES(deleted), bi_sales_payment_fact.synced_time, VALUES(synced_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = VALUES(deleted),
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertSalesPaymentFactFromSource(
             @Param("tenantId") String tenantId,
@@ -5420,8 +5462,7 @@ INNER JOIN bi_order_authority snapshot
        o.owner_staff_name=snapshot.employee_name,
        o.synced_time=#{syncedAt},o.updated_time=#{syncedAt}
  WHERE o.tenant_id=#{tenantId}
-   AND (NOT(o.region_code <=> snapshot.region_code)
-     OR NOT(o.owner_staff_code <=> snapshot.employee_code)
+   AND (NOT(o.owner_staff_code <=> snapshot.employee_code)
      OR NOT(o.owner_staff_name <=> snapshot.employee_name))
 """)
     int alignOrderFactAttribution(
@@ -5439,8 +5480,7 @@ INNER JOIN bi_order_authority snapshot
        l.owner_staff_name=snapshot.employee_name,
        l.synced_time=#{syncedAt},l.updated_time=#{syncedAt}
  WHERE l.tenant_id=#{tenantId}
-   AND (NOT(l.region_code <=> snapshot.region_code)
-     OR NOT(l.owner_staff_code <=> snapshot.employee_code)
+   AND (NOT(l.owner_staff_code <=> snapshot.employee_code)
      OR NOT(l.owner_staff_name <=> snapshot.employee_name))
 """)
     int alignOrderLineAttribution(
@@ -5522,11 +5562,15 @@ SELECT COUNT(*) AS rowCount,
 
     @Update(
             """
-            UPDATE bi_inventory_balance_current
+            UPDATE bi_inventory_balance_current f
                SET deleted = 1,
                    synced_time = #{syncedAt},
                    updated_time = #{syncedAt}
-             WHERE tenant_id = #{tenantId}
+             WHERE f.tenant_id = #{tenantId} AND f.deleted=0
+               AND NOT EXISTS (
+                   SELECT 1 FROM bi_source_erp_erp_stock_balance b
+                    WHERE b.tenant_id=f.tenant_id AND b.warehouse_id=f.warehouse_id
+                      AND b.product_id=f.product_id AND b.product_variant_id=f.product_variant_id)
             """)
     int markInventorySnapshotDeleted(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
@@ -5575,10 +5619,12 @@ ON DUPLICATE KEY UPDATE
     available_quantity = VALUES(available_quantity),
     locked_quantity = VALUES(locked_quantity),
     in_transit_quantity = VALUES(in_transit_quantity),
+    synced_time = IF(bi_inventory_balance_current.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_balance_current.deleted <=> VALUES(deleted), bi_inventory_balance_current.synced_time, VALUES(synced_time)),
+    updated_time = IF(bi_inventory_balance_current.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_balance_current.deleted <=> VALUES(deleted), bi_inventory_balance_current.updated_time, VALUES(updated_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = VALUES(deleted),
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertInventoryBalanceCurrentFromSource(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
@@ -5630,11 +5676,26 @@ ON DUPLICATE KEY UPDATE
 
     @Update(
             """
-            UPDATE bi_inventory_operation_fact
+            UPDATE bi_inventory_operation_fact f
                SET deleted = 1,
                    synced_time = #{syncedAt},
                    updated_time = #{syncedAt}
-             WHERE tenant_id = #{tenantId}
+             WHERE f.tenant_id = #{tenantId} AND f.deleted=0
+               AND NOT EXISTS (
+                   SELECT 1 FROM bi_source_erp_erp_procurement_order_line l
+                   JOIN bi_source_erp_erp_procurement_order po
+                     ON po.tenant_id=l.tenant_id AND po.id=l.procurement_order_id
+                    WHERE f.operation_type='PROCUREMENT' AND l.tenant_id=f.tenant_id
+                      AND l.id=f.source_line_id AND po.id=f.source_document_id
+                      AND l.deleted=0 AND po.deleted=0 AND po.status_code NOT IN ('DRAFT','CANCELLED'))
+               AND NOT EXISTS (
+                   SELECT 1 FROM bi_source_erp_erp_stock_out_order_line l
+                   JOIN bi_source_erp_erp_stock_out_order so
+                     ON so.tenant_id=l.tenant_id AND so.id=l.stock_out_order_id
+                    WHERE f.operation_type='SALES_SHIPMENT' AND l.tenant_id=f.tenant_id
+                      AND l.id=f.source_line_id AND so.id=f.source_document_id
+                      AND l.deleted=0 AND so.deleted=0 AND so.stock_out_type_code='SALES'
+                      AND so.status_code NOT IN ('DRAFT','CANCELLED'))
             """)
     int markInventoryOperationFactDeleted(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
@@ -5688,10 +5749,12 @@ ON DUPLICATE KEY UPDATE
     variant_code = VALUES(variant_code),
     unit_code = VALUES(unit_code),
     quantity = VALUES(quantity),
+    synced_time = IF(bi_inventory_operation_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_operation_fact.deleted <=> VALUES(deleted), bi_inventory_operation_fact.synced_time, VALUES(synced_time)),
+    updated_time = IF(bi_inventory_operation_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_operation_fact.deleted <=> VALUES(deleted), bi_inventory_operation_fact.updated_time, VALUES(updated_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = 0,
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertProcurementOperationFactFromSource(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);
@@ -5746,10 +5809,12 @@ ON DUPLICATE KEY UPDATE
     variant_code = VALUES(variant_code),
     unit_code = VALUES(unit_code),
     quantity = VALUES(quantity),
+    synced_time = IF(bi_inventory_operation_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_operation_fact.deleted <=> VALUES(deleted), bi_inventory_operation_fact.synced_time, VALUES(synced_time)),
+    updated_time = IF(bi_inventory_operation_fact.source_updated_time <=> VALUES(source_updated_time)
+        AND bi_inventory_operation_fact.deleted <=> VALUES(deleted), bi_inventory_operation_fact.updated_time, VALUES(updated_time)),
     source_updated_time = VALUES(source_updated_time),
-    synced_time = VALUES(synced_time),
-    deleted = 0,
-    updated_time = VALUES(updated_time)
+    deleted = VALUES(deleted)
 """)
     int upsertSalesShipmentOperationFactFromSource(
             @Param("tenantId") String tenantId, @Param("syncedAt") LocalDateTime syncedAt);

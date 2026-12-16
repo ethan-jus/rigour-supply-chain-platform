@@ -90,6 +90,10 @@ public interface SupplyDashboardStore {
         return false;
     }
 
+    default boolean scheduledTargetMissing(String tenantId, String sourceCode, Instant from) {
+        return refreshTargetNeedsBackfill(tenantId, sourceCode);
+    }
+
     void updateCheckpoint(
             String tenantId,
             String sourceCode,
@@ -113,7 +117,7 @@ public interface SupplyDashboardStore {
     SourceRefreshResult refreshSalesPaymentFact(
             String tenantId, Instant from, Instant to, Instant syncedAt);
 
-    long refreshDashboardProductFacts(String tenantId, long runId, Instant syncedAt);
+    long refreshDashboardProductFacts(String tenantId, long runId, Instant syncedAt, boolean incremental);
 
     long alignFrozenOrderAttribution(String tenantId, Instant syncedAt);
 

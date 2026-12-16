@@ -286,11 +286,19 @@ class BiSupplyScopeIntegrationTest {
             jdbc.update("INSERT INTO bi_source_order_order_sales_order(tenant_id,id,order_no,order_date,order_status_code,payment_status_code,total_quantity,payable_amount,paid_amount,unpaid_amount,deleted,created_time,updated_time) VALUES(?,?,?,? ,?,'PARTIAL_PAID',1,100,40,60,0,?,?)",tenant,i,"BI-"+i,from,status,from,from.plusDays(1));
             jdbc.update("INSERT INTO bi_source_order_order_payment_record(tenant_id,id,payment_no,order_id,payment_time,paid_amount,deleted,created_time,updated_time) VALUES(?,?,?,?,?,40,0,?,?)",tenant,i,"P-"+i,i,from,from,from.plusDays(1));
         }
+        // 定时任务没有前台查询身份，复用相邻定时刷新测试的上下文。
+        TestAuthorizationContext.clear();
+        assertThat(productionMapper.missingOrder(tenant, from)).isFalse();
+        assertThat(productionMapper.missingOrder(tenant, to)).isTrue();
+        assertThat(productionMapper.missingPayment(tenant, to)).isTrue();
         productionMapper.upsertSalesOrderFactFromSource(tenant,from,to,to);
         productionMapper.upsertSalesPaymentFactFromSource(tenant,from,to,to);
         assertThat(jdbc.queryForObject("SELECT SUM(payable_amount) FROM bi_sales_order_fact WHERE tenant_id=? AND deleted=0",java.math.BigDecimal.class,tenant)).isEqualByComparingTo("100");
         assertThat(jdbc.queryForObject("SELECT SUM(paid_amount) FROM bi_sales_payment_fact WHERE tenant_id=? AND deleted=0",java.math.BigDecimal.class,tenant)).isEqualByComparingTo("40");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bi_sales_order_fact WHERE tenant_id=? AND deleted=1",Integer.class,tenant)).isEqualTo(2);
+        assertThat(productionMapper.missingOrder(tenant, to)).isFalse();
+        assertThat(productionMapper.missingPayment(tenant, to)).isFalse();
+        assertThat(productionMapper.missingOrderLine(tenant, to)).isFalse();
         // 只变更订单状态，原回款不动；增量也必须将该回款从 BI 排除。
         jdbc.update("UPDATE bi_source_order_order_sales_order SET order_status_code='CANCELLED',updated_time=? WHERE tenant_id=? AND id=1",from.plusDays(2),tenant);
         productionMapper.upsertSalesOrderFactFromSource(tenant,from.plusDays(1),to,to);
@@ -1124,7 +1132,7 @@ class BiSupplyScopeIntegrationTest {
         fact(1,"B","OTHER_CITY",20,11,20);
         fact(2,"A","HZ",10,11,30);
         jdbc.update("UPDATE bi_sales_order_fact SET customer_id=7,order_status_code='COMPLETED',order_date=CASE WHEN order_id=1 THEN '2026-08-01' ELSE '2026-09-15' END WHERE tenant_id=?",tenant);
-        dashboardProducts.refresh(tenant,1,java.time.Instant.now());
+        dashboardProducts.refresh(tenant,1,java.time.Instant.now(),false);
         var self=policy(List.of(clause("SELF",none(),all(),none())),all(),all());
         when(iam.authorization(any(),any())).thenReturn(self);
         try(var ctx=SupplyAuthorizationContext.open(iam,actor,self)) {
@@ -1446,8 +1454,8 @@ class BiSupplyScopeIntegrationTest {
                 INSERT INTO bi_sales_payment_fact(tenant_id,payment_id,order_id,payment_time,paid_amount,synced_time)
                 VALUES(?,1,1,'2026-09-15',5,UTC_TIMESTAMP(6))
                 """,tenant);
-        dashboardProducts.refresh(tenant,1,java.time.Instant.now());
-        dashboardProducts.refresh(tenant,2,java.time.Instant.now());
+        dashboardProducts.refresh(tenant,1,java.time.Instant.now(),false);
+        assertThat(dashboardProducts.refresh(tenant,2,java.time.Instant.now(),true)).isZero();
         assertThat(jdbc.queryForObject("SELECT SUM(sales_amount) FROM bi_dashboard_order_product WHERE tenant_id=?",
                 java.math.BigDecimal.class,tenant)).isEqualByComparingTo("10");
         assertThat(jdbc.queryForObject("SELECT SUM(cohort_paid_amount) FROM bi_dashboard_order_product WHERE tenant_id=?",

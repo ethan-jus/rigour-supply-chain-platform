@@ -35,6 +35,7 @@ public final class SupplyDashboardRefreshService {
     private static final Logger log = LoggerFactory.getLogger(SupplyDashboardRefreshService.class);
     private static final String WRITE_PERMISSION = "analytics:refresh:write";
     private static final String LOCK_CODE = "SUPPLY_DASHBOARD_REFRESH_LOCK";
+    private static final String DAILY_CHECK = "SUPPLY_DASHBOARD_DAILY_CHECK";
     private static final String JOB_MANUAL = "SUPPLY_DASHBOARD_MANUAL";
     private static final String JOB_HOURLY = "SUPPLY_DASHBOARD_HOURLY";
     private static final SourceMeta CONTACT = new SourceMeta("SALES_SUBMITTED_VISIT", "Sales已提交拜访");
@@ -167,24 +168,7 @@ public final class SupplyDashboardRefreshService {
                 }
             }
             try {
-                // 当前事实量较小，按小时重算全部历史，覆盖补款和旧数据更正。
-                // 上游镜像仍按版本跳过未变化的数据集，不重复请求外部订货宝。
-                RefreshRun run =
-                        refreshTenant(
-                                tenantId,
-                                JOB_HOURLY,
-                                new RefreshSelection(
-                                        sourceCodeSet(
-                                                List.of(
-                                                        CUSTOMER,
-                                                        ORDER,
-                                                        ORDER_LINE,
-                                                        PRODUCT,
-                                                        PAYMENT,
-                                                        INVENTORY,
-                                                        INVENTORY_OPERATION,
-                                                        RECONCILIATION)),
-                                        true));
+                RefreshRun run = refreshScheduled(tenantId);
                 log.info(
                         "供应链 BI 定时刷新结束 tenantId={} runId={} status={} pulled={} written={}"
                             + " reason={}",
@@ -205,9 +189,22 @@ public final class SupplyDashboardRefreshService {
     }
 
     public SupplyDashboardRefreshRunView refreshConfiguredTenant(String tenantId) {
-        return view(refreshTenant(tenantId, JOB_HOURLY, new RefreshSelection(
-                sourceCodeSet(List.of(CUSTOMER, ORDER, ORDER_LINE, PRODUCT, PAYMENT,
-                        INVENTORY, INVENTORY_OPERATION, RECONCILIATION)), true)));
+        return view(refreshScheduled(tenantId));
+    }
+
+    private RefreshRun refreshScheduled(String tenantId) {
+        var sources = sourceCodeSet(List.of(CUSTOMER, ORDER, ORDER_LINE, PRODUCT, PAYMENT,
+                INVENTORY, INVENTORY_OPERATION, RECONCILIATION));
+        return refreshTenant(tenantId, JOB_HOURLY, new RefreshSelection(sources, false));
+    }
+
+    // 由原计划首次跨过北京时间 03:00 的批次校准，错过或失败会在后续批次补做。
+    private boolean dailyCheckDue(String tenantId, Instant start) {
+        var local = start.atZone(BiBusinessTime.ZONE);
+        var boundary = local.toLocalDate().atTime(3, 0).atZone(BiBusinessTime.ZONE);
+        if (local.isBefore(boundary)) boundary = boundary.minusDays(1);
+        return store.checkpointWatermark(tenantId, DAILY_CHECK).orElse(Instant.EPOCH)
+                .isBefore(boundary.toInstant());
     }
 
     /** 中断任务按失败结束；仅在原租期已过且能够取得本域刷新锁时释放集中计划占位。 */
@@ -250,6 +247,9 @@ public final class SupplyDashboardRefreshService {
         long skipped = 0L;
         Instant watermark = null;
         try {
+            boolean scheduled = JOB_HOURLY.equals(jobCode);
+            boolean dailyCheck = scheduled && dailyCheckDue(tenantId, startedAt);
+            boolean fullRefresh = dailyCheck || selection.fullRefresh();
             store.synchronizeSourceSnapshots(tenantId);
             Instant upperBound = Instant.now(clock);
             List<SourceRefreshResult> results = new ArrayList<>();
@@ -266,7 +266,8 @@ public final class SupplyDashboardRefreshService {
                                         tenantId,
                                         CUSTOMER,
                                         upperBound,
-                                        selection.fullRefresh(),
+                                        fullRefresh,
+                                        scheduled,
                                         (from, to, syncedAt) ->
                                                 store.refreshCustomerDim(
                                                         tenantId, from, to, syncedAt)));
@@ -283,7 +284,8 @@ public final class SupplyDashboardRefreshService {
                                         tenantId,
                                         ORDER,
                                         upperBound,
-                                        selection.fullRefresh(),
+                                        fullRefresh,
+                                        scheduled,
                                         (from, to, syncedAt) ->
                                                 store.refreshSalesOrderFact(
                                                         tenantId, from, to, syncedAt)));
@@ -300,7 +302,8 @@ public final class SupplyDashboardRefreshService {
                                         tenantId,
                                         ORDER_LINE,
                                         upperBound,
-                                        selection.fullRefresh(),
+                                        fullRefresh,
+                                        scheduled,
                                         (from, to, syncedAt) ->
                                                 store.refreshSalesOrderLineFact(
                                                         tenantId, from, to, syncedAt)));
@@ -317,7 +320,8 @@ public final class SupplyDashboardRefreshService {
                                         tenantId,
                                         PRODUCT,
                                         upperBound,
-                                        selection.fullRefresh(),
+                                        fullRefresh,
+                                        scheduled,
                                         (from, to, syncedAt) ->
                                                 store.refreshProductDim(
                                                         tenantId, from, to, syncedAt)));
@@ -334,7 +338,8 @@ public final class SupplyDashboardRefreshService {
                                         tenantId,
                                         PAYMENT,
                                         upperBound,
-                                        selection.fullRefresh(),
+                                        fullRefresh,
+                                        scheduled,
                                         (from, to, syncedAt) ->
                                                 store.refreshSalesPaymentFact(
                                                         tenantId, from, to, syncedAt)));
@@ -454,7 +459,7 @@ public final class SupplyDashboardRefreshService {
                 try {
                     upserted +=
                             store.refreshDashboardProductFacts(
-                                    tenantId, run.id(), Instant.now(clock));
+                                    tenantId, run.id(), Instant.now(clock), scheduled && !fullRefresh);
                 } catch (RuntimeException exception) {
                     failures.add(failureReason("看板商品分摊", exception));
                     log.warn("看板商品分摊刷新失败 tenantId={}", tenantId, exception);
@@ -472,6 +477,9 @@ public final class SupplyDashboardRefreshService {
             RefreshRun completed =
                     store.completeRefreshRun(
                             run.id(), completedAt, watermark, pulled, upserted, skipped);
+            if (dailyCheck) {
+                store.updateCheckpoint(tenantId, DAILY_CHECK, "经营看板每日核对", startedAt, completedAt, run.id());
+            }
             store.releaseRefreshLock(tenantId, LOCK_CODE, "SUCCESS", completedAt, null);
             return completed;
         } catch (RuntimeException exception) {
@@ -490,18 +498,16 @@ public final class SupplyDashboardRefreshService {
             SourceMeta source,
             Instant upperBound,
             boolean fullRefresh,
+            boolean scheduled,
             IncrementalRefresh refresh) {
-        boolean targetNeedsBackfill =
-                !fullRefresh && store.refreshTargetNeedsBackfill(tenantId, source.code());
-        if (targetNeedsBackfill) {
+        Instant from = fullRefresh ? Instant.EPOCH : store.checkpointWatermark(tenantId, source.code())
+                .map(value -> value.minus(lookback)).orElse(Instant.EPOCH);
+        if (from.isAfter(Instant.EPOCH) && (scheduled
+                ? store.scheduledTargetMissing(tenantId, source.code(), from)
+                : store.refreshTargetNeedsBackfill(tenantId, source.code()))) {
             log.info("供应链 BI 目标表缺口触发全量补齐 tenantId={} sourceCode={}", tenantId, source.code());
+            from = Instant.EPOCH;
         }
-        Instant from =
-                fullRefresh || targetNeedsBackfill
-                        ? Instant.EPOCH
-                        : store.checkpointWatermark(tenantId, source.code())
-                                .map(value -> value.minus(lookback))
-                                .orElse(Instant.EPOCH);
         Instant syncedAt = Instant.now(clock);
         SourceRefreshResult result = refresh.execute(from, upperBound, syncedAt);
         Instant nextWatermark =

@@ -28,8 +28,13 @@ ON DUPLICATE KEY UPDATE source_version=source_version
             """)
     String lockVersion(@Param("tenant") String tenant, @Param("dataset") String dataset);
 
-    @DeleteProvider(type = BiSourceSnapshotSql.class, method = "clear")
-    int clearDataset(@Param("tenant") String tenant, @Param("dataset") String dataset);
+    @DeleteProvider(type = BiSourceSnapshotSql.class, method = "removeMissing")
+    int removeMissing(
+            @Param("tenant") String tenant,
+            @Param("dataset") String dataset,
+            @Param("previous") Object previous,
+            @Param("last") Object last,
+            @Param("rows") List<Map<String, Object>> rows);
 
     @InsertProvider(type = BiSourceSnapshotSql.class, method = "insert")
     int insertRows(@Param("dataset") String dataset, @Param("rows") List<Map<String, Object>> rows);

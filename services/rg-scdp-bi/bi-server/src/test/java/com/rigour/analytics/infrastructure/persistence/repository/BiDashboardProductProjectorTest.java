@@ -74,10 +74,27 @@ class BiDashboardProductProjectorTest {
         jdbc.update(
                 "INSERT INTO bi_sales_payment_fact VALUES('T',1,1,'BJ',0,'2026-09-15"
                         + " 00:00:00',5),('T',2,99,'BJ',0,'2026-09-16 00:00:00',7)");
+        jdbc.execute("CREATE TABLE bi_source_snapshot_checkpoint(tenant_id VARCHAR,dataset VARCHAR,"
+                + "source_version VARCHAR,projected_at DATETIME(6),PRIMARY KEY(tenant_id,dataset))");
+        for (String fact : new String[]{"bi_sales_order_fact","bi_sales_order_line_fact","bi_sales_payment_fact"}) {
+            jdbc.execute("ALTER TABLE " + fact + " ADD updated_time DATETIME(6) DEFAULT '2026-01-01'");
+        }
+    }
+
+    @Test
+    void unchangedFactsSkipAllocationButHistoricalChangesAndMissingRowsAreRebuilt() {
+        refresh(1);
+        assertThat(projector.refresh("T", 2, NOW, true)).isZero();
+        jdbc.update("UPDATE bi_sales_order_fact SET payable_amount=90,updated_time=CURRENT_TIMESTAMP(6) WHERE tenant_id='T' AND order_id=1");
+        assertThat(projector.refresh("T", 3, NOW, true)).isPositive();
+        assertThat(amount("SELECT SUM(sales_amount) FROM bi_dashboard_order_product WHERE order_id=1"))
+                .isEqualByComparingTo("90");
+        jdbc.update("DELETE FROM bi_dashboard_payment_product WHERE tenant_id='T'");
+        assertThat(projector.refresh("T", 4, NOW, true)).isPositive();
     }
 
     void refresh(long run) {
-        transaction.executeWithoutResult(s -> projector.refresh("T", run, NOW));
+        transaction.executeWithoutResult(s -> projector.refresh("T", run, NOW, false));
     }
 
     java.math.BigDecimal amount(String sql) {
@@ -233,7 +250,7 @@ class BiDashboardProductProjectorTest {
                         () ->
                                 transaction.executeWithoutResult(
                                         s -> {
-                                            projector.refresh("T", 2, NOW);
+                                            projector.refresh("T", 2, NOW, false);
                                             throw new IllegalStateException("fail");
                                         }))
                 .isInstanceOf(IllegalStateException.class);

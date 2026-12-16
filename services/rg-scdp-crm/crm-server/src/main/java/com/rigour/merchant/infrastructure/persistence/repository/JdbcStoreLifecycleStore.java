@@ -70,9 +70,8 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
                 .max(java.util.Comparator.comparing(StoreOrderFacts.Fact::effectiveAt)).orElse(null);
         var window=OwnershipProtection.calculate(c.policy(),c.startedAt(),protectionVisitAt(c,now),order==null?null:order.effectiveAt());
         // 只投影已确认的新链路事实，不把尚未迁移的订单窗口标为 COMPLETE。
-        projectOrders(c.tenant(),c.storeId(),facts.firstStoreOrderAt(),facts.lastStoreOrderAt(),now);
+        projectOrders(c.tenant(),c.storeId(),facts.firstStoreOrderAt(),facts.lastStoreOrderAt(),now,window.phase(),window.deadline(),c.revision()+1);
         jdbc.update("UPDATE crm_store_ownership SET phase=?,deadline_at=?,last_valid_visit_id=?,last_valid_visit_at=?,last_valid_order_id=?,last_valid_order_at=?,revision=revision+1,updated_at=?,updated_by='CRM_LIFECYCLE',next_check_at=? WHERE tenant_id=? AND id=?",window.phase(),ts(window.deadline()),visitId,ts(visit),order==null?null:order.orderId(),ts(order==null?null:order.effectiveAt()),ts(now),ts(now.plusSeconds(60)),c.tenant(),c.id());
-        jdbc.update("UPDATE crm_store_summary SET phase=?,deadline_at=?,ownership_revision=?,updated_at=? WHERE tenant_id=? AND store_id=?",window.phase(),ts(window.deadline()),c.revision()+1,ts(now),c.tenant(),c.storeId());
         if(window.expired(now)) {
             // A capture heartbeat confirms the visit is still on site. Only a terminal event or checkout ends it.
             boolean onSite=jdbc.queryForObject("""
@@ -109,9 +108,26 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
         return rows.isEmpty()?null:instant(rows.getFirst().get("checkin_accepted_at"));
     }
     public void projectOrders(String tenant,String store,Instant first,Instant last,Instant now) {
+        projectOrders(tenant,store,first,last,now,null,null,null);
+    }
+    private void projectOrders(String tenant,String store,Instant first,Instant last,Instant now,
+                               String phase,Instant deadline,Long revision) {
         var policy=policies.currentPolicy(tenant);
         if(policy==null)throw new com.rigour.shared.core.exception.StateConflictException("客户保护规则尚未配置");
-        jdbc.update("UPDATE crm_store_summary q JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id SET q.cooperation_status=IF(s.historical_cooperation_confirmed OR ? IS NOT NULL,'COOPERATED','NEVER'),q.first_cooperated_at=IF(s.historical_cooperation_confirmed,IF(s.historical_first_cooperated_at IS NULL,NULL,LEAST(s.historical_first_cooperated_at,COALESCE(?,s.historical_first_cooperated_at))),?),q.last_order_at=?,q.order_synced_at=?,q.activity_status=IF(? IS NOT NULL AND ?>?,'ACTIVE','UNKNOWN'),q.activity_expires_at=? WHERE q.tenant_id=? AND q.store_id=?",ts(first),ts(first),ts(first),ts(last),ts(now),ts(last),ts(last==null?null:last.plusSeconds(policy.activityDays()*86400L)),ts(now),ts(last==null?null:last.plusSeconds(policy.activityDays()*86400L)),tenant,store);
+        // 轮询保留归属版本的并发保护，订单状态和保护期只写一次汇总行。
+        Instant expires=last==null?null:last.plusSeconds(policy.activityDays()*86400L);
+        jdbc.update("""
+                UPDATE crm_store_summary q JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id
+                SET q.cooperation_status=IF(s.historical_cooperation_confirmed OR ? IS NOT NULL,'COOPERATED','NEVER'),
+                    q.first_cooperated_at=IF(s.historical_cooperation_confirmed,
+                      IF(s.historical_first_cooperated_at IS NULL,NULL,
+                         LEAST(s.historical_first_cooperated_at,COALESCE(?,s.historical_first_cooperated_at))),?),
+                    q.last_order_at=?,q.order_synced_at=?,q.activity_status=?,q.activity_expires_at=?,
+                    q.phase=COALESCE(?,q.phase),q.deadline_at=COALESCE(?,q.deadline_at),
+                    q.ownership_revision=COALESCE(?,q.ownership_revision),q.updated_at=IF(? IS NULL,q.updated_at,?)
+                WHERE q.tenant_id=? AND q.store_id=?
+                """,ts(first),ts(first),ts(first),ts(last),ts(now),expires!=null&&expires.isAfter(now)?"ACTIVE":"UNKNOWN",
+                ts(expires),phase,ts(deadline),revision,revision,ts(now),tenant,store);
     }
     private Map<String,Object> visibleState(Cycle c) {
         return jdbc.queryForMap("SELECT q.current_ownership_id,q.owner_employee_id,q.phase,q.deadline_at,q.cooperation_status,q.first_cooperated_at,q.last_order_at,q.activity_status,q.activity_expires_at,q.valid_visit_count,q.first_valid_visit_at,q.last_visit_at,o.hold_reason FROM crm_store_summary q LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id WHERE q.tenant_id=? AND q.store_id=?",c.tenant(),c.storeId());

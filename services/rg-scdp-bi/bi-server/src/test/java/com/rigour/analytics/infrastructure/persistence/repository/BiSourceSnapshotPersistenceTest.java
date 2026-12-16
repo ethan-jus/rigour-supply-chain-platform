@@ -142,6 +142,26 @@ public class BiSourceSnapshotPersistenceTest {
     }
 
     @Test
+    void replacesOnlyMissingKeysAcrossFullPageAndEmptyTail() {
+        String id = tenant.toString();
+        jdbc.update("INSERT INTO bi_payment_status VALUES(2001,?,'OLD'),(9000,?,'OLD')", id, id);
+        var rows = java.util.stream.IntStream.rangeClosed(1, 1000)
+                .mapToObj(i -> Map.of("id", Integer.toString(i * 2), "tenant_id", id,
+                        "payment_status_code", "CHECKED")).toList();
+        when(client.page(tenant, "ORDER", "ORDER_PAYMENT_STATUS", ""))
+                .thenReturn(new BiSourceSnapshotClient.Page("v1", rows));
+        when(client.page(tenant, "ORDER", "ORDER_PAYMENT_STATUS", "2000"))
+                .thenReturn(new BiSourceSnapshotClient.Page("v1", List.of()));
+        projector.refresh(tenant);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bi_payment_status WHERE tenant_id=?",
+                Integer.class, id)).isEqualTo(1000);
+        assertThat(jdbc.queryForObject("SELECT MAX(id) FROM bi_payment_status WHERE tenant_id=?",
+                Long.class, id)).isEqualTo(2000);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM bi_payment_status WHERE tenant_id='OTHER'",
+                Integer.class)).isOne();
+    }
+
+    @Test
     void rejectsCrossTenantRowsWithoutPublishingPartialSnapshot() {
         when(client.page(tenant, "ORDER", "ORDER_PAYMENT_STATUS", ""))
                 .thenReturn(
