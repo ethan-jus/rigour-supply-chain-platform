@@ -1629,7 +1629,7 @@ class BiSupplyScopeIntegrationTest {
     }
 
     @Test
-    void alignmentUsesFrozenOrderEvenWhenCurrentCustomerBelongsToSomeoneElse() {
+    void frozenOwnerAlignmentLeavesCityToDepartmentAlignment() {
         fact(1, "A", "HZ", 10, 11, 100);
         jdbc.update(
                 "UPDATE bi_sales_order_fact SET owner_staff_code='WRONG',region_code='NB' WHERE"
@@ -1653,7 +1653,7 @@ class BiSupplyScopeIntegrationTest {
                                 "SELECT region_code FROM bi_sales_order_fact WHERE tenant_id=?",
                                 String.class,
                                 tenant))
-                .isEqualTo("HZ");
+                .isEqualTo("NB");
     }
 
     @Test

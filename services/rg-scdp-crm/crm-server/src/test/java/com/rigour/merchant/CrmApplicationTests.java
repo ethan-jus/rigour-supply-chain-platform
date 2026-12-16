@@ -351,7 +351,7 @@ class CrmApplicationTests {
                                  WHERE table_schema = DATABASE() AND table_name LIKE 'crm\\_%'
                                 """,
                                 Integer.class))
-                .isEqualTo(54);
+                .isEqualTo(56);
         assertThat(
                         jdbcTemplate.queryForList(
                                 """

@@ -102,8 +102,8 @@ CREATE TABLE bi_source_crm_crm_customer (
         assertThat(decimal(health, "regionCount")).isEqualByComparingTo("1");
         assertThat(decimal(health, "ownerCount")).isEqualByComparingTo("2");
         long signature =
-                crc32("101|10|BJ|S1|C1|20|100.250000|BANK")
-                        + crc32("102|10|BJ|S2|C1|20|25.125000|BANK");
+                crc32("101|10|S1|C1|20|100.250000|BANK")
+                        + crc32("102|10|S2|C1|20|25.125000|BANK");
         assertThat(decimal(health, "rowSignature"))
                 .isEqualByComparingTo(BigDecimal.valueOf(signature));
     }
@@ -149,6 +149,7 @@ CREATE TABLE bi_source_crm_crm_customer (
                 TENANT,
                 collector);
         fact(TENANT, 101, null, collector, "125.375000", 0);
+        jdbc.update("UPDATE bi_sales_payment_fact SET region_code = 'HZ' WHERE tenant_id = ?", TENANT);
 
         assertThat(repository.refreshTargetNeedsBackfill(TENANT, "ORDER_PAYMENT_RECORD")).isFalse();
 

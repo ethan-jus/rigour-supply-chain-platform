@@ -1610,8 +1610,8 @@ public class MybatisPlusSupplyDashboardRepository
         if (number(target, "rowCount") < sourceRows) return true;
         if (amountDiffers(source, target, "amount")) return true;
         if (amountDiffers(source, target, "rowSignature")) return true;
-        return number(target, "regionCount") < number(source, "regionCount")
-                || number(target, "ownerCount") < number(source, "ownerCount");
+        // 业绩城市按任职和部门快照单独校准，不能用来源客户地区判断是否漏单。
+        return number(target, "ownerCount") < number(source, "ownerCount");
     }
 
     private static boolean amountDiffers(
