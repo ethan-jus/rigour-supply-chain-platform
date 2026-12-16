@@ -40,6 +40,10 @@ public interface OrderSalesOrderProjectionClient {
         throw new UnsupportedOperationException("Order发货物流公司回填接口尚未部署");
     }
 
+    default java.util.Map<String,String> inactiveSources(CallerIdentity caller, java.util.UUID connectorId) {
+        throw new UnsupportedOperationException("来源失效状态查询不可用");
+    }
+
     default java.util.List<String> knownSourceOrders(
             CallerIdentity caller, java.util.UUID connectorId, String sourceNo) {
         throw new UnsupportedOperationException("已同步来源订单查询不可用");

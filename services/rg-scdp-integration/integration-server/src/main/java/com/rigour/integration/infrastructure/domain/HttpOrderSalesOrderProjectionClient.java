@@ -810,6 +810,18 @@ public final class HttpOrderSalesOrderProjectionClient implements OrderSalesOrde
     }
 
     @Override
+    public java.util.Map<String,String> inactiveSources(CallerIdentity caller, UUID connectorId) {
+        requireCaller(caller);
+        var uri=UriComponentsBuilder.fromUri(baseUri).path(com.rigour.order.api.v1.OrderHistorySyncApi.BASE
+                + "/source-orders/inactive").queryParam("connectorId",connectorId).build().encode().toUri();
+        var response=restClient.get().uri(uri).accept(MediaType.APPLICATION_JSON)
+                .headers(headers -> signedHeaders("GET",uri,caller).forEach(headers::set))
+                .exchange((request,httpResponse) -> SignedDomainRequest.readResponse(httpResponse,
+                        new TypeReference<ApiResponse<java.util.Map<String,String>>>() {}, "来源失效状态"));
+        return SignedDomainRequest.required(response,"来源失效状态");
+    }
+
+    @Override
     public java.util.List<String> knownSourceOrders(
             CallerIdentity caller, UUID connectorId, String sourceNo) {
         requireCaller(caller);

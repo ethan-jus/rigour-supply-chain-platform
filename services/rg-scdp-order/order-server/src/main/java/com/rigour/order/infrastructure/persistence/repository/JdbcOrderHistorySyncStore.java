@@ -109,10 +109,18 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 + " AND deleted=0 FOR UPDATE", tenant, c.connectorId().toString(), c.sourcePaymentNo());
         for (var fund : funds) {
             require(Objects.equals(text(fund, "source_order_no"), c.sourceOrderNo()), "付款单来源订单发生变化，需核对");
-            if (Objects.equals(text(fund, "document_status_code"), c.sourceStatus())) continue;
+            var amount=money(fund,"amount");
+            if (c.appliedAmount()!=null && c.appliedAmount().signum()>0 && "CONFIRMED".equals(c.sourceStatus())
+                    && "BALANCE_DEDUCTION".equals(text(fund,"business_type_code"))
+                    && "NEW".equals(jdbc.queryForList("SELECT state FROM order_sync_source WHERE tenant_id=? AND connector_id=? AND source_no=?",
+                        String.class,tenant,c.connectorId().toString(),c.sourceOrderNo()).stream().findFirst().orElse(null))) {
+                HistorySyncRules.money(c.appliedAmount());
+                amount=c.appliedAmount();
+            }
+            if (Objects.equals(text(fund, "document_status_code"), c.sourceStatus()) && amount.compareTo(money(fund,"amount"))==0) continue;
             auditChange(tenant, c.connectorId(), "PAYMENT_STATUS", c.sourcePaymentNo(), fund, c);
-            jdbc.update("UPDATE order_fund_document SET document_status_code=?,revision=revision+1,"
-                    + "updated_by='SYSTEM',updated_time=? WHERE tenant_id=? AND id=?", c.sourceStatus(),
+            jdbc.update("UPDATE order_fund_document SET document_status_code=?,amount=?,revision=revision+1,"
+                    + "updated_by='SYSTEM',updated_time=? WHERE tenant_id=? AND id=?", c.sourceStatus(),amount,
                     ts(Instant.now()), tenant, num(fund, "id"));
             queryCache.changed(tenant);
         }
@@ -763,6 +771,15 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
     }
 
     @Override
+    public Map<String,String> inactiveSources(String tenant, UUID connectorId) {
+        var states=new HashMap<String,String>();
+        jdbc.query("SELECT source_no,state FROM order_sync_source WHERE tenant_id=? AND connector_id=? AND state IN ('CANCELLED','DELETED')",
+                (org.springframework.jdbc.core.RowCallbackHandler) row -> states.put(row.getString(1),row.getString(2)),
+                tenant,connectorId.toString());
+        return states;
+    }
+
+    @Override
     public List<SourceLifecycleEvent> lifecycleEvents(String tenant, long orderId) {
         return jdbc.query("SELECT a.source_json,a.created_at FROM order_dhb_projection_change_audit a"
                 + " WHERE a.tenant_id=? AND a.object_type='ORDER_LIFECYCLE' AND EXISTS"
@@ -1393,6 +1410,17 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                         t,
                         c.connectorId().toString(),
                         c.receiptNo());
+        if (!old.isEmpty() && "CANCELLED".equals(text(old.getFirst(),"state"))
+                && !"CANCELLED".equals(c.status())
+                && Boolean.TRUE.equals(jdbc.queryForObject("""
+                    SELECT EXISTS(SELECT 1 FROM order_receipt_duplicate_decision d
+                      JOIN order_payment_record p ON p.tenant_id=d.tenant_id AND p.connector_id=d.connector_id
+                        AND p.source_document_no=d.retained_receipt_no AND p.deleted=0 AND p.payment_status_code='CHECKED'
+                      JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0
+                      WHERE d.tenant_id=? AND d.connector_id=? AND d.receipt_no=? AND d.source_checksum=?
+                        AND o.source_order_no=? AND p.customer_id=? AND p.paid_amount=?)
+                    """,Boolean.class,t,c.connectorId().toString(),c.receiptNo(),c.checksum(),c.sourceOrderNo(),customer,c.amount())))
+            return new Intake("MANUAL_PROTECTED",group,"重复来源已人工核定，保留原款");
         if (!old.isEmpty()
                 && (old.getFirst().get("source_updated_at") == null || c.updatedAt() == null
                     || !c.updatedAt().isBefore(instant(old.getFirst().get("source_updated_at"))))
@@ -1425,9 +1453,19 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                             c.connectorId().toString(),
                             c.sourceOrderNo(),
                             c.receiptNo());
-            if (received.add(c.amount()).compareTo(money(sources.getFirst(), "amount")) > 0)
+            if (received.add(c.amount()).compareTo(money(sources.getFirst(), "amount")) > 0) {
+                if (!old.isEmpty() && c.updatedAt()!=null && old.getFirst().get("source_updated_at")!=null
+                        && c.updatedAt().isBefore(instant(old.getFirst().get("source_updated_at"))))
+                    return new Intake("STALE",group,"旧版本响应已忽略");
+                if (newSource && group==null && received.signum()==0
+                        && (old.isEmpty() || "NEW".equals(text(old.getFirst(),"state"))
+                            && Objects.equals(c.sourceOrderNo(),text(old.getFirst(),"source_order_no")))
+                        && "CONFIRMED".equals(c.status()) && c.occurredAt()!=null
+                        && !c.occurredAt().isBefore(HistorySyncRules.CUTOVER))
+                    return new Intake("VERIFY_PAYMENT",null,"收款超过订单应付，需核对订货宝实际抵扣");
                 throw new BusinessException(ErrorCode.CONFLICT,
                         "该来源订单累计回款超过来源订单额，请核实重复款或预收款用途", List.of());
+            }
         }
         String state =
                 group == null ? (newSource ? "NEW" : "MAPPING_PENDING") : "ALLOCATION_PENDING";
@@ -1472,6 +1510,8 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 return receiptResult(t, c, "NEW", group);
             }
             if (c.checksum().equals(text(v, "checksum"))
+                    && money(v,"amount").compareTo(c.amount())==0
+                    && Objects.equals(text(v,"source_order_no"),c.sourceOrderNo())
                     && Objects.equals(group, text(v, "group_id"))
                     && Objects.equals(instant(v.get("occurred_at")), c.occurredAt())
                     && Objects.equals(text(v, "source_status"), c.status())) {

@@ -39,6 +39,21 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DhbOrderSyncServiceLineMappingTest {
+    @Test void netCreditNeedsOneConfirmedMatchingPaymentAndExactOrderEvidence() {
+        var client=mock(DhbClient.class);
+        var service=new DhbOrderSyncService(mock(DhbSyncStore.class),client,mock(OrderSalesOrderProjectionClient.class),proxy(HrDhbStaffSyncClient.class));
+        var connector=new DhbClient.Connector(UUID.randomUUID(),UUID.randomUUID(),"https://example.test","secret");
+        var p=new DhbClient.Payment("P","P","R","D",null,null,null,null,new BigDecimal("810"),"pend_receipted",null,null,null,null,null,null,null,null,Map.of());
+        var req=DhbClient.PageRequest.first(100);
+        when(client.getPayments(eq(connector),any())).thenReturn(new DhbClient.Page<>(req,1,List.of(p)));
+        when(client.getOrderContent(connector,"D")).thenReturn(new DhbClient.OrderDetail("D","finished",new BigDecimal("2090"),
+                Map.of("DiscountTotal","810.00","AccountPaid","810.0000")));
+        assertThat(service.confirmedAllocation(connector,"D","R",new BigDecimal("2090"))).isEqualTo(p);
+        assertThat(service.confirmedAllocation(connector,"D","other",new BigDecimal("2090"))).isNull();
+        when(client.getPayments(eq(connector),any())).thenReturn(new DhbClient.Page<>(req,2,List.of(p,p)));
+        assertThat(service.confirmedAllocation(connector,"D","R",new BigDecimal("2090"))).isNull();
+    }
+
 
     @Test
     void deletionRequiresCompleteStableSourceListAndExplicitMissingDetail() throws Exception {
@@ -65,6 +80,12 @@ class DhbOrderSyncServiceLineMappingTest {
         verify(projection,org.mockito.Mockito.times(2)).knownSourceOrders(any(),eq(connector),org.mockito.ArgumentMatchers.isNull());
         org.mockito.Mockito.verifyNoMoreInteractions(projection);
         org.mockito.Mockito.verify(client,org.mockito.Mockito.never()).orderMissing(any(),eq("EXISTS"));
+        var cancelled=new DhbClient.OrderSummary("EXISTS","EXISTS","cancelled",BigDecimal.ONE,null,null,null,null,Map.of());
+        when(client.getOrders(any(),any())).thenReturn(new DhbClient.Page<>(request,1,List.of(cancelled)));
+        when(projection.inactiveSources(any(),eq(connector))).thenReturn(Map.of(),Map.of("EXISTS","CANCELLED"));
+        service.reconcileDeletedOrders(caller,taskId,1,x->{});
+        service.reconcileDeletedOrders(caller,taskId,1,x->{});
+        verify(projection,org.mockito.Mockito.times(1)).cancelSourceOrder(any(),argThat(c->"EXISTS".equals(c.sourceNo()) && "CANCELLED".equals(c.orderStatusCode())));
     }
 
     @Test

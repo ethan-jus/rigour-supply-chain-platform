@@ -22,6 +22,19 @@ public final class HrDhbBindingReviewService {
             throw new IllegalArgumentException("订货宝完整员工目录无效");
         return store.reconcile(caller.tenantId().toString(), batch, caller.principalId().toString());
     }
+    public List<HrDhbBindingReviewStore.Unmatched> unmatched() {
+        var caller=caller("hr:employee:read");
+        if (!"TENANT".equals(caller.principalScope())) throw new AuthorizationDeniedException("tenant-caller");
+        return store.unmatched(caller.tenantId().toString());
+    }
+    public void decide(long id, HrDhbBindingReviewStore.Decision decision) {
+        var caller=caller("hr:employee:update");
+        if (!"TENANT".equals(caller.principalScope())) throw new AuthorizationDeniedException("tenant-caller");
+        if (id<=0 || decision==null || decision.ignore()!=(decision.employeeId()==null)
+                || decision.reason()==null || decision.reason().isBlank() || decision.reason().length()>300)
+            throw new IllegalArgumentException("请选择关联员工或忽略，并填写处理依据");
+        store.decide(caller.tenantId().toString(),id,decision,caller.principalId().toString());
+    }
     public List<DhbBindingReviewView> pending() {
         var caller=caller("hr:employee:read");
         return store.pending(caller.tenantId().toString());

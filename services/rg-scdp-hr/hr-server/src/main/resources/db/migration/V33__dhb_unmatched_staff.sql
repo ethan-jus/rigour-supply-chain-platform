@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS hr_dhb_unmatched_staff (
+    id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tenant_id VARCHAR(64) NOT NULL,
+    connector CHAR(36) NOT NULL,
+    staff_id VARCHAR(20) NOT NULL,
+    identity_hash CHAR(64) NOT NULL,
+    source_name VARCHAR(128) NOT NULL,
+    account_name VARCHAR(128) NOT NULL,
+    mobile VARCHAR(32) NOT NULL,
+    department VARCHAR(128) NOT NULL,
+    reason VARCHAR(300) NOT NULL,
+    candidate_id BIGINT,
+    state VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    active_slot TINYINT DEFAULT 1,
+    created_at DATETIME(6) NOT NULL,
+    handled_at DATETIME(6),
+    actor VARCHAR(64),
+    decision VARCHAR(300),
+    target_code VARCHAR(50),
+    UNIQUE KEY uk_active_staff(tenant_id,connector,staff_id,active_slot)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

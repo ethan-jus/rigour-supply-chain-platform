@@ -21,7 +21,7 @@ class HistoryOrderSyncMySqlTest extends HistoryOrderSyncTest {
         var jdbc = new JdbcTemplate(ds);
         for (String table :
                 java.util.List.of(
-                        "order_refund_record", "order_financial_event", "order_fulfillment_execution",
+                        "order_receipt_duplicate_decision","order_refund_record", "order_financial_event", "order_fulfillment_execution",
                         "order_fund_document", "order_sales_shipment", "order_invoice", "order_number_mapping",
                         "order_history_reconciliation_audit",
                         "order_manual_sync_protection",

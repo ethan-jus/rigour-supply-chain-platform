@@ -2795,6 +2795,29 @@ public final class DhbOrderSyncService {
         return true;
     }
 
+    private static ProjectionRejected allocationReview(String no) {
+        return new ProjectionRejected("DHB_RECEIPT_SOURCE_CHANGED_REVIEW",
+                "收款超出应付，未能核实唯一的已确认订单抵扣，请核对资金分配","MAPPING",
+                Map.of("required","已确认付款和订单实付一致"),Map.of("sourceReceiptNo",no));
+    }
+
+    // 收款单保留原额。订单核销只能采用同单同款的确切付款明细，不能把差额推定为退款或预存款。
+    Payment confirmedAllocation(Connector connector,String orderNo,String receiptNo,BigDecimal gross) {
+        if (blank(orderNo) || blank(receiptNo) || gross==null) return null;
+        var page=client.getPayments(connector,new PaymentQuery(PageRequest.first(DEFAULT_PAGE_SIZE),orderNo,null,"pend_receipted"));
+        if (page.hasNext() || page.total()!=page.items().size()) return null;
+        var matches=page.items().stream().filter(p -> receiptNo.equals(p.receiptNumber())).toList();
+        if (matches.size()!=1) return null;
+        Payment p=matches.getFirst();
+        if (!orderNo.equals(p.orderNumber()) || blank(p.paymentNumber()) || !"CONFIRMED".equals(verifiedReceiptStatus(p.status()))
+                || p.amount()==null || p.amount().signum()<=0 || p.amount().compareTo(gross)>=0) return null;
+        var detail=client.getOrderContent(connector,orderNo);
+        if (detail==null || !orderNo.equals(detail.orderNumber()) || inactiveOrderStatus(detail.status(),detail.attributes())!=null) return null;
+        var paid=decimal(detail.attributes().get("AccountPaid"));
+        var total=decimal(detail.attributes().get("DiscountTotal"));
+        return paid!=null && total!=null && paid.compareTo(p.amount())==0 && paid.compareTo(total)<=0 ? p : null;
+    }
+
     private ProjectionOutcome projectReceipt(
             CallerIdentity caller, SyncTaskContext task, UUID runId, Receipt receipt) {
         Map<String, Object> attributes = map(receipt == null ? null : receipt.attributes());
@@ -2876,6 +2899,29 @@ public final class DhbOrderSyncService {
                                     orderServiceCaller(caller.tenantId()), receiptCommand)
                             : orderProjectionClient.registerReceipt(
                                     orderServiceCaller(caller.tenantId()), receiptCommand);
+            BigDecimal appliedAmount = null;
+            if (receiptIntake != null && "VERIFY_PAYMENT".equals(receiptIntake.state())) {
+                var allocation = confirmedAllocation(task.connector(),receiptCommand.sourceOrderNo(),
+                        sourceReceiptNo,receiptCommand.amount());
+                if (allocation==null)
+                    throw allocationReview(sourceReceiptNo);
+                appliedAmount=allocation.amount();
+                var net = new com.rigour.order.api.v1.model.HistorySyncModels.Receipt(
+                        task.connectorId(),sourceReceiptNo,receiptCommand.sourceOrderNo(),receiptCommand.customerId(),
+                        appliedAmount,receiptCommand.occurredAt(),receiptCommand.status(),receiptCommand.updatedAt(),
+                        fingerprint(raw.payloadChecksum()+":"+allocation.paymentNumber()+":"+appliedAmount.toPlainString()),
+                        receiptCommand.confirmedBy(),receiptCommand.confirmedAt());
+                receiptIntake=orderProjectionClient.registerReceipt(orderServiceCaller(caller.tenantId()),net);
+                if (receiptIntake!=null && "VERIFY_PAYMENT".equals(receiptIntake.state()))
+                    throw allocationReview(sourceReceiptNo);
+                if (receiptIntake!=null && Set.of("SYNCED","NEW").contains(receiptIntake.state())) {
+                    var refreshed=orderProjectionClient.syncHistoricalPaymentStatus(orderServiceCaller(caller.tenantId()),
+                            new com.rigour.order.api.v1.model.HistorySyncModels.FundPaymentStatus(
+                                task.connectorId(),allocation.paymentNumber(),net.sourceOrderNo(),"CONFIRMED",net.amount()));
+                    if (refreshed==null || !"SYNCED".equals(refreshed.state()))
+                        throw new IllegalStateException("付款抵扣金额待同步");
+                }
+            }
             if (receiptIntake == null) throw new IllegalStateException("回款接续接口未返回结果");
             if ("STALE".equals(receiptIntake.state())) {
                 store.markRawProcessed(caller.tenantId(), raw.rawLandingId());
@@ -2970,7 +3016,8 @@ public final class DhbOrderSyncService {
             if (existing != null
                     && existing.internalObjectId() != null
                     && Objects.equals(existing.payloadChecksum(), raw.payloadChecksum())
-                    && paymentProjectionComplete(current)) {
+                    && paymentProjectionComplete(current)
+                    && (appliedAmount==null || appliedAmount.compareTo(current.paidAmount())==0)) {
                 store.markRawProcessed(caller.tenantId(), raw.rawLandingId());
                 resolveProjectionIssues(caller, SOURCE_OBJECT_SALES_PAYMENT, sourceReceiptNo);
                 store.recordSyncLog(
@@ -3004,7 +3051,7 @@ public final class DhbOrderSyncService {
                                     receiptIntake.employeeName(),
                                     paymentCommand.paymentTime(),
                                     paymentCommand.paymentMethodCode(),
-                                    paymentCommand.paidAmount(),
+                                    appliedAmount==null ? paymentCommand.paidAmount() : appliedAmount,
                                     paymentCommand.voucherKeys(),
                                     paymentCommand.remark(),
                                     paymentCommand.revision(),
@@ -3071,12 +3118,14 @@ public final class DhbOrderSyncService {
                     runId,
                     raw,
                     sourceReceiptNo,
-                    "DHB_RECEIPT_PROJECTION_FAILED",
+                    safeMessage(error).contains("累计回款超过来源订单额")
+                            ? "DHB_RECEIPT_SOURCE_CHANGED_REVIEW" : "DHB_RECEIPT_PROJECTION_FAILED",
                     safeMessage(error),
                     "PROJECTION",
                     Map.of("sourceReceiptNo", sourceReceiptNo),
                     Map.of("error", safeMessage(error)));
-            return ProjectionOutcome.REJECTED;
+            return safeMessage(error).contains("累计回款超过来源订单额")
+                    ? ProjectionOutcome.MANUAL_RECEIPT_REVIEW : ProjectionOutcome.REJECTED;
         }
     }
 
@@ -3093,6 +3142,7 @@ public final class DhbOrderSyncService {
                         orderServiceCaller(caller.tenantId()), task.connectorId(), null);
         var known = Set.copyOf(candidates);
         var present = new java.util.HashSet<String>();
+        var inactive = new ArrayList<OrderSummary>();
         var missing = new ArrayList<OrderSummary>();
         var pendingReview = new java.util.HashSet<String>();
         PageRequest request = PageRequest.first(1000);
@@ -3113,6 +3163,8 @@ public final class DhbOrderSyncService {
                         && "PENDING_REVIEW".equals(dhbOrderStatusCode(item.status()))) {
                     pendingReview.add(item.orderNumber());
                 }
+                if (known.contains(item.orderNumber()) && inactiveOrderStatus(item.status(),map(item.attributes()))!=null)
+                    inactive.add(item);
                 if (!known.contains(item.orderNumber()) && item.createdAt() != null
                         && !item.createdAt().isBefore(HISTORY_CUTOVER)
                         && inactiveOrderStatus(item.status(), map(item.attributes())) == null) {
@@ -3139,7 +3191,25 @@ public final class DhbOrderSyncService {
         }
         int pendingRechecks = pendingReview.isEmpty() ? 0 : incrementalWork.requeueStalePendingOrders(
                 caller.tenantId(), task.connectorId(), pendingReview, Instant.now());
-        long deleted = 0, review = 0;
+        long deleted = 0, review = 0, cancelled = 0;
+        if (!inactive.isEmpty()) {
+            var actor=orderServiceCaller(caller.tenantId());
+            var states=orderProjectionClient.inactiveSources(actor,task.connectorId());
+            for (var item:inactive) {
+                String status=inactiveOrderStatus(item.status(),map(item.attributes()));
+                String previous=states.get(item.orderNumber());
+                if (status.equals(previous) || "DELETED".equals(previous)) continue;
+                var result=orderProjectionClient.cancelSourceOrder(actor,
+                        new com.rigour.order.api.v1.model.HistorySyncModels.CancelSourceOrder(
+                                task.connectorId(),item.orderNumber(),status,item.createdAt(),item.amount(),
+                                first(item.attributes(),"ClientName"),item.updatedAt(),null,
+                                new com.rigour.order.api.v1.model.HistorySyncModels.SourceLifecycleEvidence(
+                                        null,null,null,"完整订单清单明确标记失效："+item.status())));
+                if (result==null || !status.equals(result.state())) review++;
+                else if ("DELETED".equals(status)) deleted++;
+                else cancelled++;
+            }
+        }
         for (String no : candidates) {
             if (present.contains(no) || !client.orderMissing(task.connector(), no)) continue;
             var result =
@@ -3169,7 +3239,7 @@ public final class DhbOrderSyncService {
                 deleted,
                 review,
                 Map.of(),
-                "来源存在性核对完成；已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔，缺失订单进入补拉队列 " + queued + " 笔，待审核状态复核 " + pendingRechecks + " 笔。",
+                "来源核对完成，已取消 " + cancelled + " 笔，已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔，缺失订单进入补拉队列 " + queued + " 笔，待审核状态复核 " + pendingRechecks + " 笔。",
                 0L,
                 0L,
                 deleted,
@@ -3407,7 +3477,8 @@ public final class DhbOrderSyncService {
                     var refreshed = orderProjectionClient.syncHistoricalPaymentStatus(orderServiceCaller(caller.tenantId()),
                             new com.rigour.order.api.v1.model.HistorySyncModels.FundPaymentStatus(task.connectorId(),
                                     sourcePaymentNo, payment.orderNumber(), "CONFIRMED".equals(status) ? "CONFIRMED"
-                                            : "CANCELLED".equals(status) ? "CANCELLED" : "PENDING"));
+                                            : "CANCELLED".equals(status) ? "CANCELLED" : "PENDING",
+                                    "CONFIRMED".equals(status) && !business.isBefore(HISTORY_CUTOVER) ? payment.amount() : null));
                     if (refreshed == null || !Set.of("SYNCED", "MANUAL_PROTECTED").contains(refreshed.state()))
                         throw new IllegalStateException("历史付款状态尚未核对成功");
                     // 每日状态检查不重新下载旧图片，也不将付款完整投影的工作项标记为完成。

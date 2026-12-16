@@ -43,6 +43,8 @@ class HistoryOrderSyncTest {
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         tx.setIsolationLevel(
                 org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        db.execute(new ClassPathResource("db/migration/V87__receipt_duplicate_decision.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).split(" ENGINE=")[0]);
         db.execute(
                 "CREATE TABLE order_sales_order(tenant_id VARCHAR(36),id BIGINT,customer_id"
                     + " BIGINT,source_system_code VARCHAR(32),source_order_no VARCHAR(128),order_no"
@@ -1317,6 +1319,31 @@ class HistoryOrderSyncTest {
                 .isEqualTo("metadata-new");
         assertThat(db.queryForObject("SELECT source_order_no FROM order_sync_receipt WHERE receipt_no='R1'", String.class))
                 .isEqualTo("D1");
+    }
+
+    @Test
+    void confirmedAllocationReplacesOldOrderCreditAndDuplicateDecisionOnlyMatchesKnownVersion() {
+        intake("D1",1,"2090","1");
+        db.update("UPDATE order_sync_source SET state='NEW'");
+        order(1,1,"810","2090","1");
+        db.update("UPDATE order_sales_order SET source_system_code='DINGHUOBAO',source_order_no='D1'");
+        pay(receipt("R1","D1","2090","RECEIVED","old"));
+        db.update("UPDATE order_sync_source SET amount=810");
+        db.update("INSERT INTO order_payment_record(id,tenant_id,connector_id,source_system_code,source_document_no,order_id,customer_id,paid_amount,payment_status_code,payment_time,revision,deleted) VALUES(1,?,?,'DINGHUOBAO','R1',1,1,2090,'RECEIVED',?,0,0)",
+                tenant,connector.toString(),java.sql.Timestamp.from(paidAt));
+        assertThat(pay(receipt("R1","D1","2090","CONFIRMED","gross")).state()).isEqualTo("VERIFY_PAYMENT");
+        assertThat(paid(1)).isEqualByComparingTo("2090");
+        var net=receipt("R1","D1","810","CONFIRMED","net");
+        assertThat(pay(net).state()).isEqualTo("SYNCED");
+        pay(net);
+        assertThat(paid(1)).isEqualByComparingTo("810");
+        assertThat(db.queryForObject("SELECT payment_status_code FROM order_payment_record",String.class)).isEqualTo("CHECKED");
+        db.update("INSERT INTO order_sync_receipt(tenant_id,connector_id,receipt_no,source_order_no,customer_id,amount,source_status,checksum,state) "
+                + "VALUES(?,?,'R2','D1',1,810,'CANCELLED','old','CANCELLED')",tenant,connector.toString());
+        db.update("INSERT INTO order_receipt_duplicate_decision VALUES(?,?,'R2','duplicate','R1','verified',CURRENT_TIMESTAMP)",tenant,connector.toString());
+        assertThat(pay(receipt("R2","D1","810","CONFIRMED","duplicate")).state()).isEqualTo("MANUAL_PROTECTED");
+        assertThatThrownBy(()->pay(receipt("R2","D1","810","CONFIRMED","different"))).isInstanceOf(BusinessException.class);
+        assertThat(paid(1)).isEqualByComparingTo("810");
     }
 
     @Test

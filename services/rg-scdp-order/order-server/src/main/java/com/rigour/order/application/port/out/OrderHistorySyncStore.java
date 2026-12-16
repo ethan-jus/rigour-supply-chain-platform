@@ -6,6 +6,8 @@ import com.rigour.order.api.v1.model.HistorySyncModels.*;
 public interface OrderHistorySyncStore {
     java.util.List<String> knownSources(String tenant, java.util.UUID connectorId, String sourceNo);
 
+    java.util.Map<String,String> inactiveSources(String tenant, java.util.UUID connectorId);
+
     java.util.List<SourceLifecycleEvent> lifecycleEvents(String tenant, long orderId);
 
     StoreView overview(String tenant, Long customerId);

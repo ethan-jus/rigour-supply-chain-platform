@@ -12,6 +12,9 @@ public interface OrderHistorySyncApi {
     @GetMapping(BASE + "/source-orders/known")
     ApiResponse<java.util.List<String>> knownSources(@RequestParam java.util.UUID connectorId, @RequestParam(required = false) String sourceNo);
 
+    @GetMapping(BASE + "/source-orders/inactive")
+    ApiResponse<java.util.Map<String,String>> inactiveSources(@RequestParam java.util.UUID connectorId);
+
     @GetMapping(BASE + "/orders/{orderId}/lifecycle")
     ApiResponse<java.util.List<SourceLifecycleEvent>> lifecycle(@PathVariable long orderId);
 

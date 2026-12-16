@@ -20,6 +20,10 @@ public class OrderHistorySyncController implements OrderHistorySyncApi {
         return ApiResponse.success(service.knownSources(connectorId, sourceNo));
     }
 
+    public ApiResponse<java.util.Map<String,String>> inactiveSources(java.util.UUID connectorId) {
+        return ApiResponse.success(service.inactiveSources(connectorId));
+    }
+
     public ApiResponse<java.util.List<SourceLifecycleEvent>> lifecycle(long orderId) {
         return ApiResponse.success(service.lifecycle(orderId));
     }
