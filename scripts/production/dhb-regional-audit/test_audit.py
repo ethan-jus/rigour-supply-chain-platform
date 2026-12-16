@@ -143,6 +143,34 @@ class AuditTest(unittest.TestCase):
         result = self.result()
         self.assertEqual([(i["kind"], i["action"]) for i in result["issues"]], [("成交部门", "BI")])
 
+    def test_historical_void_only_locates_source_after_exact_review(self):
+        self.order["AccountPaid"] = "4.00"
+        self.src["confirmed"]["FR.1"] = dict(
+            OrdersNum=DOC, Amount="5.00", TypeId="Offline", ReceiptsDate="2026-12-08"
+        )
+        self.data["payments"] = [dict(deleted=1, source_document_no="FR.1", archived_department=10)]
+        self.policy["voucher_frames"] = {"FR.1": dict(
+            order=DOC, amount=500, type="Offline", day="2026-12-08", ledger_day="2026-12-08",
+            allocations=[], reason="核定作废",
+        )}
+        result = self.result()["regions"]["本月"]["深圳战区"]
+        self.assertEqual((result["来源已确认"], result["已确认"]), (400, 0))
+        self.src["confirmed"]["FR.1"]["Amount"] = "5.01"
+        self.assertEqual(self.result()["regions"]["本月"]["深圳战区"]["来源已确认"], 0)
+
+    def test_status_lag_keeps_source_and_actual_in_same_payment_department(self):
+        self.order["AccountPaid"] = "4.00"
+        self.src["confirmed"]["FR.1"] = dict(
+            OrdersNum=DOC, Amount="5.00", TypeId="Offline", ReceiptsDate="2026-12-08"
+        )
+        fields = dict(order_id=1, payment_no="P1", source_document_no="FR.1",
+                      paid_amount=Decimal("5.00"), payment_status_code="RECEIVED")
+        self.data["payments"] = [dict(id=1, deleted=0, performance_department=10, **fields)]
+        self.data["cash"] = [dict(payment_id=1, reference_no="FR.1", cash_at=STAMP,
+                                  performance_department_id=10, region_code="sub", **fields)]
+        result = self.result()["regions"]["本月"]["深圳战区"]
+        self.assertEqual((result["已确认差"], result["待确认差"]), (-400, 500))
+
     def test_identical_department_names_stay_separate(self):
         self.data["cities"].append(
             dict(department_id=81, department_path="[81,1]", city_name="深圳战区", region_code="other")

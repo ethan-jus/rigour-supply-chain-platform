@@ -41,10 +41,18 @@ WHERE tenant_id=@TENANT AND connector_id=@CONNECTOR AND object_type IN ('RECEIPT
 
 CREATE OR REPLACE VIEW manual AS SELECT source_object_type,source_id FROM rigour_integration.integration_manual_resolution WHERE tenant_id=UUID_TO_BIN(@TENANT) AND connector_id=UUID_TO_BIN(@CONNECTOR) AND status='ACTIVE';
 
-CREATE OR REPLACE VIEW payments AS SELECT id, order_id, payment_no, source_document_no, paid_amount, payment_status_code, deleted,
- CASE WHEN NULLIF(TRIM(payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(payment_owner_code),'') IS NOT NULL
- THEN payment_owner_department_id END performance_department
- FROM rigour_order.order_payment_record WHERE tenant_id=@TENANT;
+CREATE OR REPLACE VIEW payments AS SELECT p.id,p.order_id,p.payment_no,p.source_document_no,p.paid_amount,p.payment_status_code,p.deleted,
+ CASE WHEN p.deleted=1 THEN p.payment_owner_department_id END archived_department,
+ CASE WHEN NULLIF(TRIM(p.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(p.payment_owner_code),'') IS NOT NULL
+ THEN (SELECT IF(COUNT(*)=1,MIN(h.department_id),NULL) FROM rigour_hr.hr_employee_assignment h
+   WHERE h.tenant_id=@TENANT AND h.employee_code=p.payment_owner_code COLLATE utf8mb4_general_ci
+   AND h.effective_from<=COALESCE(r.cash_at,p.payment_time)
+   AND (h.effective_to IS NULL OR h.effective_to>COALESCE(r.cash_at,p.payment_time)))
+ END performance_department
+ FROM rigour_order.order_payment_record p
+ LEFT JOIN rigour_bi.bi_cash_application a ON a.tenant_id=@TENANT AND a.id=p.id
+ LEFT JOIN rigour_bi.bi_cash_receipt r ON r.tenant_id=@TENANT AND r.id=UNHEX(a.cash_key)
+ WHERE p.tenant_id=@TENANT;
 
 DELIMITER //
 CREATE PROCEDURE requeue(IN kind VARCHAR(24), IN doc VARCHAR(128), IN version_hash CHAR(64), IN p_order VARCHAR(128), IN p_status VARCHAR(32), IN p_amount DECIMAL(24,6))

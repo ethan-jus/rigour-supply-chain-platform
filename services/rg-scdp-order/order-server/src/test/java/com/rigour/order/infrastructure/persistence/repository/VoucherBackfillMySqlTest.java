@@ -29,7 +29,7 @@ class VoucherBackfillMySqlTest {
         db.update("INSERT INTO order_payment_record VALUES(6,'a',?,'DINGHUOBAO','FR6','FR6#C21-2','DD6',0,'[]',1296)",connector.toString());
         db.update("INSERT INTO order_sync_receipt VALUES('a',?,'FR6','DH6'),('b',?,'FR6','WRONG_TENANT'),('a',?,'FR6','WRONG_CONNECTOR')",connector.toString(),connector.toString(),other.toString());
         var before=db.queryForList("SELECT * FROM order_payment_record ORDER BY id");
-        var store=new JdbcOrderHistorySyncStore(db,null,null,null);var start=Instant.now().minusSeconds(1);
+        var store=new JdbcOrderHistorySyncStore(db,null,null,null,null);var start=Instant.now().minusSeconds(1);
         var first=store.claimVoucherBackfill("a",new VoucherBackfillClaim(connector,1,start));
         assertThat(first).hasSize(1);assertThat(first.getFirst().paymentId()).isEqualTo(1);
         assertThat(first.getFirst().receipts()).containsExactly(new VoucherReceiptReference("FR1","DH1"));

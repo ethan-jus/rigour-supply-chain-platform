@@ -1308,9 +1308,10 @@ class BiSupplyScopeIntegrationTest {
         jdbc.update("""
                 INSERT INTO bi_hr_employee_assignment(tenant_id,id,employee_code,department_id,effective_from,effective_to)
                 VALUES (?,1,'A',20,'2026-07-01',NULL),(?,2,'B',20,'2026-07-01','2026-08-01'),
-                       (?,3,'B',10,'2026-08-01',NULL),(?,4,'C',20,'2026-07-01',NULL),(?,5,'C',10,'2026-07-01',NULL)
-                """,tenant,tenant,tenant,tenant,tenant);
-        jdbc.update("INSERT INTO bi_source_order_order_payment_record(tenant_id,id,order_id,payment_owner_code,payment_owner_evidence,payment_owner_department_id) VALUES(?,1,2,'C','snapshot',30)",tenant);
+                       (?,3,'B',10,'2026-08-01',NULL),(?,4,'C',20,'2026-07-01',NULL),(?,5,'C',10,'2026-07-01',NULL),
+                       (?,6,'D',30,'2026-09-01','2026-10-01'),(?,7,'D',20,'2026-10-01',NULL)
+                """,tenant,tenant,tenant,tenant,tenant,tenant,tenant);
+        jdbc.update("INSERT INTO bi_source_order_order_payment_record(tenant_id,id,order_id,payment_owner_code,payment_owner_evidence,payment_owner_department_id,payment_time,deleted) VALUES(?,1,2,'D','snapshot',30,'2026-09-15',0)",tenant);
         for (int repeat=0;repeat<3;repeat++) {
             jdbc.update("UPDATE bi_source_hr_hr_employee SET department_id=?,department_path=JSON_ARRAY(1,?) WHERE tenant_id=?",repeat==0 ? 30 : 20,repeat==0 ? 30 : 20,tenant);
             productionMapper.clearCityDimension(tenant);
@@ -1323,6 +1324,10 @@ class BiSupplyScopeIntegrationTest {
             assertThat(jdbc.queryForObject("SELECT region_code FROM bi_sales_payment_fact WHERE tenant_id=?",String.class,tenant)).isEqualTo("CITY-JH");
             assertThat(jdbc.queryForObject("SELECT region_code FROM bi_sales_order_line_fact WHERE tenant_id=?",String.class,tenant)).isEqualTo("CITY-HZ");
         }
+        jdbc.update("UPDATE bi_source_order_order_payment_record SET payment_owner_department_id=20 WHERE tenant_id=?",tenant);
+        productionMapper.alignOperatingPaymentCities(tenant);
+        assertThat(jdbc.queryForMap("SELECT region_code,department_basis FROM bi_sales_payment_fact WHERE tenant_id=?",tenant))
+                .containsEntry("region_code","CITY-JH").containsEntry("department_basis","REVIEW");
         jdbc.update("DELETE FROM bi_hr_employee_assignment WHERE tenant_id=?",tenant);
         productionMapper.alignOperatingOrderCities(tenant);
         assertThat(jdbc.queryForMap("SELECT performance_department_id,department_basis,region_code FROM bi_sales_order_fact WHERE tenant_id=? AND order_id=2",tenant))

@@ -339,8 +339,16 @@ def compare(src, data, policy, today):
                 "看板有效单未匹配本轮来源，需核对取消或独立业务来源",
             )
     all_refs = {r["source_document_no"] for r in data["payments"]}
+    archived = defaultdict(set)
+    for row in data["payments"]:
+        if row["deleted"] and row.get("archived_department") in cities:
+            archived[row["source_document_no"]].add(root(row["archived_department"]))
+
     def split(ref, status, amount):
         parts = payment_parts[ref, status]
+        # 同一凭证的确认状态变更不改变员工部门，只比较归属，不改动实收状态。
+        if not parts:
+            parts = payment_parts[ref, "RECEIVED" if status == "CHECKED" else "CHECKED"]
         if parts and sum(parts.values()) == amount:
             return parts
         return {next(iter(parts)) if len(parts) == 1 else UNKNOWN: amount}
@@ -353,13 +361,8 @@ def compare(src, data, policy, today):
         amount = cents(voucher["Amount"])
         distribution = split(ref, "CHECKED", amount)
         region = next(iter(distribution)) if len(distribution) == 1 else UNKNOWN
-        for dep, value in distribution.items():
-            flows[no].append((day, value, dep))
-            total("来源当期已确认凭证票面", dep, day, value)
         parts = sorted(allocations[ref])
         target = by_id[matched[no]]["order_no"] if no in matched else None
-        if sum(a for _, _, a in parts) == amount and all(n == target and d == day for n, d, _ in parts):
-            continue
         frame = dict(
             order=no,
             amount=amount,
@@ -369,7 +372,16 @@ def compare(src, data, policy, today):
             allocations=parts,
         )
         rule = policy.get("voucher_frames", {}).get(ref, {})
-        if rule and all(rule.get(k) == v for k, v in frame.items()):
+        verified = rule and all(rule.get(k) == v for k, v in frame.items())
+        # 仅对已核定且凭证未变的历史作废项沿用存档部门做来源对账，绝不计回系统实收。
+        if verified and not parts and ref not in pending and len(archived[ref]) == 1:
+            distribution = {next(iter(archived[ref])): amount}
+        for dep, value in distribution.items():
+            flows[no].append((day, value, dep))
+            total("来源当期已确认凭证票面", dep, day, value)
+        if sum(a for _, _, a in parts) == amount and all(n == target and d == day for n, d, _ in parts):
+            continue
+        if verified:
             issues.append(dict(no=ref, kind="已核定收款分配", known=True, reason=rule["reason"], order=no))
         else:
             safe = (

@@ -308,7 +308,10 @@ class JdbcOrderRegisterStoreMySqlTest {
         var actor=new com.rigour.shared.context.CallerIdentity("SERVICE",UUID.randomUUID(),UUID.fromString(tenant),null,null,UUID.randomUUID(),0,0,0,java.util.Set.of(),java.util.Set.of());
         try(var context=org.mockito.Mockito.mockStatic(com.rigour.shared.context.AuthorizationContext.class)) {
             context.when(com.rigour.shared.context.AuthorizationContext::requireCurrent).thenReturn(actor);
-            var resolver=new PaymentOwnerResolver(jdbc,owners);
+            var history=org.mockito.Mockito.mock(OrderRegisterDepartmentWriter.class);
+            org.mockito.Mockito.when(history.assignmentAt(tenant,"LI",Instant.parse("2026-09-02T00:00:00Z")))
+                    .thenReturn(new com.rigour.order.application.port.out.HrEmployeeDisplayClient.Assignment(99,12,"杭州二部"));
+            var resolver=new PaymentOwnerResolver(jdbc,owners,history);
             // 查询暂失败时不能用旧订单业务员替代新的回款人。
             org.mockito.Mockito.when(owners.resolve(actor,1L)).thenThrow(new IllegalStateException("暂不可用"));
             resolver.resolve(tenant,id);
@@ -403,7 +406,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(page.totals().get("receivedAmount")).isEqualByComparingTo("100");
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='LI',payment_owner_name='李四',payment_owner_evidence='人工确认交接' WHERE tenant_id=?",tenant);
         var owners=org.mockito.Mockito.mock(com.rigour.order.application.port.out.OrderAttributionClient.class);
-        new PaymentOwnerResolver(jdbc,owners).resolve(tenant,page.items().getFirst().id());
+        new PaymentOwnerResolver(jdbc,owners,org.mockito.Mockito.mock(OrderRegisterDepartmentWriter.class)).resolve(tenant,page.items().getFirst().id());
         org.mockito.Mockito.verifyNoInteractions(owners);
         page=store.payments(tenant,0,20,allocationCriteria(null,null));
         assertThat(page.items().getFirst().paymentOwner().employeeCode()).isEqualTo("LI");
@@ -422,7 +425,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 connector.toString(),"[\""+tenant+"/manual.png\"]",tenant,orderId);
         long paymentId=jdbc.queryForObject("SELECT id FROM order_payment_record WHERE tenant_id=? AND order_id=?",Long.class,tenant,orderId);
         var before=store.payments(tenant,0,20,allocationCriteria(null,null));
-        var sync=new JdbcOrderHistorySyncStore(jdbc,null,null,null);
+        var sync=new JdbcOrderHistorySyncStore(jdbc,null,null,null,null);
         var command=new com.rigour.order.api.v1.model.HistorySyncModels.ReceiptVouchers(connector,"FR1","FP1","DH1","CONFIRMED",List.of(tenant+"/fund-attachments/a.png",tenant+"/fund-attachments/b.png"));
         assertThat(sync.receiptVouchers(tenant,"tester",command).state()).isEqualTo("SYNCED");
         sync.receiptVouchers(tenant,"tester",command);
@@ -1817,7 +1820,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         jdbc.update("UPDATE order_payment_record SET connector_id=?,source_system_code='DINGHUOBAO',source_record_id='FR1',voucher_keys_json=? WHERE id=?", connector.toString(), "[\"" + manual + "\"]", paymentId);
         jdbc.update("INSERT INTO order_payment_voucher_exclusion(tenant_id,payment_id,voucher_key,reason,operation_id,created_by,created_time) VALUES(?,?,?,'人工移除',?,'tester',UTC_TIMESTAMP())", tenant, paymentId, excluded, UUID.randomUUID().toString());
         var before = store.payments(tenant,0,20,allocationCriteria(null,null));
-        var sync = new JdbcOrderHistorySyncStore(jdbc,null,null,null);
+        var sync = new JdbcOrderHistorySyncStore(jdbc,null,null,null,null);
         sync.receiptVouchers(tenant,"tester",new com.rigour.order.api.v1.model.HistorySyncModels.ReceiptVouchers(connector,"FR1","FP1","DH1","CONFIRMED",List.of(copy, tenant + "/fund-attachments/FP1/" + "b".repeat(64) + ".png")));
         assertThat(store.payments(tenant,0,20,allocationCriteria(null,null)).items().getFirst().attachments()).containsExactly(manual);
         sync.receiptVouchers(tenant,"tester",new com.rigour.order.api.v1.model.HistorySyncModels.ReceiptVouchers(connector,"FR1","FP1","DH1","CANCELLED",List.of()));

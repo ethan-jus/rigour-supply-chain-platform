@@ -5527,8 +5527,19 @@ SET l.region_code=o.region_code,l.region_name=o.region_name WHERE l.tenant_id=#{
 
     @Update("""
 UPDATE bi_sales_payment_fact p
-LEFT JOIN bi_source_order_order_payment_record r ON r.tenant_id=p.tenant_id AND r.id=p.payment_id
- AND NULLIF(TRIM(r.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(r.payment_owner_code),'') IS NOT NULL
+LEFT JOIN (
+ SELECT pay.tenant_id,pay.id,MIN(h.department_id) AS payment_owner_department_id
+ FROM bi_source_order_order_payment_record pay
+ LEFT JOIN bi_cash_application alloc ON alloc.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci AND alloc.id=pay.id
+ LEFT JOIN bi_cash_receipt receipt ON receipt.tenant_id=alloc.tenant_id AND receipt.id=UNHEX(alloc.cash_key)
+ JOIN bi_hr_employee_assignment h ON h.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci
+  AND h.employee_code=pay.payment_owner_code COLLATE utf8mb4_general_ci
+  AND h.effective_from<=COALESCE(receipt.cash_at,pay.payment_time)
+  AND (h.effective_to IS NULL OR h.effective_to>COALESCE(receipt.cash_at,pay.payment_time))
+ WHERE pay.tenant_id=#{tenantId} AND pay.deleted=0
+   AND NULLIF(TRIM(pay.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(pay.payment_owner_code),'') IS NOT NULL
+ GROUP BY pay.tenant_id,pay.id HAVING COUNT(*)=1 AND MIN(h.department_id)=MIN(pay.payment_owner_department_id)
+) r ON r.tenant_id=p.tenant_id AND r.id=p.payment_id
 LEFT JOIN bi_source_hr_hr_department d ON d.tenant_id=p.tenant_id AND d.id=r.payment_owner_department_id
 LEFT JOIN bi_sales_contact_city_dim city ON city.tenant_id=p.tenant_id
  AND city.department_id=(

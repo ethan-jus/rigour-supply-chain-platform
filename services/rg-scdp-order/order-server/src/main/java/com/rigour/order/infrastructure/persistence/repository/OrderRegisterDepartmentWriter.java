@@ -29,13 +29,17 @@ public class OrderRegisterDepartmentWriter {
         Object date=row.get("order_date");
         Instant at=date instanceof LocalDateTime local ? local.toInstant(ZoneOffset.UTC)
                 : ((java.sql.Timestamp)date).toLocalDateTime().toInstant(ZoneOffset.UTC);
-        var caller=new CallerIdentity("SERVICE",UUID.nameUUIDFromBytes(
-                "service:rigour-order-center-service".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
-                UUID.fromString(tenant),null,null,UUID.randomUUID(),0,0,0,Set.of(),Set.of("hr:employee:read"));
-        var assignment=hr.assignmentAt(caller,code,at);
+        var assignment=assignmentAt(tenant,code,at);
         if (assignment!=null) jdbc.update("UPDATE order_sales_order SET register_assignment_id=?,register_department_id=?,"
                 + "register_department_name=?,register_employee_code=?,register_order_date=?,updated_time=updated_time"
                 + " WHERE tenant_id=? AND id=? AND owner_employee_code=? AND order_date=?",
                 assignment.id(),assignment.departmentId(),assignment.departmentName(),code,date,tenant,id,code,date);
+    }
+
+    HrEmployeeDisplayClient.Assignment assignmentAt(String tenant, String code, Instant at) {
+        var caller=new CallerIdentity("SERVICE",UUID.nameUUIDFromBytes(
+                "service:rigour-order-center-service".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                UUID.fromString(tenant),null,null,UUID.randomUUID(),0,0,0,Set.of(),Set.of("hr:employee:read"));
+        return hr.assignmentAt(caller,code,at);
     }
 }
