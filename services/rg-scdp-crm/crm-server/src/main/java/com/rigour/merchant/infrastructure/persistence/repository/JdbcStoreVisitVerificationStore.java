@@ -37,7 +37,8 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         boolean riskOnly = "PASSED".equals(state) && row.get("recording_voice_review_reason") != null
                 && appeals.stream().noneMatch(a -> "RECORDING_SILENCE".equals(a.originalReason()));
         boolean pendingVisitReview=appeals.stream().anyMatch(a->"PENDING".equals(a.status())&&!"RECORDING_SILENCE".equals(a.originalReason()));
-        return new Verification(visit,pendingVisitReview?"APPEALED":state,(String)row.get("review_reason"),((Number)row.get("revision")).longValue(),
+        boolean offlineReview=appeals.stream().anyMatch(a->"PENDING".equals(a.status())&&"OFFLINE_LOCATION_REVIEW".equals(a.originalReason()));
+        return new Verification(visit,offlineReview?"PROCESSING":pendingVisitReview?"APPEALED":state,(String)row.get("review_reason"),((Number)row.get("revision")).longValue(),
                 own&&row.get("submitted_at")!=null&&!pending&&(riskOnly||Set.of("FAILED","INSUFFICIENT").contains(state))&&!"CANCELLED".equals(row.get("review_source")),appeals);
     }
     @Override @Transactional public Verification appeal(StoreScope s,String store,String visit,AppealCommand c,Instant now){

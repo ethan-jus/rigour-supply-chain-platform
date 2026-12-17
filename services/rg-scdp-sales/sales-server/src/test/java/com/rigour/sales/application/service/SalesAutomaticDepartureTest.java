@@ -21,11 +21,22 @@ class SalesAutomaticDepartureTest {
     }
     @Test void offlineUploadUsesOriginalObservationsAndAllNativePlatformsHaveTheSameRule() {
         for(String source:List.of("APP_GPS","APP_ANDROID_FUSED","APP_IOS_LOCATION","APP_HARMONY_LOCATION")) {
-            var last=point(25,"40.006",10,source);
-            var found=SalesWorkVisitService.confirmedDeparture(List.of(last,point(10,"40.006",10,source)),start,policy,target);
+            var last=point(55,"40.006",10,source);
+            var found=SalesWorkVisitService.confirmedDeparture(List.of(last,point(35,"40.006",10,source),point(10,"40.006",10,source)),start,policy,target);
             assertThat(found).isEqualTo(last);
             assertThat(found.clientOccurredAt()).isNotEqualTo(found.serverReceivedAt());
         }
+    }
+    @Test void GPSJumpAndDelayedBatchReturningInsideNeverCloseTheVisit() {
+        var gps="APP_GPS";
+        var first=point(10,"40.0076",20,gps);
+        var second=point(22,"40.0075",20,gps);
+        var third=point(33,"40.0073",20,gps);
+        assertThat(SalesWorkVisitService.confirmedDeparture(List.of(first,second,third),start,policy,target)).isNull();
+        assertThat(SalesWorkVisitService.confirmedDeparture(List.of(first,second,third,point(65,"40.007",20,gps),
+                point(70,"40.0001",20,gps)),start,policy,target)).isNull();
+        assertThat(SalesWorkVisitService.confirmedDeparture(List.of(point(10,"40.0001",30,"APP_NETWORK"),
+                point(15,"40.25",8,gps),point(40,"40.25",8,gps),point(65,"40.25",8,gps)),start,policy,target)).isNull();
     }
     @Test void driftImprecisionLongGapsAndNetworkFixesCannotAutoEndAVisit() {
         for(var rows:List.of(
@@ -39,8 +50,8 @@ class SalesAutomaticDepartureTest {
     @Test void unsetAccuracyLimitMatchesClientRulesButStillSubtractsReportedUncertainty() {
         var unrestricted=new VisitPolicy(policy.id(),"v","拜访",1,"PUBLISHED",false,true,500,0,0,true,600,30,
                 new CaptureRules(true,null,true,false,false,true,500));
-        var last=point(30,"40.009",150,"APP_HARMONY_LOCATION");
-        assertThat(SalesWorkVisitService.confirmedDeparture(List.of(point(10,"40.009",150,"APP_HARMONY_LOCATION"),last),start,unrestricted,target)).isEqualTo(last);
+        var last=point(55,"40.009",150,"APP_HARMONY_LOCATION");
+        assertThat(SalesWorkVisitService.confirmedDeparture(List.of(point(10,"40.009",150,"APP_HARMONY_LOCATION"),point(35,"40.009",150,"APP_HARMONY_LOCATION"),last),start,unrestricted,target)).isEqualTo(last);
         assertThat(SalesWorkVisitService.confirmedDeparture(List.of(point(10,"40.005",150,"APP_HARMONY_LOCATION"),point(30,"40.005",150,"APP_HARMONY_LOCATION")),start,unrestricted,target)).isNull();
     }
 }

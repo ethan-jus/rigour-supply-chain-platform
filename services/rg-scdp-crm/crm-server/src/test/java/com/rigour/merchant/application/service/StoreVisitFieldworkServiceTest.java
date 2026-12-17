@@ -18,6 +18,10 @@ class StoreVisitFieldworkServiceTest {
         assertThatThrownBy(()->service.validate("1","2",draft("OPEN",null,"CONTACTED",List.of(),true,List.of(),null,null))).hasMessageContaining("接待人");
         assertThatThrownBy(()->service.validate("1","2",draft("OPEN",null,"CONTACTED",List.of("3"),false,List.of(),null,null))).hasMessageContaining("业务进展");verifyNoInteractions(store);
     }
+    @Test void acceptsOfflineReceptionWhenOnlineStartHadNoCachedContact(){
+        var draft=new Draft(1,"OPEN",null,"TYPE","CONTACTED",List.of(),true,List.of(),null,null,null,null,"前台小李");
+        assertThat(service.validate("1","2",draft).labels()).containsEntry("OFFLINE_RECEPTION_NAME","前台小李");
+    }
     @Test void closedAndNoContactOtherRequireTheirOwnEvidence(){
         assertThatThrownBy(()->service.validate("1","2",draft("TEMP_CLOSED",null,"OTHER_NO_CONTACT",List.of(),false,List.of(),"BUSY",null))).hasMessageContaining("停业依据");
         assertThatThrownBy(()->service.validate("1","2",draft("OPEN",null,"OTHER_NO_CONTACT",List.of(),false,List.of(),"OTHER",null))).hasMessageContaining("未接触原因");

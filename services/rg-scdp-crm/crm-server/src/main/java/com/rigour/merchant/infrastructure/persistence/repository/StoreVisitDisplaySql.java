@@ -6,6 +6,9 @@ final class StoreVisitDisplaySql {
     static final String STATE="""
         CASE WHEN v.review_source='CANCELLED' THEN 'CANCELLED'
         WHEN v.status_code='EFFECTIVE' THEN 'EFFECTIVE'
+        WHEN v.review_reason='OFFLINE_LOCATION_REVIEW' AND EXISTS(SELECT 1 FROM crm_visit_appeal a
+          WHERE a.tenant_id=v.tenant_id AND a.visit_id=v.id AND a.status='PENDING'
+          AND a.original_reason='OFFLINE_LOCATION_REVIEW') THEN 'PROCESSING'
         WHEN EXISTS(SELECT 1 FROM crm_visit_appeal a WHERE a.tenant_id=v.tenant_id AND a.visit_id=v.id
           AND a.status='PENDING' AND NOT (a.original_reason <=> 'RECORDING_SILENCE')) THEN 'APPEALED'
         WHEN v.status_code='SUBMITTED' AND v.review_source='AUTOMATIC'

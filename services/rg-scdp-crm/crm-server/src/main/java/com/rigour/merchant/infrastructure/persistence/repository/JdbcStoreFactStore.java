@@ -93,7 +93,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
             // Keep the draft editable; the query projects this as PENDING_SUBMIT, never IN_PROGRESS.
             if(e.checkedOutAt()!=null && v.get("checked_out_at")==null && "IN_PROGRESS".equals(v.get("status_code"))) {
                 jdbc.update("UPDATE crm_visit SET checked_out_at=?,revision=revision+1,updated_at=?,updated_by='SALES_EVIDENCE' WHERE tenant_id=? AND id=?",ts(e.checkedOutAt()),ts(now),e.tenantId(),e.visitId());
-                jdbc.update("UPDATE crm_store_summary SET revision=revision+1,visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
+                jdbc.update("UPDATE crm_store_summary SET visit_synced_at=? WHERE tenant_id=? AND store_id=?",ts(now),e.tenantId(),e.storeId());
             }
             return;
         }

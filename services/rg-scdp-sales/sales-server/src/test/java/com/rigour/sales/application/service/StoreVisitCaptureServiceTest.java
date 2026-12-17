@@ -117,6 +117,14 @@ class StoreVisitCaptureServiceTest {
     }
 
 
+    @Test void manualReceptionRequiresAnOfflineCheckout() {
+        var capture=UUID.randomUUID();
+        when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200",null));
+        var draft=mock(Draft.class);
+        when(draft.offlineReceptionName()).thenReturn("前台小李");
+        var service=new StoreVisitCaptureService(context,days,store,crm,Clock.systemUTC(),visits,admission);
+        assertThatThrownBy(()->service.saveFieldwork(tenant,capture,draft)).hasMessageContaining("在线拜访请选择接待人");
+    }
     @Test void offlineFollowupUsesTheLocalCompletionDayEvenWhenReplayedAfterMidnight() {
         var capture=UUID.randomUUID();
         var midnight=Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"),ZoneOffset.UTC);
@@ -125,6 +133,7 @@ class StoreVisitCaptureServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service,"evidence",evidence);
         when(store.link(tenant,capture)).thenReturn(new StoreVisitCaptureStore.Link("100","300","200",midnight.instant().minusSeconds(60)));
         var draft=mock(Draft.class);
+        when(draft.offlineReceptionName()).thenReturn("前台小李");
         when(draft.nextContactDate()).thenReturn(LocalDate.of(2027,1,1));
         var facts=mock(SalesWorkManagementRepository.VisitAssessmentRow.class);
         when(facts.verifiedStorefrontPhotoCount()).thenReturn(1L);

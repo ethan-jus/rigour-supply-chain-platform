@@ -30,7 +30,10 @@ public class StoreFactService {
         if(e.cancelledAt()!=null && (e.submittedAt()!=null || e.cancelledAt().isBefore(e.checkedInAt()) || e.cancelledAt().isAfter(e.checkedAt())
                 || e.cancellationReason()==null || e.cancellationReason().isBlank() || e.cancellationReason().length()>200))
             throw new RequestValidationException("取消拜访参数无效");
-        if(e.interruptionReason()!=null && (e.cancelledAt()!=null || switch(e.interruptionReason()) {
+        // Older outbox entries also marked an offline cancellation as OFFLINE_CHECKOUT.
+        boolean offlineCancellation="OFFLINE_CHECKOUT".equals(e.interruptionReason()) && e.checkedOutAt()!=null
+                && e.cancelledAt()!=null && !e.checkedOutAt().isAfter(e.cancelledAt());
+        if(e.interruptionReason()!=null && !offlineCancellation && (e.cancelledAt()!=null || switch(e.interruptionReason()) {
             case "WORK_DAY_CUTOFF" -> e.checkedOutAt()!=null;
             case "OFFLINE_CHECKOUT" -> e.checkedOutAt()==null;
             case "PERMISSION_LOST" -> e.checkedOutAt()==null;
