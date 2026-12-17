@@ -36,7 +36,7 @@ public class JdbcStoreFactStore implements StoreFactStore {
     public void acceptEvidence(Evidence e,Instant now) {
         queryCache.changed(e.tenantId());
         lock(e.tenantId(),e.storeId());
-        var rows=jdbc.query("SELECT v.*,CAST(v.offline_capture AS UNSIGNED) offline_flag,o.deadline_at,o.ended_at AS ownership_ended_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
+        var rows=jdbc.query("SELECT v.*,o.deadline_at,o.ended_at AS ownership_ended_at FROM crm_visit v JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.id=v.ownership_id WHERE v.tenant_id=? AND v.id=?",(rs,n)->{
             var row=new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(rs,n);
             row.put("checkin_accepted_at",rs.getTimestamp("checkin_accepted_at"));
             row.put("deadline_at",rs.getTimestamp("deadline_at"));
@@ -85,6 +85,20 @@ public class JdbcStoreFactStore implements StoreFactStore {
             fieldwork.apply(e,now);
         }
         if(Set.of("MANUAL","RISK","CANCELLED").contains(Objects.toString(v.get("review_source"),""))) return;
+        // Older releases created a pending system ticket on offline submission. Only a
+        // newer, complete capture may supersede that ticket, never a user appeal.
+        boolean legacyOffline="AUTOMATIC".equals(v.get("review_source"))
+                && "OFFLINE_LOCATION_REVIEW".equals(v.get("review_reason"))
+                && "SUBMITTED".equals(v.get("status_code"));
+        if (legacyOffline && (e.submittedAt()==null || e.checkedOutAt()==null)) return;
+        if (legacyOffline) {
+            jdbc.update("""
+                    UPDATE crm_visit_appeal SET status='SUPERSEDED',reviewed_at=?,review_note='转入系统自动审核'
+                    WHERE tenant_id=? AND visit_id=? AND status='PENDING'
+                      AND original_reason='OFFLINE_LOCATION_REVIEW' AND request_id=CONCAT('offline-',visit_id)
+                      AND reviewer_user_id IS NULL AND decision IS NULL
+                    """,ts(now),e.tenantId(),e.visitId());
+        }
         if(jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING' AND COALESCE(original_reason,'')<>'RECORDING_SILENCE'",Integer.class,e.tenantId(),e.visitId())>0)return;
         // A result submitted before checkout is already pending review; keep that
         // receipt so a later capture heartbeat cannot make the cycle look idle.
@@ -101,26 +115,12 @@ public class JdbcStoreFactStore implements StoreFactStore {
         var deadline=instant(v.get("deadline_at"));
         boolean onSiteAtDeadline=v.get("ownership_ended_at")==null && e.checkedInAt().isBefore(deadline)
                 && (e.checkedOutAt()==null || !e.checkedOutAt().isBefore(deadline));
-        boolean late=v.get("submitted_at")==null
+        boolean late=v.get("submitted_at")==null || legacyOffline
                 ? !e.submittedAt().isBefore(deadline) && !onSiteAtDeadline
                 : "SUBMISSION_AFTER_DEADLINE".equals(v.get("review_reason"));
         String verification=late?"FAILED":e.checkedOutAt()==null?"PROCESSING":VisitEvidenceAssessment.state(anomalies);
         String status="PASSED".equals(verification)?"EFFECTIVE":"SUBMITTED";
         String reason=late?"SUBMISSION_AFTER_DEADLINE":anomalies.isEmpty()?"AUTO_EVIDENCE_COMPLETE":String.join(",",anomalies);
-        boolean offline = e.checkedOutAt()!=null && ("OFFLINE_CHECKOUT".equals(e.interruptionReason())
-                || ((Number)v.get("offline_flag")).intValue()==1);
-        if (offline) {
-            verification="INSUFFICIENT";
-            status="SUBMITTED";
-            reason="OFFLINE_LOCATION_REVIEW";
-            jdbc.update("""
-                    INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,
-                      original_state,original_reason,submitted_at,recording_review_required)
-                    VALUES(?,?,?,?,?,?,?,'INSUFFICIENT',?,?,?)
-                    """,IdWorker.getId(),e.tenantId(),e.storeId(),e.visitId(),v.get("salesperson_id"),"offline-"+e.visitId(),
-                    "离线拜访，请核对现场照片、录音和到离店时间"+(anomalies.isEmpty()?"":"，另有 "+String.join(",",anomalies)),
-                    reason,ts(now),voiceRisk);
-        }
         boolean changed=!verification.equals(v.get("verification_state")) || !status.equals(v.get("status_code")) || !reason.equals(v.get("review_reason"))
                 || !Objects.equals(e.checkedOutAt(),instant(v.get("checked_out_at"))) || !Objects.equals(e.submittedAt(),instant(v.get("submitted_at")));
         if(!changed) return;

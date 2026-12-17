@@ -30,7 +30,7 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         var rows=jdbc.queryForList("SELECT salesperson_id,verification_state,review_reason,revision,review_source,submitted_at,recording_voice_review_reason FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=?",s.access().tenantId(),store,visit);
         if(rows.isEmpty())throw new StateConflictException("拜访不存在");
         var row=rows.getFirst();
-        var appeals=jdbc.query("SELECT * FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? ORDER BY submitted_at DESC,id DESC",(r,n)->appeal(r),s.access().tenantId(),visit);
+        var appeals=jdbc.query("SELECT * FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status<>'SUPERSEDED' ORDER BY submitted_at DESC,id DESC",(r,n)->appeal(r),s.access().tenantId(),visit);
         boolean pending=appeals.stream().anyMatch(a->"PENDING".equals(a.status()));
         String state=row.get("verification_state").toString();
         boolean own=Objects.equals(s.access().employeeId(),row.get("salesperson_id").toString());
