@@ -12,5 +12,4 @@ public interface StoreVisitFieldworkStore {
     void validateCurrent(StoreScope scope,String store,String visit,Draft draft);
     void apply(Evidence evidence,Instant now);
 
-    boolean offline(String tenant,String visit);
 }

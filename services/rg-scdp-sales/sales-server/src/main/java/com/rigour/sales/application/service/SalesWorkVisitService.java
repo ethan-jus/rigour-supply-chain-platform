@@ -289,7 +289,7 @@ public class SalesWorkVisitService {
         var policy=queryRepository.findVisitPolicy(caller.tenantId(),visit.visitPolicyVersionId()).orElse(null);
         if(policy==null || policy.captureRules()==null || !policy.captureRules().automaticCheckout()) return;
         var target=visitRepository.findTargetSnapshot(caller.tenantId(),visit.id()).orElse(null);
-        if(target==null) return;
+        if(target==null || target.longitude()==null || target.latitude()==null) return;
         var outside=confirmedDeparture(attendanceRepository.findLocationPoints(caller.tenantId(),workDayId),
                 visit.checkedInAt(),policy,target);
         if(outside==null) return;
@@ -302,22 +302,31 @@ public class SalesWorkVisitService {
             List<SalesWorkAttendanceRepository.LocationPointRow> input,Instant checkedInAt,VisitPolicy policy,VisitTargetSnapshot target) {
         var rows=input.stream().filter(p->p.clientOccurredAt()!=null && !p.clientOccurredAt().isBefore(checkedInAt))
                 .sorted(java.util.Comparator.comparing(SalesWorkAttendanceRepository.LocationPointRow::clientOccurredAt)).toList();
-        Instant since=null,last=null;UUID session=null;
+        Instant since=null,last=null,nearAt=checkedInAt;
+        UUID session=null;
+        int count=0;
+        int radius=policy.captureRules().checkoutRadius(policy.checkInRadiusMeters());
         for(var point:rows) {
             Integer maximum=policy.captureRules().maximumLocationAccuracyMeters();
-            boolean usable=point.source()!=null && point.sessionId()!=null
-                    && Set.of("APP_GPS","APP_GPS_STILL","APP_ANDROID_FUSED","APP_IOS_LOCATION","APP_HARMONY_LOCATION").contains(point.source())
-                    && point.longitude()!=null && point.latitude()!=null && point.accuracyMeters()!=null
+            boolean precise=point.longitude()!=null && point.latitude()!=null && point.accuracyMeters()!=null
                     && point.accuracyMeters().signum()>0 && (maximum==null || point.accuracyMeters().doubleValue()<=maximum);
-            if(!usable || distanceMeters(point.longitude(),point.latitude(),target.longitude(),target.latitude())
-                    -point.accuracyMeters().doubleValue()<=policy.captureRules().checkoutRadius(policy.checkInRadiusMeters())) {
-                since=null;last=null;continue;
+            double beyond=precise ? distanceMeters(point.longitude(),point.latitude(),target.longitude(),target.latitude())
+                    -point.accuracyMeters().doubleValue()-radius : 0;
+            Instant at=point.clientOccurredAt();
+            if(precise && beyond<=0) nearAt=at;
+            // A network fix can contradict departure, but cannot establish it. Reject jumps over 50 m/s.
+            if(beyond<=0 || beyond>50*Duration.between(nearAt,at).toMillis()/1000.0 || point.sessionId()==null
+                    || point.source()==null || !Set.of("APP_GPS","APP_GPS_STILL","APP_ANDROID_FUSED","APP_IOS_LOCATION","APP_HARMONY_LOCATION").contains(point.source())) {
+                since=null;continue;
             }
-            if(since==null || !Objects.equals(session,point.sessionId()) || Duration.between(last,point.clientOccurredAt()).toSeconds()>60) since=point.clientOccurredAt();
-            session=point.sessionId();last=point.clientOccurredAt();
-            if(Duration.between(since,last).toSeconds()>=15) return point;
+            if(since==null || !Objects.equals(session,point.sessionId()) || Duration.between(last,at).toSeconds()>60) {
+                since=at;count=0;
+            }
+            if(count==0 || at.isAfter(last)) count++;
+            session=point.sessionId();last=at;
         }
-        return null;
+        // Evaluate the end of the batch so a later return to the store supersedes a brief excursion.
+        return since!=null && count>=3 && Duration.between(since,last).toSeconds()>=45 ? rows.getLast() : null;
     }
 
     public com.rigour.sales.api.v1.model.SalesWorkApiModels.AutoDepartureContext autoDepartureContext(UUID visitId) {

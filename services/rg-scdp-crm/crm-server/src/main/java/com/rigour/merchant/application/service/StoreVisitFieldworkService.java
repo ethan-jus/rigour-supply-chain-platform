@@ -50,7 +50,8 @@ public class StoreVisitFieldworkService {
         var selected=contacts.list(scope,id).stream().filter(c->d.contactIds().contains(c.id())&&"ACTIVE".equals(c.status())).toList();
         if(contacted){
             if(selected.isEmpty()) {
-                if(blank(d.offlineReceptionName()) || !store.offline(scope.access().tenantId(),visit))bad("请选择接待人");
+                // Sales verifies offline checkout before saving. An online start can also end offline.
+                if(blank(d.offlineReceptionName()))bad("请选择接待人");
                 limit(d.offlineReceptionName(),64,"现场接待人");
                 labels.put("OFFLINE_RECEPTION_NAME",d.offlineReceptionName());
             } else if(!blank(d.offlineReceptionName())) bad("已有接待人，不能重复填写");

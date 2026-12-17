@@ -7,6 +7,7 @@ import com.rigour.sales.application.port.out.SalesWorkEvidenceRepository.PhotoEv
 import com.rigour.sales.application.port.out.SalesWorkQueryRepository;
 import com.rigour.sales.application.port.out.SalesWorkVisitRepository;
 import com.rigour.sales.application.port.out.SalesWorkVisitRepository.VisitSnapshot;
+import com.rigour.sales.application.port.out.SalesWorkQueryRepository.VisitPolicy;
 import com.rigour.sales.application.port.out.SalesWorkVisitRepository.VisitTargetSnapshot;
 import com.rigour.sales.infrastructure.config.SalesEvidenceProperties;
 import com.rigour.shared.audit.AuditEvent;
@@ -40,7 +41,7 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 现场门头照证据用例。服务端校验采集来源、图片、拍摄时间和幂等标识。到店范围在开始拜访时核对。
+ * 现场门头照证据用例。服务端校验采集来源、图片、拍摄时间和幂等标识。开始拜访和签退后回店补拍时核对到店范围。
  * captureSource 不是设备级密码学证明，照片是否真正包含门头仍需后续图像分析或主管抽检。
  */
 @Service
@@ -99,8 +100,7 @@ public class SalesWorkEvidenceService {
             throw new BusinessException(ErrorCode.SALES_VISIT_INVALID_STATE,
                     "当前拜访状态不允许拍摄门头照", List.of());
         }
-        if (!"FILE_IMPORT".equals(captureSource)) validateCaptureTime(visit, capturedAt, receivedAt);
-        else if(capturedAt!=null) throw invalid("相册导入不能声明现场拍摄时间");
+        if ("FILE_IMPORT".equals(captureSource) && capturedAt!=null) throw invalid("相册导入不能声明现场拍摄时间");
         var policy = queryRepository.findVisitPolicy(caller.tenantId(), visit.visitPolicyVersionId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_VISIT_POLICY_NOT_FOUND));
         SalesCapturePolicyChecks.photo(policy,captureSource);
@@ -133,6 +133,9 @@ public class SalesWorkEvidenceService {
             return view(row);
         }
 
+        if (!"FILE_IMPORT".equals(captureSource)) {
+            validateCaptureTime(visit, capturedAt, receivedAt, captureSource, policy, distance, accuracyMeters);
+        }
         UUID evidenceId = photoId(caller.tenantId(), visitId, normalizedClientId);
         String extension = "image/png".equals(mediaType) ? ".png" : ".jpg";
         String objectKey = caller.tenantId() + "/visits/" + visitId + "/photos/"
@@ -218,13 +221,26 @@ public class SalesWorkEvidenceService {
                 row.serverReceivedAt());
     }
 
-    private static void validateCaptureTime(VisitSnapshot visit, Instant capturedAt, Instant receivedAt) {
+    static void validateCaptureTime(VisitSnapshot visit, Instant capturedAt, Instant receivedAt,
+                                    String source, VisitPolicy policy, BigDecimal distance, BigDecimal accuracy) {
         if (capturedAt == null || capturedAt.isBefore(visit.checkedInAt().minusSeconds(60))) {
             throw invalid("门头照拍摄时间早于本次拜访");
         }
-        Instant latest = visit.checkedOutAt() == null ? receivedAt.plusSeconds(60)
-                : visit.checkedOutAt().plusSeconds(60);
-        if (capturedAt.isAfter(latest)) throw invalid("门头照拍摄时间超出本次拜访范围");
+        if (capturedAt.isAfter(receivedAt.plusSeconds(60))) throw invalid("门头照拍摄时间超出本次拜访范围");
+        if (visit.checkedOutAt() == null || !capturedAt.isAfter(visit.checkedOutAt())) return;
+        // Legacy photos already being taken at checkout have no location; allow their original grace period.
+        if (distance==null && accuracy==null && !capturedAt.isAfter(visit.checkedOutAt().plusSeconds(60))) return;
+        if (!"CHECKED_OUT".equals(visit.status()) || visit.resultSubmittedAt()!=null
+                || visit.finalizedAt()!=null || !"APP_CAMERA".equals(source)) {
+            throw invalid("当前拜访不能补拍门头照");
+        }
+        var zone = java.time.ZoneId.of("Asia/Shanghai");
+        if (!capturedAt.atZone(zone).toLocalDate().equals(visit.checkedInAt().atZone(zone).toLocalDate())) {
+            throw invalid("仅限拜访当天补拍门头照");
+        }
+        if (distance==null || accuracy==null || accuracy.signum()<=0) throw invalid("补拍门头照需要获取当前位置");
+        SalesCapturePolicyChecks.location(policy,accuracy);
+        if (distance.compareTo(BigDecimal.valueOf(policy.checkInRadiusMeters()))>0) throw invalid("请回到门店范围内补拍门头照");
     }
 
     private static boolean validLocation(BigDecimal longitude, BigDecimal latitude) {

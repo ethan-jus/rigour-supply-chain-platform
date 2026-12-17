@@ -72,6 +72,8 @@ public class StoreVisitCaptureService {
         var link=store.link(tenant,capture);if(link==null)throw new RequestValidationException("仅门店拜访支持结构化信息");
         var old=store.fieldwork(tenant,capture,true);
         if(old!=null){if(!old.draft().equals(draft))throw new StateConflictException("拜访信息已提交，不能重复修改");return false;}
+        if(link.offlineEndedAt()==null && draft.offlineReceptionName()!=null && !draft.offlineReceptionName().isBlank())
+            throw new RequestValidationException("在线拜访请选择接待人");
         // An offline draft may arrive after midnight. Keep the date valid at the time of completion.
         var completedAt=link.offlineEndedAt()==null ? clock.instant() : link.offlineEndedAt();
         if(draft.nextContactDate()!=null && !draft.nextContactDate().isAfter(completedAt.atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate()))
