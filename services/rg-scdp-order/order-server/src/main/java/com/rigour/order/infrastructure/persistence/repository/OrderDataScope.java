@@ -89,10 +89,16 @@ public final class OrderDataScope {
                 verified + "payment_owner_code END", verified + "payment_owner_department_id END");
     }
 
-    static String recordedDepartment(String alias, boolean name) {
-        return "CASE WHEN " + alias + "register_employee_code COLLATE utf8mb4_general_ci=" + alias + "owner_employee_code AND "
-                + alias + "register_order_date=" + alias + "order_date THEN " + alias
-                + (name ? "register_department_name" : "register_department_id") + " END";
+    // 台账的展示、人员选项、列表、统计、导出和详情共用。历史投影只授权读，不参与工资或写操作。
+    static String registerDepartment(boolean name) {
+        String field = name ? "department_name" : "department_id";
+        return "CASE WHEN snap.order_id IS NOT NULL THEN snap." + field
+                + " WHEN o.register_department_id IS NOT NULL OR o.register_assignment_id IS NOT NULL"
+                + " THEN CASE WHEN BINARY o.register_employee_code=BINARY o.owner_employee_code"
+                + " AND o.register_order_date=o.order_date THEN o.register_" + field + " END"
+                + " ELSE (SELECT hist." + field + " FROM order_register_history_department hist"
+                + " WHERE hist.tenant_id=o.tenant_id COLLATE utf8mb4_general_ci AND hist.order_id=o.id"
+                + " AND BINARY hist.employee_code <=> BINARY o.owner_employee_code AND hist.order_date=o.order_date) END";
     }
 
     // 包含零单据的战区节点，筛选条件仍与台账所在页面的数据范围取交集。
@@ -134,7 +140,7 @@ public final class OrderDataScope {
             return paymentPredicate(action, "o.", "p.");
         return predicate(policy(action), action, "o.", null, null, true,
                 "COALESCE(snap.employee_code,o.owner_employee_code)",
-                "COALESCE(snap.department_id," + recordedDepartment("o.", false) + ")");
+                registerDepartment(false));
     }
 
     public void requireRegisterOrder(String tenant,long id,RegisterPage page) {

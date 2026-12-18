@@ -184,6 +184,23 @@ class JdbcOrderRegisterStoreMySqlTest {
     }
 
     @Test
+    void historicalDepartmentRequiresTheSameTenantOrderOwnerAndSaleTime() {
+        String tenant=UUID.randomUUID().toString();
+        long id=order(tenant,"HISTORY",1L,"C1","客户甲","HZ","A","建单人","2026-09-01T00:00:00Z",100,0);
+        jdbc.update("""
+                INSERT INTO order_register_history_department
+                    (tenant_id,order_id,employee_code,order_date,department_id,department_name,basis,evidence_key)
+                SELECT tenant_id,id,owner_employee_code,order_date,28,'原部门','PUBLISHED_CITY','CITY'
+                FROM order_sales_order WHERE tenant_id=? AND id=?
+                """,tenant,id);
+        assertThat(store.findOrder(tenant,"HISTORY").orElseThrow().departmentId()).isEqualTo(28L);
+        jdbc.update("UPDATE order_sales_order SET owner_employee_code='B' WHERE tenant_id=? AND id=?",tenant,id);
+        assertThat(store.findOrder(tenant,"HISTORY").orElseThrow().departmentId()).isNull();
+        jdbc.update("UPDATE order_sales_order SET owner_employee_code='A',order_date=DATE_ADD(order_date,INTERVAL 1 DAY) WHERE tenant_id=? AND id=?",tenant,id);
+        assertThat(store.findOrder(tenant,"HISTORY").orElseThrow().departmentId()).isNull();
+    }
+
+    @Test
     void orderAndLineSearchUseDistinctPaymentOwnersWithoutMultiplyingTotals() {
         String tenant=UUID.randomUUID().toString();
         long a=order(tenant,"PAY-OWNER-A",1L,"C1","客户甲","HZ","ORDER-STAFF","创建人","2026-09-01T00:00:00Z",100,0);
@@ -207,6 +224,13 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(orders.items().getFirst().id()).isEqualTo(a);
         assertThat(orders.items().getFirst().ownerEmployeeCode()).isEqualTo("ORDER-STAFF");
         assertThat(orders.items().getFirst().paymentOwnerNames()).containsExactlyInAnyOrder("李四","王五","待补齐");
+        var contributions=orders.items().getFirst().paymentContributions();
+        assertThat(contributions).hasSize(4);
+        assertThat(contributions.stream().map(c -> c.basis()).toList()).containsExactlyInAnyOrder(
+                "CUSTOMER_SNAPSHOT","CUSTOMER_SNAPSHOT","RECORDED","PENDING");
+        assertThat(contributions.stream().map(c -> c.amount()).reduce(BigDecimal.ZERO,BigDecimal::add))
+                .isEqualByComparingTo("40");
+        assertThat(lines.items().getFirst().paymentContributions()).containsExactlyInAnyOrderElementsOf(contributions);
         assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo("100");
         assertThat(orders.totals().get("paidAmount")).isEqualByComparingTo("40");
         assertThat(lines.total()).isEqualTo(2);

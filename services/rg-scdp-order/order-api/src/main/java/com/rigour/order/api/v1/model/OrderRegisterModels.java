@@ -42,7 +42,15 @@ public final class OrderRegisterModels {
         }
     }
 
-    /** 订单列表行；归属地区/业务员/部门为下单时快照或订单自身冻结值。 */
+    /** 整单有效回款的逐笔贡献，不重复分摊到商品行。 */
+    public record PaymentContribution(String ownerName, BigDecimal amount, Instant paymentTime,
+                                      String departmentName, String basis) {}
+
+    private static List<String> names(List<PaymentContribution> contributions) {
+        return contributions.stream().map(PaymentContribution::ownerName).distinct().sorted().toList();
+    }
+
+    /** 订单列表行；归属地区/业务员/部门为历史证据或订单自身冻结值。 */
     public record OrderRegisterOrderView(
             Long id,
             String orderNo,
@@ -83,7 +91,11 @@ public final class OrderRegisterModels {
             Integer revision,
             Instant paymentTime,
             /** 有效回款的归属快照姓名；多人去重，未知归属显示待补齐。 */
-            List<String> paymentOwnerNames, SyncReview syncReview) {
+            List<String> paymentOwnerNames, SyncReview syncReview, List<PaymentContribution> paymentContributions) {
+        public OrderRegisterOrderView {
+            paymentContributions = paymentContributions == null ? List.of() : List.copyOf(paymentContributions);
+            if (!paymentContributions.isEmpty()) paymentOwnerNames = names(paymentContributions);
+        }
         public OrderRegisterOrderView(
             Long id,
             String orderNo,
@@ -125,7 +137,7 @@ public final class OrderRegisterModels {
             Instant paymentTime,
 
             List<String> paymentOwnerNames) {
-            this(id, orderNo, legacyOrderNo, sourceSystemCode, sourceOrderNo, dhbOrderNo, orderNumberState, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderStatusCode, paymentStatusCode, dataQualityStatusCode, invoiceStatusCode, invoiceStatusName, originalAmount, payableAmount, paidAmount, unpaidAmount, checkedAmount, orderDate, shipmentTime, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, revision, paymentTime, paymentOwnerNames, null);
+            this(id, orderNo, legacyOrderNo, sourceSystemCode, sourceOrderNo, dhbOrderNo, orderNumberState, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderStatusCode, paymentStatusCode, dataQualityStatusCode, invoiceStatusCode, invoiceStatusName, originalAmount, payableAmount, paidAmount, unpaidAmount, checkedAmount, orderDate, shipmentTime, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, revision, paymentTime, paymentOwnerNames, null, List.of());
         }
 
         @com.fasterxml.jackson.annotation.JsonProperty("discountAmount")
@@ -189,7 +201,11 @@ public final class OrderRegisterModels {
             /** 最近一次有效收款时间，未收款或无有效记录时为空。 */
             Instant paymentTime,
             /** 有效回款的归属快照姓名；多人去重，未知归属显示待补齐。 */
-            List<String> paymentOwnerNames) {
+            List<String> paymentOwnerNames, List<PaymentContribution> paymentContributions) {
+        public OrderRegisterLineView {
+            paymentContributions = paymentContributions == null ? List.of() : List.copyOf(paymentContributions);
+            if (!paymentContributions.isEmpty()) paymentOwnerNames = names(paymentContributions);
+        }
     }
 
     /** 收款列表行；一行是一笔关联订单的收款记录，订单金额只做关联参考。 */

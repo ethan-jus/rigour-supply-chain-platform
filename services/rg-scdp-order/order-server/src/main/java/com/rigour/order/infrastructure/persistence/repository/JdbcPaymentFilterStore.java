@@ -41,8 +41,8 @@ public class JdbcPaymentFilterStore implements PaymentFilterStore {
         String lines = " JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0";
         String fields = payment ? "p.payment_owner_code,p.payment_owner_name,p.payment_owner_department_id,p.payment_owner_department_name"
                 : "COALESCE(snap.employee_code,o.owner_employee_code),COALESCE(snap.employee_name,o.owner_employee_name_snapshot),"
-                  + "COALESCE(snap.department_id," + OrderDataScope.recordedDepartment("o.", false) + "),"
-                  + "COALESCE(snap.department_name," + OrderDataScope.recordedDepartment("o.", true) + ")";
+                  + OrderDataScope.registerDepartment(false) + ","
+                  + OrderDataScope.registerDepartment(true);
         var employees = new TreeMap<String,Person>();
         var departments = new TreeMap<Long,String>();
         scopes.registerDepartmentIds(page).forEach(id -> departments.put(id, id.toString()));

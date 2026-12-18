@@ -406,7 +406,7 @@ public class OrderRegisterService {
                             v.invoiceStatusCode(), v.invoiceStatusName(), v.originalAmount(),
                             v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                             v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview());
+                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions());
         }
         if (item instanceof OrderRegisterLineView v) {
             return (T)
@@ -421,7 +421,7 @@ public class OrderRegisterService {
                             v.ownerEmployeeName(), v.departmentId(), v.departmentName(),
                             v.orderStatusCode(), v.paymentStatusCode(), v.orderDate(), v.revision(),
                             v.createdBy(), v.createdTime(), v.updatedBy(), v.updatedTime(),
-                            v.syncedBy(), v.syncedAt(), v.paymentTime(), v.paymentOwnerNames());
+                            v.syncedBy(), v.syncedAt(), v.paymentTime(), v.paymentOwnerNames(), v.paymentContributions());
         }
         if (item instanceof OrderRegisterPaymentView v) {
             return (T)
@@ -477,7 +477,7 @@ public class OrderRegisterService {
                         OrderInvoiceStatus.displayNameOf(status), v.originalAmount(),
                         v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                         v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview());
+                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions());
     }
 
     private static CallerIdentity hrServiceCaller(UUID tenantId) {
@@ -496,7 +496,7 @@ public class OrderRegisterService {
     }
 
     /**
-     * 部门快照优先；缺少快照时才按页面展示所用的当前员工部门匹配。
+     * 只用组织树展开筛选范围，归属由台账历史证据决定。
      * HR 不可用时抛依赖错误，避免把“查不到”当成“没有数据”。
      */
     private Set<Long> departmentScopeIds(
@@ -524,7 +524,6 @@ public class OrderRegisterService {
         }
     }
 
-    /** 快照缺少部门时，沿用列表显示所用的业务员当前部门；HR 失败不能当成空数据。 */
     private static String regionCodeOf(Object item) {
         if (item instanceof OrderRegisterOrderView v) return v.regionCode();
         if (item instanceof OrderRegisterLineView v) return v.regionCode();

@@ -147,7 +147,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " o.order_date,o.shipment_time,o.created_by,o.created_time,"
                                 + " o.updated_by,o.updated_time,o.synced_by,o.synced_at,o.revision,"
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at, "
-                                + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_OWNER_NAMES + " AS payment_owner_names "
+                                + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
                                 + " FROM order_sales_order o "
                                 + ORDER_ORIGINAL_JOIN
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -197,7 +197,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         firstInstant(rs, "source_updated_at", "updated_time"),
                                         rs.getString("synced_by"),
                                         instant(rs, "synced_at"),
-                                        rs.getInt("revision"), instant(rs, "payment_time"), stringList(rs.getString("payment_owner_names")).stream().distinct().sorted().toList(), syncReview(rs)),
+                                        rs.getInt("revision"), instant(rs, "payment_time"), List.of(), syncReview(rs), contributions(rs)),
                         append(where.args(), step, begin).toArray());
         if (invoiceLookup) return new OrderRegisterPage<>(items.size(),begin,step,items,Map.of(),null);
         Map<String, BigDecimal> totals = orderTotals(tenantId, criteria);
@@ -214,10 +214,28 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     static final String VALID_ORDER_PAYMENTS =
             "r.tenant_id=o.tenant_id AND r.order_id=o.id AND r.deleted=0"
                     + " AND r.payment_status_code IN ('RECEIVED','CHECKED') AND r.paid_amount>0";
-    private static final String PAYMENT_OWNER_NAMES =
-            "(SELECT JSON_ARRAYAGG(CASE WHEN r.payment_owner_evidence IS NOT NULL AND r.payment_owner_code IS NOT NULL"
-                    + " THEN COALESCE(NULLIF(r.payment_owner_name,''),r.payment_owner_code) ELSE '待补齐' END)"
-                    + " FROM order_payment_record r WHERE " + VALID_ORDER_PAYMENTS + ")";
+    // 每笔有效收款只读取一次，不展开订单行，不向前端传原始凭证、客户版本或内部审计内容。
+    private static final String PAYMENT_CONTRIBUTIONS = """
+            (SELECT JSON_ARRAYAGG(JSON_OBJECT(
+               'ownerName', CASE WHEN r.payment_owner_evidence IS NOT NULL AND r.payment_owner_code IS NOT NULL
+                                  THEN COALESCE(NULLIF(r.payment_owner_name,''),r.payment_owner_code) ELSE '待补齐' END,
+               'amount', CAST(r.paid_amount AS CHAR),
+               'paymentTime', DATE_FORMAT(r.payment_time,'%Y-%m-%dT%H:%i:%s.%fZ'),
+               'departmentName', IF(r.payment_owner_evidence IS NULL,NULL,r.payment_owner_department_name),
+               'basis', CASE WHEN r.payment_owner_evidence IS NULL OR r.payment_owner_code IS NULL THEN 'PENDING'
+                             WHEN r.payment_owner_evidence LIKE '%沿用原订单业务员%' THEN 'ORDER_OWNER'
+                             WHEN r.payment_owner_evidence LIKE '首次同步客户归属%' THEN 'CUSTOMER_SNAPSHOT'
+                             ELSE 'RECORDED' END))
+             FROM order_payment_record r WHERE """ + " " + VALID_ORDER_PAYMENTS + ")";
+
+    private static List<OrderRegisterModels.PaymentContribution> contributions(ResultSet rs) throws SQLException {
+        var raw = rs.getString("payment_contributions");
+        if (raw == null) return List.of();
+        List<OrderRegisterModels.PaymentContribution> rows = JSON.readValue(raw, new TypeReference<>() {});
+        return rows.stream().sorted(java.util.Comparator.comparing(OrderRegisterModels.PaymentContribution::paymentTime,
+                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                .thenComparing(OrderRegisterModels.PaymentContribution::ownerName)).toList();
+    }
 
     private static void paymentOwnerFilter(Sql where, String employeeCode) {
         if (employeeCode == null || employeeCode.isBlank()) return;
@@ -266,7 +284,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " " + allocatedAmount("paid_amount") + " AS received_amount,"
                                 + " o.created_by,o.created_time,o.updated_by,o.updated_time,"
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at,"
-                                + " o.synced_by,o.synced_at, " + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_OWNER_NAMES + " AS payment_owner_names "
+                                + " o.synced_by,o.synced_at, " + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
                                 + " FROM order_sales_order_line l "
                                 + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -315,7 +333,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         first(rs.getString("source_modifier_name"), rs.getString("updated_by")),
                                         firstInstant(rs, "source_updated_at", "updated_time"),
                                         rs.getString("synced_by"),
-                                        instant(rs, "synced_at"), instant(rs, "payment_time"), stringList(rs.getString("payment_owner_names")).stream().distinct().sorted().toList()),
+                                        instant(rs, "synced_at"), instant(rs, "payment_time"), List.of(), contributions(rs)),
                         append(where.args(), step, begin).toArray());
         var resultTotals = lineTotals(tenantId, criteria);
         return new OrderRegisterPage<>(
@@ -798,8 +816,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 code, code);
     }
 
-    private static final String DEPARTMENT = "COALESCE(snap.department_id," + OrderDataScope.recordedDepartment("o.", false) + ")";
-    private static final String DEPARTMENT_NAME = "COALESCE(snap.department_name," + OrderDataScope.recordedDepartment("o.", true) + ")";
+    private static final String DEPARTMENT = OrderDataScope.registerDepartment(false);
+    private static final String DEPARTMENT_NAME = OrderDataScope.registerDepartment(true);
 
     private Sql orderWhere(String tenantId, OrderCriteria c, RegisterPage page) {
         var where = new Sql();

@@ -57,7 +57,8 @@ public final class BiScopePredicates {
             List<String> and = new ArrayList<>();
             boolean people = Set.of("EMPLOYEE", "VISIT", "CITY").contains(kind);
             boolean settlement = "SETTLEMENT".equals(kind);
-            boolean order = "ORDER".equals(kind) || settlement,
+            boolean payment = "PAYMENT".equals(kind);
+            boolean order = "ORDER".equals(kind) || settlement || payment,
                     inventory = "INVENTORY".equals(kind),
                     customer = "CUSTOMER".equals(kind),
                     object = "OBJECT".equals(kind);
@@ -75,7 +76,8 @@ public final class BiScopePredicates {
             switch (c.scopeMode()) {
                 case "SELF" -> {
                     if (p.employeeCode() == null || inventory) continue;
-                    and.add((settlement ? "f.owner_code" : object ? "f.employee_code" : "a.employee_code") + "=?");
+                    and.add((settlement ? "f.owner_code" : payment ? "pay.payment_owner_code"
+                            : object ? "f.employee_code" : "a.employee_code") + "=?");
                     values.add(p.employeeCode());
                 }
                 case "DEPARTMENT" -> {
@@ -92,22 +94,34 @@ public final class BiScopePredicates {
                     continue;
                 }
             }
-            boolean departmentOrder = order && !settlement && "DEPARTMENT".equals(c.scopeMode());
+            boolean departmentOrder = "ORDER".equals(kind) && "DEPARTMENT".equals(c.scopeMode());
+            // 到账按每笔回款自己的已确认归属过滤。下单人无权授予另一部门的回款明细。
+            if (payment && ("DEPARTMENT".equals(c.scopeMode()) || "SELF".equals(c.scopeMode()))) {
+                and.add("pay.payment_owner_evidence IS NOT NULL AND pay.payment_owner_code IS NOT NULL"
+                        + " AND BINARY pay.payment_owner_code=BINARY f.owner_staff_code");
+            }
+            if (payment && !"NONE".equals(c.departments().mode()))
+                and.add(path(c.departments(), c.includeDescendants(), "pay.payment_owner_department_id",
+                        "pay_department.department_path", true, values));
             if (departmentOrder) {
                 String frozenDepartment = path(c.departments(), c.includeDescendants(),
                         "a.department_id", "a.department_path", true, values);
+                String publishedDepartment = path(c.departments(), c.includeDescendants(),
+                        "f.performance_department_id", "order_department.department_path", true, values);
                 values.add(p.tenantId().toString());
                 String operatingDepartment = path(c.departments(), c.includeDescendants(),
                         "scope_city.department_id", "scope_city.department_path", true, values);
-                // 历史导入订单没有冻结快照时，沿用报表已发布的经营城市部门；未知城市不放行。
+                // 先用冻结值，其次用已发布的业绩部门，缺失时沿用经营城市部门。
                 and.add("((a.attribution_state='FROZEN' AND " + frozenDepartment + ") OR "
-                        + "(a.attribution_state='REVIEW' AND EXISTS(SELECT 1 FROM bi_sales_contact_city_dim scope_city"
+                        + "(a.attribution_state='REVIEW' AND f.performance_department_id IS NOT NULL AND " + publishedDepartment + ") OR "
+                        + "(a.attribution_state='REVIEW' AND f.performance_department_id IS NULL"
+                        + " AND EXISTS(SELECT 1 FROM bi_sales_contact_city_dim scope_city"
                         + " WHERE scope_city.tenant_id=? AND scope_city.region_code=f.region_code AND "
                         + operatingDepartment + ")))");
             }
             if (settlement && !"NONE".equals(c.departments().mode()))
                 and.add(path(c.departments(), c.includeDescendants(), "f.department_id", "sd.department_path", true, values));
-            if (((order && !settlement && !departmentOrder) || people) && !"NONE".equals(c.departments().mode()))
+            if ((("ORDER".equals(kind) && !departmentOrder) || people) && !"NONE".equals(c.departments().mode()))
                 and.add(
                         path(
                                 c.departments(),
@@ -149,7 +163,8 @@ public final class BiScopePredicates {
                                 c.warehouses(),
                                 inventory ? "f.warehouse_id" : "a.warehouse_id",
                                 values));
-            if (order && !settlement && !departmentOrder && !unrestricted(p))
+            if (order && !settlement && !departmentOrder && !unrestricted(p)
+                    && !(payment && Set.of("DEPARTMENT", "SELF").contains(c.scopeMode())))
                 and.add("a.attribution_state='FROZEN'");
             if (and.isEmpty()) and.add("1=1");
             or.add("(" + String.join(" AND ", and) + ")");
@@ -168,7 +183,7 @@ public final class BiScopePredicates {
                                 args);
         boolean warehouse =
                 "INVENTORY".equals(kind)
-                        || (("ORDER".equals(kind) || "SETTLEMENT".equals(kind))
+                        || ((Set.of("ORDER","PAYMENT","SETTLEMENT").contains(kind))
                                 && p.clauses().stream()
                                         .anyMatch(
                                                 c ->
@@ -298,7 +313,9 @@ public final class BiScopePredicates {
                 tenant,
                 "bi_sales_order_fact",
                 "LEFT JOIN bi_order_authority a ON a.tenant_id=f.tenant_id AND"
-                        + " a.order_id=f.order_id LEFT JOIN bi_order_customer_region cr"
+                        + " a.order_id=f.order_id LEFT JOIN bi_source_hr_hr_department order_department"
+                        + " ON order_department.tenant_id=f.tenant_id AND order_department.id=f.performance_department_id"
+                        + " AND order_department.deleted=0 LEFT JOIN bi_order_customer_region cr"
                         + " ON cr.tenant_id=f.tenant_id AND cr.order_id=f.order_id",
                 customerRegion(predicate(p, "ORDER"), customerRegion, "cr"));
         add(
@@ -316,11 +333,13 @@ public final class BiScopePredicates {
                 args,
                 tenant,
                 "bi_sales_payment_fact",
-                "",
-                new Sql(
-                        "EXISTS(SELECT 1 FROM bi_sales_order_fact o WHERE o.tenant_id=f.tenant_id"
-                                + " AND o.order_id=f.order_id)",
-                        List.of()));
+                "LEFT JOIN bi_source_order_order_payment_record pay ON pay.tenant_id=f.tenant_id"
+                        + " AND pay.id=f.payment_id AND pay.order_id=f.order_id AND pay.deleted=0"
+                        + " LEFT JOIN bi_source_hr_hr_department pay_department ON pay_department.tenant_id=f.tenant_id"
+                        + " AND pay_department.id=pay.payment_owner_department_id AND pay_department.deleted=0"
+                        + " LEFT JOIN bi_order_authority a ON a.tenant_id=f.tenant_id AND a.order_id=f.order_id"
+                        + " LEFT JOIN bi_order_customer_region cr ON cr.tenant_id=f.tenant_id AND cr.order_id=f.order_id",
+                customerRegion(predicate(p, "PAYMENT"), customerRegion, "cr"));
         add(
                 ctes,
                 args,

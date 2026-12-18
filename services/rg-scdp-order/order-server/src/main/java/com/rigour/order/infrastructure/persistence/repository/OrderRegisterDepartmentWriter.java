@@ -21,6 +21,9 @@ public class OrderRegisterDepartmentWriter {
                 + " WHERE o.tenant_id=? AND o.id=? AND o.deleted=0 AND o.owner_employee_code IS NOT NULL"
                 + " AND o.order_date IS NOT NULL AND (o.register_assignment_id IS NULL"
                 + " OR NOT(o.register_employee_code COLLATE utf8mb4_general_ci <=> o.owner_employee_code AND o.register_order_date <=> o.order_date))"
+                + " AND NOT EXISTS(SELECT 1 FROM order_register_history_department h"
+                + " WHERE h.tenant_id=o.tenant_id COLLATE utf8mb4_general_ci AND h.order_id=o.id"
+                + " AND BINARY h.employee_code=BINARY o.owner_employee_code AND h.order_date=o.order_date)"
                 + " AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot s WHERE s.tenant_id=o.tenant_id"
                 + " AND s.order_id=o.id AND s.state='FROZEN')",tenant,id);
         if (rows.isEmpty()) return;
