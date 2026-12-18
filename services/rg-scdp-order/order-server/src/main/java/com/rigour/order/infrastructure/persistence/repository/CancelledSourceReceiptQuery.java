@@ -36,9 +36,12 @@ final class CancelledSourceReceiptQuery {
                 || present(c.transactionNo()) || present(c.createdBy()) || c.productIds()!=null
                 || c.productVariantId()!=null || c.productVariantIds()!=null) where.append(" AND 1=0");
         // 空订单仍经过相同授权谓词；仅拥有全域回款权限的用户可见未归属来源单。
-        var scope=scopes.predicate(RegisterPage.PAYMENTS.permission(),"o.",null);
-        where.append(" AND (").append(scope.sql()).append(')');
-        args.addAll(scope.args());
+        for (String action : new String[] {RegisterPage.PAYMENTS.permission(), RegisterPage.exportPermission()}) {
+            if (action == null) continue;
+            var scope = scopes.predicate(action, "o.", null);
+            where.append(" AND (").append(scope.sql()).append(')');
+            args.addAll(scope.args());
+        }
         String from=" FROM order_sync_receipt r"
                 + " LEFT JOIN order_sales_order o ON o.tenant_id=r.tenant_id AND 1=0"
                 + " LEFT JOIN (SELECT tenant_id,customer_id,MAX(customer_name_snapshot) customer_name,"
