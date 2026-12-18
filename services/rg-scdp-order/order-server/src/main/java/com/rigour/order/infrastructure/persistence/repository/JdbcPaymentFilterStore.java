@@ -15,6 +15,20 @@ public class JdbcPaymentFilterStore implements PaymentFilterStore {
         this.jdbc = jdbc;
         this.scopes = scopes;
     }
+    // 同一编码的多份历史快照不能相互覆盖。保留可见单据上的曾用名，空名称用编码兜底。
+    private static void remember(Map<String, Person> people, String code, String name, String area) {
+        if (code == null || code.isBlank()) return;
+        var previous = people.get(code);
+        var names = new TreeSet<String>();
+        if (previous != null) {
+            names.addAll(previous.historicalNames());
+            if (!code.equals(previous.employeeName())) names.add(previous.employeeName());
+        }
+        if (name != null && !name.isBlank() && !code.equals(name.strip())) names.add(name.strip());
+        var label = names.isEmpty() ? code : names.pollFirst();
+        people.put(code, new Person(code, label, previous == null ? area : previous.regionCode(), null, List.copyOf(names)));
+    }
+
     @Override public Visible visible(String tenant, RegisterPage page) {
         var scope = scopes.registerPredicate(page);
         var args = new ArrayList<Object>(List.of(tenant));
@@ -38,7 +52,7 @@ public class JdbcPaymentFilterStore implements PaymentFilterStore {
                 + "COALESCE(NULLIF(TRIM(o.source_creator_name),'')," + (payment ? "p" : "o") + ".created_by)"
                 + from + (page == RegisterPage.LINES ? lines : "") + where, rs -> {
             String code = rs.getString(1), name = rs.getString(2), area = rs.getString(5), creator = rs.getString(6);
-            if (code != null) employees.put(code,new Person(code, name == null ? code : name, area));
+            remember(employees, code, name, area);
             Long dept = rs.getObject(3,Long.class);
             if (dept != null) departments.put(dept,rs.getString(4));
             if (area != null) areas.add(area);
@@ -46,11 +60,12 @@ public class JdbcPaymentFilterStore implements PaymentFilterStore {
         },args.toArray());
         // 成交和回款可由不同人负责。订单页的回款人选项来自可见订单。
         var collectors = new TreeMap<String,Person>();
-        if (!payment) jdbc.query("SELECT DISTINCT pp.payment_owner_code,pp.payment_owner_name" + from
-                + " JOIN order_payment_record pp ON pp.order_id=o.id AND pp.tenant_id=o.tenant_id AND pp.deleted=0"
-                + (page == RegisterPage.LINES ? lines : "") + where + " AND pp.payment_owner_code IS NOT NULL", rs -> {
+        if (!payment) jdbc.query("SELECT DISTINCT r.payment_owner_code,r.payment_owner_name" + from
+                + " JOIN order_payment_record r ON " + JdbcOrderRegisterStore.VALID_ORDER_PAYMENTS
+                + (page == RegisterPage.LINES ? lines : "") + where
+                + " AND r.payment_owner_evidence IS NOT NULL AND r.payment_owner_code IS NOT NULL", rs -> {
                     String code=rs.getString(1),name=rs.getString(2);
-                    collectors.putIfAbsent(code,new Person(code,name==null?code:name,null));
+                    remember(collectors, code, name, null);
                 },args.toArray());
         Map<String,Product> products = new LinkedHashMap<>();
         if (page != RegisterPage.ORDERS) jdbc.query("SELECT l.product_id,MAX(l.product_code_snapshot),MAX(l.product_name_snapshot),"

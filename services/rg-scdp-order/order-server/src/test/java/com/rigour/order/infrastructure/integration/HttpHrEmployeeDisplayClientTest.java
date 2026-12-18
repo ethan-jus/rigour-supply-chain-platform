@@ -13,6 +13,31 @@ import org.springframework.web.client.RestClient;
 
 class HttpHrEmployeeDisplayClientTest {
     @Test
+    void batchesHistoricalNamesWithoutDroppingFormerStaffOrTruncatingAfterFirstPage() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var tenant = UUID.randomUUID();
+        var properties = new ContextTrustProperties();
+        properties.setActiveKeyId("v1");
+        properties.setKeysBase64(Map.of("v1",Base64.getEncoder().encodeToString(new byte[32])));
+        var client = new HttpHrEmployeeDisplayClient(builder,new TrustedContextSigner(properties),"https://hr.test");
+        var caller = new CallerIdentity("SERVICE",UUID.randomUUID(),tenant,null,null,UUID.randomUUID(),0,0,0,Set.of(),Set.of("hr:employee:identity-read"));
+        for (var code : List.of("E000","E500")) {
+            server.expect(requestTo("https://hr.test/internal/v1/hr/employee-identities/labels"))
+                    .andExpect(method(org.springframework.http.HttpMethod.POST))
+                    .andExpect(header(RequestHeaders.TENANT_ID,tenant.toString()))
+                    .andExpect(content().string(org.hamcrest.Matchers.containsString(code)))
+                    .andRespond(withSuccess("""
+                        {"code":"OK","data":[{"employeeCode":"%s","employeeName":"原业务员","employmentStatus":"LEFT"}]}
+                        """.formatted(code),MediaType.APPLICATION_JSON));
+        }
+        var codes = new TreeSet<String>();
+        for (int i=0;i<=500;i++) codes.add("E%03d".formatted(i));
+        assertThat(client.historicalLabels(caller,codes)).extracting("employeeCode").containsExactly("E000","E500");
+        server.verify();
+    }
+
+    @Test
     void selectsTheAssignmentEffectiveAtTheSaleIncludingTheTransferBoundary() {
         var builder=RestClient.builder();
         var server=MockRestServiceServer.bindTo(builder).build();

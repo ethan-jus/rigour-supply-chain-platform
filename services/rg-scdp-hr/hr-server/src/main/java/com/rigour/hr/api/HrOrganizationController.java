@@ -82,6 +82,11 @@ public final class HrOrganizationController implements HrOrganizationApi {
     }
 
     @Override
+    public ApiResponse<List<HrEmployeeLabel>> employeeLabels(List<String> codes) {
+        return ApiResponse.success(service.employeeLabels(codes));
+    }
+
+    @Override
     public ApiResponse<List<Long>> departed(List<Long> ids) {
         return ApiResponse.success(service.departed(ids));
     }

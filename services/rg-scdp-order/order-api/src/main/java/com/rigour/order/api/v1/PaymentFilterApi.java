@@ -16,7 +16,12 @@ public interface PaymentFilterApi {
     ApiResponse<Options> lineOptions();
 
     record Choice(String code, String name) {}
-    record Person(String employeeCode, String employeeName, String regionCode) {}
+    record Person(String employeeCode, String employeeName, String regionCode,
+                  String employmentStatus, List<String> historicalNames) {
+        public Person(String code, String name, String region) {
+            this(code, name, region, null, List.of());
+        }
+    }
     record Department(Long id, Long parentId, String departmentName, int sortOrder) {}
     record Category(String id, String parentId, String categoryName) {}
     record Variant(String id, String specificationSnapshot) {}

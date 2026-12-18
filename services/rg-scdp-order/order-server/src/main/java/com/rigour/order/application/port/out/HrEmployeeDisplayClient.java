@@ -20,6 +20,13 @@ public interface HrEmployeeDisplayClient {
         }
     };
 
+    record EmployeeLabel(String employeeCode, String employeeName, String employmentStatus) {}
+
+    /** 仅为已获授权的历史单据补展示信息，不能作为业务选人目录。 */
+    default List<EmployeeLabel> historicalLabels(CallerIdentity caller, Set<String> codes) {
+        return List.of();
+    }
+
     List<EmployeeDisplay> resolve(CallerIdentity caller, Set<String> employeeCodes);
 
     /**

@@ -937,6 +937,17 @@ FROM hr_employee_assignment a JOIN hr_employee e
     }
 
     @Override
+    public List<HrEmployeeLabel> employeeLabels(String tenant, List<String> codes) {
+        if (codes.isEmpty()) return List.of();
+        return new NamedParameterJdbcTemplate(jdbc).query("""
+                SELECT employee_code, employee_name, employment_status
+                  FROM hr_employee
+                 WHERE tenant_id=:tenant AND deleted=0 AND employee_code IN (:codes)
+                """, java.util.Map.of("tenant", tenant, "codes", codes),
+                (rs, i) -> new HrEmployeeLabel(rs.getString(1), rs.getString(2), rs.getString(3)));
+    }
+
+    @Override
     public List<Long> departed(String tenant, List<Long> ids) {
         var args = new java.util.ArrayList<Object>();
         args.add(tenant);

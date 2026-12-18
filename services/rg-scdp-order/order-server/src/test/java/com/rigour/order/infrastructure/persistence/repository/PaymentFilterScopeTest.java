@@ -17,10 +17,13 @@ class PaymentFilterScopeTest {
         jdbc.update("INSERT INTO order_sales_order VALUES('t',1,0,'BJ','visible'),('t',2,0,'SH','hidden'),('other',1,0,'BJ','other')");
         jdbc.update("INSERT INTO order_payment_record VALUES('t',1,0,7,'D','E1','visible',NULL,'u'),('t',2,0,7,'D','E2','hidden',NULL,'u'),('other',1,0,7,'D','E3','other',NULL,'u')");
         jdbc.execute("CREATE TABLE order_sales_order_line(tenant_id VARCHAR,order_id BIGINT,deleted INT,product_id BIGINT,product_code_snapshot VARCHAR,product_name_snapshot VARCHAR,product_variant_id BIGINT,specification_snapshot VARCHAR)");
+        jdbc.update("INSERT INTO order_payment_record VALUES('t',1,0,7,'D','E1','原姓名',NULL,'u'),('t',1,0,7,'D','E1',NULL,NULL,'u'),('t',2,0,7,'D','E1','隐藏别名',NULL,'u')");
         var scopes = mock(OrderDataScope.class);
         when(scopes.registerPredicate(com.rigour.order.application.service.sales.RegisterPage.PAYMENTS)).thenReturn(new OrderDataScope.Predicate("o.id=?",List.of(1L)));
         var result = new JdbcPaymentFilterStore(jdbc,scopes).visible("t",com.rigour.order.application.service.sales.RegisterPage.PAYMENTS);
         assertThat(result.employees()).extracting(Person::employeeCode).containsExactly("E1");
+        assertThat(result.employees().getFirst().employeeName()).isEqualTo("visible");
+        assertThat(result.employees().getFirst().historicalNames()).containsExactly("原姓名");
         assertThat(result.creators()).containsExactly("visible");
     }
 }

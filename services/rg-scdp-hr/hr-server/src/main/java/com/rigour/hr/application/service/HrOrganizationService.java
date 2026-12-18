@@ -199,6 +199,14 @@ public class HrOrganizationService {
         return new BusinessException(ErrorCode.BAD_REQUEST, message, List.of());
     }
 
+    public List<HrEmployeeLabel> employeeLabels(List<String> codes) {
+        var caller = identityActor();
+        if (!"SERVICE".equals(caller.principalScope())) throw new AuthorizationDeniedException("service-identity-reader");
+        if (codes == null || codes.isEmpty() || codes.size() > 500) throw bad("员工展示查询须提供 1 至 500 个员工编码");
+        var keys = codes.stream().map(code -> required(code, 50, "员工编码")).distinct().toList();
+        return store.employeeLabels(caller.tenantId().toString(), keys);
+    }
+
     public List<Long> departed(List<Long> ids) {
         var actor = identityActor();
         if (ids == null || ids.isEmpty() || ids.size() > 100 || ids.stream().anyMatch(id -> id == null || id <= 0))

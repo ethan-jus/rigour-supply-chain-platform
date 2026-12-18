@@ -29,5 +29,7 @@ public interface HrOrganizationStore {
 
     List<HrAssignmentView> assignments(String tenantId, long employeeId);
 
+    List<HrEmployeeLabel> employeeLabels(String tenant, List<String> codes);
+
     List<Long> departed(String tenant, List<Long> ids);
 }

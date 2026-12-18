@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class PaymentFilterService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PaymentFilterService.class);
     private final PaymentFilterStore store;
     private final CrmCustomerAreaDisplayClient crm;
     private final HrEmployeeDisplayClient hr;
@@ -50,8 +51,11 @@ public class PaymentFilterService {
                         row==null?Objects.toString(visible.departments().get(id),id.toString()):row.name(),0));
             }
         }
+        var labels = historicalLabels(actor, visible);
+        var employees = enrich(visible.employees(), labels);
+        var collectors = enrich(visible.paymentEmployees(), labels);
         if (visible.products().isEmpty())
-            return new Options(areas,departments,visible.employees(),visible.creators(),List.of(),List.of(),visible.paymentEmployees());
+            return new Options(areas,departments,employees,visible.creators(),List.of(),List.of(),collectors);
         var ids = visible.products().stream().map(Product::id).toList();
         var metadata=catalog.catalog(serviceCaller(actor,"erp:product:read"),ids);
         var managed = new HashMap<String,Product>();
@@ -67,9 +71,40 @@ public class PaymentFilterService {
         metadata.categories().forEach(c -> parents.put(c.id(),c.parentId()));
         for (var product:products)
             for (String id=product.categoryId();id!=null && categoryIds.add(id);id=parents.get(id)) {}
-        return new Options(areas,departments,visible.employees(),visible.creators(),
-                metadata.categories().stream().filter(c -> categoryIds.contains(c.id())).toList(),products,visible.paymentEmployees());
+        return new Options(areas,departments,employees,visible.creators(),
+                metadata.categories().stream().filter(c -> categoryIds.contains(c.id())).toList(),products,collectors);
     }
+    private Map<String,HrEmployeeDisplayClient.EmployeeLabel> historicalLabels(
+            CallerIdentity actor, PaymentFilterStore.Visible visible) {
+        var codes = new LinkedHashSet<String>();
+        visible.employees().forEach(p -> codes.add(p.employeeCode()));
+        visible.paymentEmployees().forEach(p -> codes.add(p.employeeCode()));
+        if (codes.isEmpty()) return Map.of();
+        var labels = new HashMap<String,HrEmployeeDisplayClient.EmployeeLabel>();
+        try {
+            for (var label : hr.historicalLabels(serviceCaller(actor, "hr:employee:identity-read"), codes))
+                labels.put(label.employeeCode(), label);
+        } catch (IllegalStateException unavailable) {
+            log.warn("员工状态查询暂不可用，筛选沿用授权单据快照 ({})", unavailable.getClass().getSimpleName());
+        }
+        return labels;
+    }
+
+    private static List<Person> enrich(List<Person> people, Map<String,HrEmployeeDisplayClient.EmployeeLabel> labels) {
+        return people.stream().map(person -> {
+            var label = labels.get(person.employeeCode());
+            if (label == null) return person;
+            var name = label.employeeName();
+            if (name == null || name.isBlank()) name = person.employeeName();
+            var aliases = new LinkedHashSet<>(person.historicalNames());
+            aliases.add(person.employeeName());
+            aliases.remove(person.employeeCode());
+            aliases.remove(name);
+            return new Person(person.employeeCode(), name, person.regionCode(),
+                    label.employmentStatus(), List.copyOf(aliases));
+        }).toList();
+    }
+
     static CallerIdentity serviceCaller(CallerIdentity actor, String permission) {
         return new CallerIdentity("SERVICE", UUID.nameUUIDFromBytes(
                 "service:rigour-order-center-service".getBytes(StandardCharsets.UTF_8)), actor.tenantId(),

@@ -36,6 +36,31 @@ public final class HttpHrEmployeeDisplayClient implements HrEmployeeDisplayClien
     }
 
     @Override
+    public List<EmployeeLabel> historicalLabels(CallerIdentity caller, Set<String> codes) {
+        var uri = UriComponentsBuilder.fromUri(baseUri)
+                .path("/internal/v1/hr/employee-identities/labels").build().toUri();
+        var keys = codes.stream().filter(c -> c != null && !c.isBlank() && c.length() <= 50).sorted().toList();
+        var labels = new ArrayList<EmployeeLabel>();
+        for (int begin = 0; begin < keys.size(); begin += 500) {
+            var batch = keys.subList(begin, Math.min(keys.size(), begin + 500));
+            ApiResponse<List<EmployeeLabel>> response;
+            try {
+                response = restClient.post().uri(uri)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .headers(headers -> signedHeaders("POST", uri, caller).forEach(headers::set))
+                        .header(RequestHeaders.REQUEST_ID, requestId()).body(batch)
+                        .retrieve().body(new ParameterizedTypeReference<>() {});
+            } catch (org.springframework.web.client.RestClientException failure) {
+                throw new IllegalStateException("HR员工展示批量查询失败", failure);
+            }
+            if (response == null || !"OK".equals(response.code()) || response.data() == null)
+                throw new IllegalStateException("HR员工展示批量查询失败");
+            labels.addAll(response.data());
+        }
+        return List.copyOf(labels);
+    }
+
+    @Override
     public List<EmployeeDisplay> resolve(CallerIdentity caller, Set<String> employeeCodes) {
         if (caller == null || caller.tenantId() == null) {
             throw new IllegalArgumentException("HR员工展示查询必须携带租户上下文");

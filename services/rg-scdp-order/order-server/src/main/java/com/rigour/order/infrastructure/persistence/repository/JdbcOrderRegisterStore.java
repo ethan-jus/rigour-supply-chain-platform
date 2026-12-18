@@ -211,7 +211,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     + " AND r.payment_status_code IN ('RECEIVED','CHECKED') AND r.paid_amount>0) END";
 
     // 只关联有效回款，按订单做相关聚合，不展开连接以免金额或行数倍增。
-    private static final String VALID_ORDER_PAYMENTS =
+    static final String VALID_ORDER_PAYMENTS =
             "r.tenant_id=o.tenant_id AND r.order_id=o.id AND r.deleted=0"
                     + " AND r.payment_status_code IN ('RECEIVED','CHECKED') AND r.paid_amount>0";
     private static final String PAYMENT_OWNER_NAMES =
