@@ -54,7 +54,7 @@ class EmployeeAnalyticsRepositoryTest {
                     + " ('T','CRM_CUSTOMER','2026-09-15'),('T','ORDER_SALES_ORDER','2026-09-15'),('T','ORDER_PAYMENT_RECORD','2026-09-15')");
         jdbc.update(
                 "INSERT INTO bi_source_hr_hr_employee VALUES"
-                    + " ('T','E1','员工1','ACTIVE','北京','销售',NULL,NULL,'[]',NULL,NULL),('T','E2','员工2','LEFT','北京','销售',NULL,NULL,'[]','2026-08-01','2026-09-01'),('OTHER','E3','其他租户','ACTIVE','北京','销售',NULL,NULL,'[]',NULL,NULL)");
+                    + " ('T','E1','员工1','ACTIVE',NULL,'销售','北京',10,'[1,10]',NULL,NULL),('T','E2','员工2','LEFT','北京','销售','销售部',1,'[1]','2026-08-01','2026-09-01'),('OTHER','E3','其他租户','ACTIVE','北京','销售',NULL,NULL,'[]',NULL,NULL)");
         jdbc.update(
                 "INSERT INTO bi_source_crm_crm_customer_area VALUES ('1','T','北京','BJ','ACTIVE',0)");
         var target = new JdbcEmployeeAnalyticsStore(ds);
@@ -68,7 +68,7 @@ class EmployeeAnalyticsRepositoryTest {
                 (com.rigour.analytics.application.port.out.EmployeeAnalyticsStore) proxy.getProxy();
         assertThat(store.refresh("T", Instant.now()).pulledCount()).isEqualTo(2);
         assertThat(jdbc.queryForList("SELECT region_code FROM bi_employee_dim", String.class))
-                .containsExactly("BJ", "BJ");
+                .containsExactlyInAnyOrder("BJ", null);
         assertThat(
                         jdbc.queryForObject(
                                 "SELECT position_name FROM bi_employee_dim WHERE"

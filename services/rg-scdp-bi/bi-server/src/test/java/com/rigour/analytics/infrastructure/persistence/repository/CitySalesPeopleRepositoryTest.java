@@ -17,10 +17,13 @@ class CitySalesPeopleRepositoryTest {
             jdbc.execute("CREATE TABLE bi_employee_dim(tenant_id VARCHAR,employee_code VARCHAR,employee_name VARCHAR,employment_status VARCHAR,department_id BIGINT,department_path VARCHAR)");
             jdbc.execute("CREATE TABLE bi_sales_contact_city_dim(tenant_id VARCHAR,region_code VARCHAR,department_id BIGINT)");
             jdbc.execute("CREATE TABLE bi_sales_order_fact(tenant_id VARCHAR,owner_staff_code VARCHAR,region_code VARCHAR,deleted INT,order_status_code VARCHAR,order_date TIMESTAMP)");
-            jdbc.execute("CREATE TABLE bi_sales_payment_fact(tenant_id VARCHAR,owner_staff_code VARCHAR,region_code VARCHAR,deleted INT,payment_time TIMESTAMP)");
+            jdbc.execute("CREATE TABLE bi_sales_payment_fact(tenant_id VARCHAR,owner_staff_code VARCHAR,region_code VARCHAR,deleted INT,payment_time TIMESTAMP,payment_id BIGINT)");
+            jdbc.execute("CREATE TABLE bi_cash_application(tenant_id VARCHAR,id BIGINT,cash_key VARCHAR)");
+            jdbc.execute("CREATE TABLE bi_cash_receipt(tenant_id VARCHAR,id VARCHAR,cash_at TIMESTAMP)");
             jdbc.update("INSERT INTO bi_sales_contact_city_dim VALUES('T','HZ',7),('T','BJ',8)");
             jdbc.update("INSERT INTO bi_employee_dim VALUES('T','A','在职零业绩','ACTIVE',7,'[7,5]'),('T','L','离职','LEFT',7,'[7,5]'),('T','CHILD','下属部门','ACTIVE',70,'[70,7,5]'),('T','PAID','调离后到账','LEFT',8,'[8,5]'),('T','OUT','其他城市','ACTIVE',8,'[8,5]'),('T','SIMILAR','非同部门','ACTIVE',17,'[17,5]'),('OTHER','X','其他租户','ACTIVE',7,'[7,5]')");
-            jdbc.update("INSERT INTO bi_sales_payment_fact VALUES('T','PAID','HZ',0,'2026-08-10 00:00:00'),('T','OUT','HZ',0,'2026-07-10 00:00:00')");
+            jdbc.update("INSERT INTO bi_sales_payment_fact VALUES('T','PAID','HZ',0,'2026-08-10 00:00:00',1),('T','OUT','HZ',0,'2026-07-10 00:00:00',2)");
+            jdbc.update("INSERT INTO bi_sales_order_fact VALUES('T','OUT','HZ',0,'DRAFT','2026-08-02')");
             OperatingCityTestSchema.install(jdbc);
             var config = new Configuration(); config.addMapper(SupplyDashboardQueryMapper.class);
             var args = new HashMap<String,Object>(); args.put("tenantId","T"); args.put("regionCode","HZ"); args.put("ownerStaffCode",null);
@@ -52,6 +55,9 @@ class CitySalesPeopleRepositoryTest {
 
     private static List<Map<String,Object>> query(Configuration config,JdbcTemplate jdbc,Map<String,Object> parameters) {
         var bound = config.getMappedStatement(SupplyDashboardQueryMapper.class.getName()+".citySalesPeople").getBoundSql(parameters);
-        return jdbc.queryForList(bound.getSql(),bound.getParameterMappings().stream().map(p -> parameters.get(p.getProperty())).toArray());
+        // H2 没有 MySQL 的列排序规则及 UNHEX，完整方言由 BiSupplyScopeIntegrationTest 覆盖。
+        var sql = bound.getSql().replace(" COLLATE utf8mb4_general_ci", "")
+                .replace("UNHEX(allocation.cash_key)", "HEXTORAW(allocation.cash_key)");
+        return jdbc.queryForList(sql,bound.getParameterMappings().stream().map(p -> parameters.get(p.getProperty())).toArray());
     }
 }

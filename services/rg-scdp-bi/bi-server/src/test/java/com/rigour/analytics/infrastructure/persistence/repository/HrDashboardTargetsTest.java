@@ -18,16 +18,18 @@ import java.util.*;
 
 class HrDashboardTargetsTest {
     @Test
-    void cityFilteredSalesTargetsUseEmployeeRegionAndRetainAttributionBoundaries() {
+    void cityFilteredSalesTargetsUseDepartmentAndRetainAttributionBoundaries() {
         var ds = new SingleConnectionDataSource(
                 "jdbc:h2:mem:hr_targets_" + UUID.randomUUID() + ";MODE=MySQL", "sa", "", true);
         try {
             var jdbc = new JdbcTemplate(ds);
             jdbc.execute("CREATE TABLE bi_sales_contact_city_dim(tenant_id VARCHAR,region_code VARCHAR,department_id BIGINT,department_path VARCHAR)");
-            jdbc.execute("CREATE TABLE bi_employee_dim(tenant_id VARCHAR,employee_code VARCHAR,region_code VARCHAR)");
+            jdbc.execute("CREATE TABLE bi_employee_dim(tenant_id VARCHAR,employee_code VARCHAR,region_code VARCHAR,department_id BIGINT)");
             jdbc.execute("CREATE TABLE bi_customer_authority(tenant_id VARCHAR,employee_code VARCHAR,region_code VARCHAR)");
             jdbc.execute("CREATE TABLE bi_order_authority(tenant_id VARCHAR,employee_code VARCHAR,region_code VARCHAR)");
-            jdbc.update("INSERT INTO bi_employee_dim VALUES('T','A','HZ'),('T','B','BJ'),('OTHER','C','HZ'),('T','D','HZ'),('T','E','HZ'),('T','F','HZ')");
+            jdbc.update("INSERT INTO bi_sales_contact_city_dim VALUES('T','HZ',7,'[7]'),('T','EAST',9,'[7,9]'),('T','BJ',8,'[8]')");
+            jdbc.update("INSERT INTO bi_employee_dim VALUES('T','A','BJ',9),('T','B','HZ',8),('OTHER','C','HZ',7),"
+                    + "('T','D','HZ',7),('T','E','HZ',7),('T','F','HZ',7)");
             jdbc.update("INSERT INTO bi_customer_authority VALUES('T','A','HZ'),('T','D','BJ')");
             jdbc.update("INSERT INTO bi_order_authority VALUES('T','E','BJ'),('T','F',NULL)");
             var mapper = mock(SupplyDashboardQueryMapper.class);

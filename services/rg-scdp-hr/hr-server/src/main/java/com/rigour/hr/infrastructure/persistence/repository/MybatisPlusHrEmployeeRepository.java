@@ -382,7 +382,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
             employee.updatedTime = now;
             employee.deleted = 0;
             getBaseMapper().insert(employee);
-            getBaseMapper().recordCity(tenantId, employee.employeeCode, now, employee.cityName);
             organization.sourceEmployeeChanged(
                     tenantId, employee.employeeCode, null, employee.employmentStatus, row.leaveDate(), false, actorId);
             upsertBinding(
@@ -420,7 +419,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                 previousStatus, employee.leaveDate, employee.departmentId, employee.primaryPositionCode,
                 employee.entryDate);
         boolean wasActive = "ACTIVE".equals(previousStatus);
-        String previousCity = employee.cityName;
         copyEmployeeFields(employee, sourceSystem, row, primaryPosition);
         boolean accessRevoked = wasActive && !"ACTIVE".equals(employee.employmentStatus);
         employee.updatedBy = actorId;
@@ -452,7 +450,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                                                 employee.departmentNameSnapshot)
                                         .set("leader_name_snapshot", employee.leaderNameSnapshot)
                                         .set("region_name", employee.regionName)
-                                        .set("city_name", employee.cityName)
                                         .set("entry_date", employee.entryDate)
                                         .set("leave_date", employee.leaveDate)
                                         .set("source_system", employee.sourceSystem)
@@ -468,9 +465,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                                         .set("updated_time", now));
         if (updated != 1) {
             throw new IllegalStateException("HR员工已被其他流程修改，请重试");
-        }
-        if (!java.util.Objects.equals(previousCity, employee.cityName)) {
-            getBaseMapper().recordCity(tenantId, employee.employeeCode, now, employee.cityName);
         }
         organization.sourceEmployeeChanged(
                 tenantId,
@@ -512,7 +506,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
         }
         employee.leaderNameSnapshot = clean(row.leaderName(), 128);
         employee.regionName = clean(row.regionName(), 80);
-        employee.cityName = clean(row.cityName(), 80);
         employee.entryDate = dateTime(row.entryDate());
         employee.leaveDate = dateTime(row.leaveDate());
         employee.sourceSystem = sourceSystem;
@@ -738,7 +731,7 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                                     .or()
                                     .like("region_name", c.keyword())
                                     .or()
-                                    .like("city_name", c.keyword())
+                                    .apply(DEPARTMENT_NAME_FILTER, tenantId, "%" + c.keyword() + "%")
                                     .or()
                                     .apply("employee_code IN (SELECT employee_code FROM hr_employee_source_binding "
                                             + "WHERE tenant_id={0} AND source_system='DINGHUOBAO' AND deleted=0 "
@@ -755,7 +748,8 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
         like(query, "job_category", c.jobCategory());
         like(query, "primary_position_name_snapshot", c.positionName());
         like(query, "region_name", c.regionName());
-        like(query, "city_name", c.cityName());
+        if (c.cityName() != null)
+            query.apply(DEPARTMENT_NAME_FILTER, tenantId, "%" + c.cityName() + "%");
         eq(query, "source_system", c.sourceSystem());
         eq(query, "primary_position_code", c.positionCode());
         eq(query, "job_grade", c.jobGrade());
@@ -770,6 +764,9 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                                 + "THEN TRIM(pp.regular_salary) ELSE TRIM(pp.probation_salary) END) REGEXP '^[0-9]{1,14}([.][0-9]{1,2})?$')", tenantId))));
         return query;
     }
+
+    private static final String DEPARTMENT_NAME_FILTER =
+            "department_id IN (SELECT id FROM hr_department WHERE tenant_id={0} AND deleted=0 AND department_name LIKE {1})";
 
     private LocalDateTime now() {
         return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
@@ -807,7 +804,7 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                 row.leaderEmployeeCode,
                 row.leaderNameSnapshot,
                 row.regionName,
-                row.cityName,
+                null, // 兼容旧接口，员工主档不再维护城市。
                 row.sourceSystem,
                 row.sourceDocumentNo,
                 instant(row.sourceCreatedAt),
@@ -848,7 +845,7 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
                 row.leaderEmployeeCode,
                 row.leaderNameSnapshot,
                 row.regionName,
-                row.cityName,
+                null, // 兼容旧接口，员工主档不再维护城市。
                 instant(row.sourceUpdatedAt));
     }
 
@@ -868,7 +865,6 @@ public class MybatisPlusHrEmployeeRepository extends ServiceImpl<HrEmployeeMappe
         List<String> parts = new ArrayList<>();
         append(parts, "账号", row.accountName());
         append(parts, "来源区域", row.regionName());
-        append(parts, "来源城市", row.cityName());
         return parts.isEmpty() ? null : clean(String.join("; ", parts), 500);
     }
 

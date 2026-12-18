@@ -33,7 +33,6 @@ public class HrEmployeeEntity {
     public String leaderEmployeeCode;
     public String leaderNameSnapshot;
     public String regionName;
-    public String cityName;
     public LocalDateTime entryDate;
     public LocalDateTime leaveDate;
     public String sourceSystem;

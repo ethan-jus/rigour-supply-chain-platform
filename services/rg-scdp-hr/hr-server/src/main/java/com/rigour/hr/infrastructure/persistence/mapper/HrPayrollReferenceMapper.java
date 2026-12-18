@@ -105,14 +105,36 @@ THEN
       OR (#{until} > e.entry_date AND #{until} >
 """ + PAYROLL_ASSIGNMENT_START + "))\n";
 
-    @Select(
-            """
+    String EMPLOYEE_SELECT = """
 SELECT e.employee_code employeeCode,e.employee_name employeeName,e.department_id departmentId,d.department_name departmentName,
-e.city_name cityName,DATE(CONVERT_TZ(e.entry_date,'+00:00','+08:00')) entryDate,DATE(CONVERT_TZ(e.leave_date,'+00:00','+08:00')) leaveDate,e.payroll_category payrollCategory, e.revision, e.id, e.employment_status employmentStatus
+""";
+    String EMPLOYEE_DETAILS = """
+DATE(CONVERT_TZ(e.entry_date,'+00:00','+08:00')) entryDate,DATE(CONVERT_TZ(e.leave_date,'+00:00','+08:00')) leaveDate,e.payroll_category payrollCategory, e.revision, e.id, e.employment_status employmentStatus
 FROM hr_employee e LEFT JOIN hr_department d ON d.tenant_id=e.tenant_id AND d.id=e.department_id
+""";
+
+    @Select(EMPLOYEE_SELECT + """
+CASE WHEN d.deleted=0 AND d.status_code='ACTIVE' AND EXISTS (
+    SELECT 1 FROM hr_department_closure c JOIN hr_department root
+      ON root.tenant_id=c.tenant_id AND root.id=c.ancestor_id
+    WHERE c.tenant_id=d.tenant_id AND c.descendant_id=d.id AND root.id<>d.id
+      AND root.department_name='销售部' AND root.status_code='ACTIVE' AND root.deleted=0
+) THEN d.department_name END cityName,
+""" + EMPLOYEE_DETAILS + "${ew.customSqlSegment}")
+    List<PayrollEmployeeView> employees(@Param(Constants.WRAPPER) Wrapper<?> query);
+
+    // 下级部门员工也属于所选费用归属。仅通过管辖规则入选的负责人不匹配此关联。
+    @Select(EMPLOYEE_SELECT + "expense_scope.department_name cityName, " + EMPLOYEE_DETAILS + """
+LEFT JOIN (
+    SELECT dc.tenant_id,dc.descendant_id,scope_dept.department_name
+      FROM hr_department_closure dc JOIN hr_department scope_dept
+        ON scope_dept.tenant_id=dc.tenant_id AND scope_dept.id=dc.ancestor_id
+     WHERE scope_dept.department_code=#{cityCode} AND scope_dept.deleted=0 AND scope_dept.status_code='ACTIVE'
+) expense_scope ON expense_scope.tenant_id=e.tenant_id AND expense_scope.descendant_id=e.department_id
 ${ew.customSqlSegment}
 """)
-    List<PayrollEmployeeView> employees(@Param(Constants.WRAPPER) Wrapper<?> query);
+    List<PayrollEmployeeView> expenseEmployees(
+            @Param(Constants.WRAPPER) Wrapper<?> query, @Param("cityCode") String cityCode);
 
     @Select("SELECT e.primary_position_name_snapshot FROM hr_employee e ${ew.customSqlSegment}")
     String employeePositionName(@Param(Constants.WRAPPER) Wrapper<?> query);

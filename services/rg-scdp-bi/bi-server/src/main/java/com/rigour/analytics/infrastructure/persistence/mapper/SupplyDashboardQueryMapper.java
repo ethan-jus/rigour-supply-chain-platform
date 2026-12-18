@@ -341,7 +341,7 @@ SELECT e.employee_code AS ownerStaffCode, e.employee_name AS ownerStaffName,
        SELECT 1 FROM bi_sales_order_fact o
         WHERE o.tenant_id=e.tenant_id AND o.owner_staff_code=e.employee_code
           AND o.region_code""" + REGION_SCOPE + """
- AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
+ AND o.deleted=0 AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED')
           AND o.order_date&gt;=#{from} AND o.order_date&lt;=#{to})
        OR EXISTS (
        SELECT 1 FROM bi_sales_payment_fact p

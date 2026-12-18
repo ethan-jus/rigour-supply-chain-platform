@@ -67,10 +67,6 @@ public class FieldworkOrganizationQuery {
                 jdbc.query(
                         """
 SELECT e.employee_code,e.employee_name,
-  (SELECT h.city_name FROM hr_employee_city_history h
-   WHERE h.tenant_id=e.tenant_id COLLATE utf8mb4_general_ci
-     AND h.employee_code=e.employee_code COLLATE utf8mb4_general_ci AND h.effective_at<=:at
-   ORDER BY h.effective_at DESC LIMIT 1) city,
   COALESCE(a.department_id,IF(e.updated_time<=:at,e.department_id,NULL)) dept_id,
   COALESCE(a.department_name_snapshot,IF(e.updated_time<=:at,e.department_name_snapshot,NULL)) dept_name
 FROM hr_employee e LEFT JOIN hr_employee_assignment a ON a.id=(
@@ -84,7 +80,7 @@ WHERE e.tenant_id=:tenant AND e.employee_code IN (:codes)
                                 new HrFieldworkOrganization(
                                         r.getString("employee_code"),
                                         r.getString("employee_name"),
-                                        r.getString("city"),
+                                        null,
                                         r.getObject("dept_id", Long.class),
                                         r.getString("dept_name"),
                                         Map.of()));
@@ -112,20 +108,14 @@ WITH RECURSIVE versions AS (
                                 parents.computeIfAbsent(r.getLong(1), k -> new LinkedHashMap<>())
                                         .put(r.getLong(2), r.getString(3)));
         return employees.stream()
-                .map(
-                        e ->
-                                new HrFieldworkOrganization(
-                                        e.employeeCode(),
-                                        e.employeeName(),
-                                        e.city(),
-                                        e.departmentId(),
-                                        parents.getOrDefault(e.departmentId(), Map.of())
-                                                .getOrDefault(
-                                                        e.departmentId() == null
-                                                                ? -1L
-                                                                : e.departmentId(),
-                                                        e.departmentName()),
-                                        parents.getOrDefault(e.departmentId(), Map.of())))
+                .map(e -> {
+                    if (e.departmentId() == null) return e;
+                    var lineage = parents.getOrDefault(e.departmentId(), Map.of());
+                    var name = lineage.getOrDefault(e.departmentId(), e.departmentName());
+                    var city = lineage.containsValue("销售部") && !"销售部".equals(name) ? name : null;
+                    return new HrFieldworkOrganization(
+                            e.employeeCode(), e.employeeName(), city, e.departmentId(), name, lineage);
+                })
                 .toList();
     }
 }

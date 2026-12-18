@@ -1788,7 +1788,7 @@ class HrApplicationTests {
         jdbcTemplate.update("UPDATE hr_department SET department_name='东莞市' WHERE tenant_id=? AND id=?",
                 tenant, fixture.first());
         jdbcTemplate.update("""
-                UPDATE hr_employee SET employment_status=?,leave_date=?,department_id=?,city_name='金华',
+                UPDATE hr_employee SET employment_status=?,leave_date=?,department_id=?,
                   source_system=?,source_created_at=?,source_payload_json=JSON_OBJECT('城市','东莞','入职日期',?,'离职日期',?)
                 WHERE tenant_id=? AND employee_code='E1'
                 """, scenario.equals("ACTIVE") ? "ACTIVE" : "LEFT", scenario.equals("ACTIVE") ? null : leave,
@@ -2179,61 +2179,26 @@ class HrApplicationTests {
                         "job_category",
                         "primary_position_code",
                         "region_name",
-                        "city_name",
                         "source_system",
                         "source_document_no",
-                        "source_payload_json");
+                        "source_payload_json")
+                .doesNotContain("city_name");
     }
 
 
-    @org.springframework.beans.factory.annotation.Autowired
-    com.rigour.hr.infrastructure.persistence.mapper.HrEmployeeMapper employeeMapper;
-
     @Test
-    void fieldworkJoinsLegacyEmployeeKeysToCityHistory() throws Exception {
-        String tenant = java.util.UUID.randomUUID().toString();
-        String otherTenant = java.util.UUID.randomUUID().toString();
-        String code = "MIXED-COLLATION";
-        var at = java.time.Instant.parse("2026-10-01T01:00:00Z");
-        var time = java.time.LocalDateTime.ofInstant(at, java.time.ZoneOffset.UTC);
-        try (var connection = java.sql.DriverManager.getConnection(
-                MYSQL.getJdbcUrl(), "root", MYSQL.getPassword())) {
-            // Mirror legacy DEV columns in a separate schema in the disposable test container.
-            try (var statement = connection.createStatement()) {
-                statement.execute("CREATE DATABASE fieldwork_legacy_fixture");
-            }
-            connection.setCatalog("fieldwork_legacy_fixture");
-            var dataSource = new org.springframework.jdbc.datasource.SingleConnectionDataSource(connection, true);
-            var legacyJdbc = new JdbcTemplate(dataSource);
-            legacyJdbc.execute("""
-                    CREATE TABLE hr_employee (
-                      tenant_id VARCHAR(64), employee_code VARCHAR(50), employee_name VARCHAR(100),
-                      updated_time DATETIME(6), department_id BIGINT, department_name_snapshot VARCHAR(128)
-                    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
-                    """);
-            legacyJdbc.execute("""
-                    CREATE TABLE hr_employee_assignment (
-                      id BIGINT, tenant_id VARCHAR(64), employee_code VARCHAR(50), department_id BIGINT,
-                      department_name_snapshot VARCHAR(128), effective_from DATETIME(6), effective_to DATETIME(6)
-                    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci
-                    """);
-            legacyJdbc.execute("""
-                    CREATE TABLE hr_employee_city_history (
-                      tenant_id VARCHAR(64), employee_code VARCHAR(50), effective_at DATETIME(6),
-                      city_name VARCHAR(80), PRIMARY KEY (tenant_id,employee_code,effective_at)
-                    ) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci
-                    """);
-            legacyJdbc.update("INSERT INTO hr_employee (tenant_id,employee_code,employee_name) VALUES (?,?,?)",
-                    tenant, code, "测试员工");
-            legacyJdbc.update("INSERT INTO hr_employee_city_history VALUES (?,?,?,?),(?,?,?,?)",
-                    tenant, code, time, "杭州", otherTenant, code, time.plusSeconds(1), "宁波");
-            var query = new com.rigour.hr.infrastructure.persistence.repository.FieldworkOrganizationQuery(
-                    new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(legacyJdbc));
-
-            assertThat(query.find(tenant, at.plusSeconds(1), java.util.List.of(code))).singleElement()
-                    .satisfies(organization -> assertThat(organization.city()).isEqualTo("杭州"));
-            assertThat(query.find(otherTenant, at, java.util.List.of(code))).isEmpty();
-        }
+    void fieldworkIgnoresImportedCityWhenThereIsNoDepartment() {
+        String tenant = UUID.randomUUID().toString();
+        jdbcTemplate.update("INSERT INTO hr_employee(tenant_id,employee_code,employee_name,employment_status)"
+                + " VALUES(?,'LEGACY','测试员工','ACTIVE')", tenant);
+        jdbcTemplate.update("INSERT INTO hr_employee_city_history VALUES (?,'LEGACY','2026-09-01','杭州')", tenant);
+        var source = new com.rigour.hr.infrastructure.persistence.repository.JdbcAnalyticsSourceSnapshotStore(jdbcTemplate);
+        assertThat(source.page(tenant, "HR_EMPLOYEE", "").items()).singleElement()
+                .satisfies(row -> assertThat(row).containsEntry("employee_code", "LEGACY").containsEntry("city_name", null));
+        var query = new com.rigour.hr.infrastructure.persistence.repository.FieldworkOrganizationQuery(
+                new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(jdbcTemplate));
+        assertThat(query.find(tenant, Instant.parse("2026-10-01T01:00:00Z"), List.of("LEGACY")))
+                .singleElement().satisfies(org -> assertThat(org.city()).isNull());
     }
 
     @org.junit.jupiter.api.Test
@@ -2266,30 +2231,22 @@ class HrApplicationTests {
         var first=java.time.Instant.parse("2026-10-01T01:00:00Z");
         var second=first.plus(java.time.Duration.ofDays(15));
         jdbcTemplate.update("INSERT INTO hr_employee(tenant_id,employee_code,employee_name,employment_status) VALUES(?,?,'测试员工','ACTIVE')",tenant,code);
-        employeeMapper.recordCity(tenant,code,java.time.LocalDateTime.ofInstant(first,java.time.ZoneOffset.UTC),"杭州");
-        employeeMapper.recordCity(tenant,code,java.time.LocalDateTime.ofInstant(second,java.time.ZoneOffset.UTC),"宁波");
-        org.assertj.core.api.Assertions.assertThat(query.find(tenant,first.minusSeconds(1),java.util.List.of(code)).getFirst().city()).isNull();
-        org.assertj.core.api.Assertions.assertThat(query.find(tenant,first,java.util.List.of(code)).getFirst().city()).isEqualTo("杭州");
-        org.assertj.core.api.Assertions.assertThat(query.find(tenant,second,java.util.List.of(code)).getFirst().city()).isEqualTo("宁波");
-        org.assertj.core.api.Assertions.assertThat(query.find("another-tenant",second,java.util.List.of(code))).isEmpty();
         var firstUtc=java.time.LocalDateTime.ofInstant(first,java.time.ZoneOffset.UTC);
         var secondUtc=java.time.LocalDateTime.ofInstant(second,java.time.ZoneOffset.UTC);
         jdbcTemplate.update("INSERT INTO hr_department(tenant_id,department_code,department_name) VALUES(?,'X','一组')",tenant);
         long department=jdbcTemplate.queryForObject("SELECT id FROM hr_department WHERE tenant_id=?",Long.class,tenant);
         jdbcTemplate.update("UPDATE hr_employee SET department_id=?, department_name_snapshot='一组',updated_time=? WHERE tenant_id=?",department,firstUtc,tenant);
         jdbcTemplate.update("INSERT INTO hr_department_parent_history(tenant_id,department_id,effective_at,parent_id,department_name) VALUES(?,?,?,?,?),(?,?,?,?,?),(?,?,?,?,?),(?,?,?,?,?)",
-            tenant,department,firstUtc,9001L,"一组",tenant,9001L,firstUtc,null,"北区",tenant,9002L,firstUtc,null,"南区",tenant,department,secondUtc,9002L,"新一组");
+            tenant,department,firstUtc,9001L,"一组",tenant,9001L,firstUtc,9000L,"北区",tenant,9002L,firstUtc,9000L,"南区",tenant,department,secondUtc,9002L,"新一组");
         org.assertj.core.api.Assertions.assertThat(query.find(tenant,first,java.util.List.of(code)).getFirst().departmentAncestors()).containsEntry(9001L,"北区").doesNotContainKey(9002L);
         org.assertj.core.api.Assertions.assertThat(query.find(tenant,second,java.util.List.of(code)).getFirst().departmentAncestors()).containsEntry(9002L,"南区").doesNotContainKey(9001L);
 
-        // Recreate a mixed legacy schema in the isolated MySQL database.
-        jdbcTemplate.execute("ALTER TABLE hr_employee_city_history CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
-        try {
-            assertThat(query.find(tenant,first,java.util.List.of(code)).getFirst().city()).isEqualTo("杭州");
-            assertThat(query.find(tenant,second,java.util.List.of(code)).getFirst().city()).isEqualTo("宁波");
-        } finally {
-            jdbcTemplate.execute("ALTER TABLE hr_employee_city_history CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
-        }
+        jdbcTemplate.update("INSERT INTO hr_department_parent_history(tenant_id,department_id,effective_at,parent_id,department_name)"
+                + " VALUES(?,9000,?,NULL,'销售部')", tenant, firstUtc);
+        assertThat(query.find(tenant,first.minusSeconds(1),List.of(code)).getFirst().city()).isNull();
+        assertThat(query.find(tenant,first,List.of(code)).getFirst().city()).isEqualTo("一组");
+        assertThat(query.find(tenant,second,List.of(code)).getFirst().city()).isEqualTo("新一组");
+        assertThat(query.find("another-tenant",second,List.of(code))).isEmpty();
     }
 
     @org.junit.jupiter.api.Test

@@ -140,7 +140,7 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
     @Override
     public List<PayrollEmployeeView> expenseEmployees(
             String tenant, String action, String cityCode, String cityName, LocalDate at) {
-        // 只读取有效城市管辖记录，不能把员工所在部门的名称当作城市归属。
+        // 费用选人取经营部门及下级部门，另保留有有效管辖记录的负责人。
         var managers =
                 ruleMapper
                         .selectList(
@@ -165,14 +165,14 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                         .filter(Objects::nonNull)
                         .distinct()
                         .toList();
-        String city = cityName.strip().replaceFirst("市$", "");
         var query = employeeQuery(tenant, action);
         query.and(
                 q -> {
-                    q.apply("TRIM(TRAILING '市' FROM TRIM(e.city_name)) = {0}", city);
+                    q.isNotNull("expense_scope.descendant_id");
                     if (!managers.isEmpty()) q.or().in("e.employee_code", managers);
                 });
-        var rows = references.employees(query.orderByAsc("e.employee_code").last("LIMIT 20001"));
+        var rows = references.expenseEmployees(
+                query.orderByAsc("e.employee_code").last("LIMIT 20001"), cityCode);
         if (rows.size() > 20000) throw error(ErrorCode.BAD_REQUEST, "员工数量超过上限，请缩小权限范围");
         return rows;
     }

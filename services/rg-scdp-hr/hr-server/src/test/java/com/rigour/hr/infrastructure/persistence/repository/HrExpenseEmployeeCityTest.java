@@ -46,25 +46,31 @@ public class HrExpenseEmployeeCityTest {
                     + " 'com.rigour.hr.infrastructure.persistence.repository.HrExpenseEmployeeCityTest.convertTz'");
         jdbc.execute(
                 "CREATE TABLE hr_employee(id BIGINT PRIMARY KEY,tenant_id VARCHAR(64),employee_code"
-                    + " VARCHAR(64),employee_name VARCHAR(120),department_id BIGINT,city_name"
-                    + " VARCHAR(120),entry_date TIMESTAMP,leave_date TIMESTAMP,payroll_category"
+                    + " VARCHAR(64),employee_name VARCHAR(120),department_id BIGINT,"
+                    + " entry_date TIMESTAMP,leave_date TIMESTAMP,payroll_category"
                     + " VARCHAR(50),revision INT,deleted INT,employment_status VARCHAR(20) DEFAULT 'ACTIVE')");
         jdbc.execute(
                 "CREATE TABLE hr_department(id BIGINT,tenant_id VARCHAR(64),department_name"
-                    + " VARCHAR(120))");
+                    + " VARCHAR(120),department_code VARCHAR(64),status_code VARCHAR(16) DEFAULT 'ACTIVE',deleted INT DEFAULT 0)");
+        jdbc.execute("CREATE TABLE hr_department_closure(tenant_id VARCHAR(64),ancestor_id BIGINT,descendant_id BIGINT)");
         jdbc.execute(
                 "CREATE TABLE hr_payroll_rule(id VARCHAR(64),tenant_id VARCHAR(64),request_id"
                     + " VARCHAR(64),kind_code VARCHAR(50),name VARCHAR(120),employee_code"
                     + " VARCHAR(64),effective_from DATE,effective_to DATE,enabled BOOLEAN,data_json"
                     + " CLOB,revision INT,created_by VARCHAR(64),updated_by"
                     + " VARCHAR(64),created_time TIMESTAMP,updated_time TIMESTAMP)");
-        jdbc.update("INSERT INTO hr_department VALUES(1,'T1','武汉市'),(2,'T1','北京市')");
-        employee(1, "T1", "WH", "武汉员工", "武汉市", 2, 0);
-        employee(2, "T1", "WH_OLD_NAME", "武汉简称员工", "武汉", 1, 0);
-        employee(3, "T1", "MANAGER", "多城负责人", "北京市", 2, 0);
-        employee(4, "T1", "OTHER", "杭州员工武汉部门", "杭州市", 1, 0);
-        employee(5, "T2", "OTHER_TENANT", "其他租户员工", "武汉市", 1, 0);
-        employee(6, "T1", "DELETED", "已删除员工", "武汉市", 1, 1);
+        jdbc.update("INSERT INTO hr_department(id,tenant_id,department_name,department_code) VALUES"
+                + "(1,'T1','武汉市','4201'),(2,'T1','北京市','1101'),(3,'T1','杭州市','3301'),"
+                + "(4,'T1','一组','WH1'),(5,'T1','销售部','SALES')");
+        jdbc.update("INSERT INTO hr_department_closure VALUES"
+                + "('T1',1,1),('T1',2,2),('T1',3,3),('T1',4,4),('T1',1,4),"
+                + "('T1',5,1),('T1',5,2),('T1',5,3),('T1',5,4),('T2',1,3)");
+        employee(1, "T1", "WH", "武汉员工", 1, 0);
+        employee(2, "T1", "WH_CHILD", "下级部门员工", 4, 0);
+        employee(3, "T1", "MANAGER", "多城负责人", 2, 0);
+        employee(4, "T1", "OTHER", "杭州员工", 3, 0);
+        employee(5, "T2", "OTHER_TENANT", "其他租户员工", 1, 0);
+        employee(6, "T1", "DELETED", "已删除员工", 1, 1);
         manager("tenure", "T1", "MANAGER", "4201", "2026-10-01", "2026-10-31", true);
         var config = new MybatisConfiguration();
         config.setMapUnderscoreToCamelCase(true);
@@ -95,18 +101,16 @@ public class HrExpenseEmployeeCityTest {
             String tenant,
             String code,
             String name,
-            String city,
             long department,
             int deleted) {
         jdbc.update(
                 "INSERT INTO"
-                    + " hr_employee(id,tenant_id,employee_code,employee_name,city_name,department_id,deleted,revision)"
-                    + " VALUES(?,?,?,?,?,?,?,1)",
+                    + " hr_employee(id,tenant_id,employee_code,employee_name,department_id,deleted,revision)"
+                    + " VALUES(?,?,?,?,?,?,1)",
                 id,
                 tenant,
                 code,
                 name,
-                city,
                 department,
                 deleted);
     }
@@ -146,8 +150,11 @@ public class HrExpenseEmployeeCityTest {
     }
 
     @Test
-    void cityUsesEmployeeProfileAndEffectiveManagementRatherThanDepartmentName() {
-        assertThat(codes("2026-10-22")).containsExactly("MANAGER", "WH", "WH_OLD_NAME");
+    void cityUsesDepartmentAndDescendantsPlusEffectiveManagement() {
+        var rows = store.expenseEmployees("T1", "hr:expense:read", "4201", "武汉市", LocalDate.of(2026,10,22));
+        assertThat(rows).extracting(PayrollEmployeeView::employeeCode).containsExactly("MANAGER", "WH", "WH_CHILD");
+        assertThat(rows).extracting(PayrollEmployeeView::cityName).containsExactly(null, "武汉市", "武汉市");
+        assertThat(rows.getLast().departmentName()).isEqualTo("一组");
     }
 
     @Test
@@ -164,7 +171,7 @@ public class HrExpenseEmployeeCityTest {
     void multiCityManagerIsSelectableInEachEffectiveCityWithoutDuplicates() {
         manager("other-city", "T1", "MANAGER", "3301", "2026-10-01", null, true);
         manager("same-city", "T1", "MANAGER", "4201", "2026-10-10", "2026-10-31", true);
-        assertThat(codes("2026-10-22")).containsExactly("MANAGER", "WH", "WH_OLD_NAME");
+        assertThat(codes("2026-10-22")).containsExactly("MANAGER", "WH", "WH_CHILD");
         assertThat(
                         store
                                 .expenseEmployees(

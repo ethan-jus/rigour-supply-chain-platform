@@ -1100,6 +1100,45 @@ class BiSupplyScopeIntegrationTest {
     }
 
     @Test
+    void cityRosterKeepsTransferredSalesButGoalsOnlyMatchCurrentDepartmentAndChildren() {
+        department(1, null, "SALES", "销售部");
+        department(10, 1L, "BJ", "北京市");
+        department(11, 10L, "EAST", "东组");
+        department(20, 1L, "HZ", "杭州市");
+        productionMapper.refreshCityDimension(tenant);
+        // 老投影故意保留错误的 region_code，名单和个人指标都必须按当前部门筛选。
+        jdbc.update("""
+                INSERT INTO bi_employee_dim(tenant_id,employee_code,employee_name,employment_status,
+                    department_id,department_path,region_code,synced_time) VALUES
+                (?,'DIRECT','本部','ACTIVE',10,'[1,10]',NULL,UTC_TIMESTAMP()),
+                (?,'CHILD','下级','ACTIVE',11,'[1,10,11]','HZ',UTC_TIMESTAMP()),
+                (?,'STALE','上级','ACTIVE',1,'[1]','BJ',UTC_TIMESTAMP()),
+                (?,'MOVED','调岗','ACTIVE',20,'[1,20]','HZ',UTC_TIMESTAMP())
+                """, tenant, tenant, tenant, tenant);
+        fact(1, "MOVED", "EAST", 11, 1, 100);
+        fact(2, "STALE", "BJ", 10, 1, 200);
+        jdbc.update("UPDATE bi_sales_order_fact SET order_date='2026-10-15',"
+                + "order_status_code=IF(order_id=1,'CONFIRMED','DRAFT') WHERE tenant_id=?", tenant);
+        var from = java.time.LocalDateTime.of(2026,10,1,0,0);
+        var to = from.plusMonths(1).minusSeconds(1);
+        var filter = new com.rigour.analytics.application.model.SupplyDashboardFilter(
+                from.toInstant(java.time.ZoneOffset.UTC), to.toInstant(java.time.ZoneOffset.UTC), "BJ", null, null, null, null);
+        var goals = List.of("DIRECT","CHILD","STALE","MOVED").stream()
+                .map(code -> new Target("2026-10","SALES_OWNER",code,code,"SALES_AMOUNT",java.math.BigDecimal.TEN,1))
+                .toList();
+        var allScope = policy(List.of(clause("ALL",all(),all(),all())),all(),all());
+        when(iam.authorization(any(), any())).thenReturn(allScope);
+        try (var ctx = SupplyAuthorizationContext.open(iam, actor, allScope)) {
+            assertThat(productionMapper.citySalesPeople(tenant,from,to,"BJ",null))
+                    .extracting(r -> r.get("ownerStaffCode")).containsExactlyInAnyOrder("DIRECT","CHILD","MOVED");
+            assertThat(hrTargets().completions(tenant,filter,"SALES_OWNER",goals))
+                    .extracting(r -> r.dimensionCode()).containsExactlyInAnyOrder("DIRECT","CHILD");
+            assertThat(productionMapper.salesRanking(tenant,from,to,"BJ",null,null,null))
+                    .extracting(r -> r.get("dimensionCode")).containsExactly("MOVED");
+        }
+    }
+
+    @Test
     void salesDepartmentsProvideZeroOrderCityGoalsAndRespectAuthorization() {
         for (var city : List.of("HZ", "NB")) {
             jdbc.update("INSERT INTO bi_source_crm_crm_customer_area"
@@ -2122,7 +2161,7 @@ class BiSupplyScopeIntegrationTest {
     @Autowired com.rigour.analytics.application.port.out.VisitAnalyticsStore visitStore;
 
     @Test
-    void employeeCityAliasesUseOperatingCodesWithoutDuplicateRowsOrGuessingAmbiguousNames() {
+    void employeeCityUsesOnlyCurrentDepartmentIdEvenWithStaleNamesAndDuplicateLabels() {
         department(1, null, "SALES", "销售部");
         department(10, 1L, "CITY-WH", "武汉市");
         department(20, 1L, "CITY-HZ", "杭州市");
@@ -2136,8 +2175,9 @@ class BiSupplyScopeIntegrationTest {
                 + "(UUID_TO_BIN(UUID()),UUID_TO_BIN(?),'RAW-HZ','杭州市','ACTIVE',0)", tenant, tenant);
         String[] cities = {"武汉", " 武汉市 ", "杭州", "江城", "江城市", "昆明", "昆明市", "湖北省", "总部", null, "武汉"};
         String[] employees = {"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"};
+        int[] departments = {10, 10, 20, 30, 31, 40, 41, 50, 1, 20, 20};
         for (int i = 0; i < cities.length; i++) {
-            int department = i == 0 || i == 1 ? 10 : 20;
+            int department = departments[i];
             jdbc.update("INSERT INTO bi_source_hr_hr_employee(id,tenant_id,employee_code,employee_name,"
                     + "employment_status,city_name,department_id,department_path) VALUES(?,?,?,?,'ACTIVE',?,?,JSON_ARRAY(?))",
                     i + 1, tenant, employees[i], employees[i], cities[i], department, department);
@@ -2155,9 +2195,10 @@ class BiSupplyScopeIntegrationTest {
         }, tenant);
         assertThat(assigned).containsEntry("A", "CITY-WH").containsEntry("B", "CITY-WH")
                 .containsEntry("C", "CITY-HZ").containsEntry("F", "CITY-K1")
-                .containsEntry("G", "CITY-K2").containsEntry("I", "COST_HEADQUARTERS")
-                .containsEntry("K", "CITY-WH");
-        for (String code : List.of("D", "E", "H", "J")) assertThat(assigned.get(code)).isNull();
+                .containsEntry("G", "CITY-K2").containsEntry("I", null)
+                .containsEntry("D", "CITY-J1").containsEntry("E", "CITY-J2")
+                .containsEntry("H", "PROVINCE").containsEntry("J", "CITY-HZ")
+                .containsEntry("K", "CITY-HZ");
         assertThat(jdbc.queryForObject("SELECT city_name FROM bi_source_hr_hr_employee WHERE tenant_id=? AND employee_code='A'",
                 String.class, tenant)).isEqualTo("武汉");
         jdbc.update("INSERT INTO bi_region_authority(tenant_id,region_code,region_path)"
@@ -2168,7 +2209,7 @@ class BiSupplyScopeIntegrationTest {
         when(iam.authorization(any(), any())).thenReturn(wh);
         try (var context = SupplyAuthorizationContext.open(iam, actor, wh)) {
             assertThat(employeeStore.read(tenant, from, to, "CITY-WH", null).rows())
-                    .extracting(r -> r.employee().employeeCode()).containsExactlyInAnyOrder("A", "B", "K");
+                    .extracting(r -> r.employee().employeeCode()).containsExactlyInAnyOrder("A", "B");
             assertThat(employeeStore.read(tenant, from, to, "CITY-HZ", null).rows()).isEmpty();
         }
         var department = policy(List.of(clause("DEPARTMENT", specified("10"), all(), none())), all(), all());

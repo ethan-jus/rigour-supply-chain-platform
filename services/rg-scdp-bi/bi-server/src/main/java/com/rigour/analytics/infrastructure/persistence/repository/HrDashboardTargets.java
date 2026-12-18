@@ -145,7 +145,11 @@ public class HrDashboardTargets {
                                     jdbc,
                                     """
 SELECT e.employee_code FROM bi_employee_dim e
-WHERE e.tenant_id=:tenant AND e.region_code""" + OperatingCitySql.JDBC_REGION_SCOPE + """
+WHERE e.tenant_id=:tenant
+  AND EXISTS (SELECT 1 FROM bi_sales_contact_city_dim c
+    WHERE c.tenant_id=e.tenant_id AND c.department_id=e.department_id
+      AND c.region_code""" + OperatingCitySql.JDBC_REGION_SCOPE + """
+  )
   AND NOT EXISTS(SELECT 1 FROM bi_customer_authority a WHERE a.tenant_id=e.tenant_id
     AND a.employee_code=e.employee_code AND (a.region_code IS NULL OR NOT (a.region_code""" + OperatingCitySql.JDBC_REGION_SCOPE + """
 )))

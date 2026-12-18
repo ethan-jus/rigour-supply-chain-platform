@@ -68,10 +68,11 @@ public class JdbcAnalyticsSourceSnapshotStore implements AnalyticsSourceSnapshot
                             false,
                             "CONCAT(COUNT(*),':',COALESCE(SUM(CAST(CRC32(CONCAT_WS('|',id,department_code,department_name,COALESCE(leader_employee_code,''),COALESCE(parent_id,0),status_code,deleted,department_path))"
                                 + " AS UNSIGNED)),0))"),
+                    // 旧版 BI 仍校验 city_name 键，固定返回空值。版本变化触发已有人员投影重建。
                     "HR_EMPLOYEE",
                     new Definition(
                             """
-(SELECT e.id,e.tenant_id,e.employee_code,e.employee_name,e.employment_status,e.city_name,
+(SELECT e.id,e.tenant_id,e.employee_code,e.employee_name,e.employment_status,NULL AS city_name,
  COALESCE(NULLIF(p.position_name,''),NULLIF(e.primary_position_name_snapshot,''),NULLIF(e.job_category,'')) position_name,
  COALESCE(d.department_name,e.department_name_snapshot) department_name,e.department_id,
  COALESCE((SELECT JSON_ARRAYAGG(c.ancestor_id) FROM hr_department_closure c WHERE c.tenant_id=e.tenant_id AND c.descendant_id=e.department_id),JSON_ARRAY()) department_path,
@@ -95,7 +96,7 @@ public class JdbcAnalyticsSourceSnapshotStore implements AnalyticsSourceSnapshot
                                     "leave_date"),
                             false,
                             false,
-                            "CONCAT(COUNT(*),':',COALESCE(HEX(MIN(id)),''),':',COALESCE(HEX(MAX(id)),''),':',COALESCE(SUM(CAST(CRC32(CONCAT_WS('|',COALESCE(HEX(id),''),COALESCE(HEX(tenant_id),''),COALESCE(HEX(employee_code),''),COALESCE(HEX(employee_name),''),COALESCE(HEX(employment_status),''),COALESCE(HEX(city_name),''),COALESCE(HEX(position_name),''),COALESCE(HEX(department_name),''),COALESCE(HEX(department_id),''),COALESCE(HEX(department_path),''),COALESCE(HEX(entry_date),''),COALESCE(HEX(leave_date),'')))"
+                            "CONCAT(COUNT(*),':',COALESCE(HEX(MIN(id)),''),':',COALESCE(HEX(MAX(id)),''),':',COALESCE(SUM(CAST(CRC32(CONCAT_WS('|',COALESCE(HEX(id),''),COALESCE(HEX(tenant_id),''),COALESCE(HEX(employee_code),''),COALESCE(HEX(employee_name),''),COALESCE(HEX(employment_status),''),'department-v1',COALESCE(HEX(position_name),''),COALESCE(HEX(department_name),''),COALESCE(HEX(department_id),''),COALESCE(HEX(department_path),''),COALESCE(HEX(entry_date),''),COALESCE(HEX(leave_date),'')))"
                                 + " AS UNSIGNED)),0))"));
 
     private Definition definition(String code) {

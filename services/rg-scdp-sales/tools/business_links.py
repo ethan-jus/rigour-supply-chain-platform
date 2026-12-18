@@ -112,7 +112,16 @@ def read_sources(sales, hr, crm, tenant, lock=False):
     return {
         'people': query(sales, "SELECT BIN_TO_UUID(id) source_id,name,city,employment_status FROM temp_sales_checkin_salesperson WHERE tenant_id=UUID_TO_BIN(%s) ORDER BY id" + suffix, tenant),
         'stores': query(sales, "SELECT BIN_TO_UUID(id) source_id,name,city,status,contact_phone,location_address,location_formatted_address,source_poi_address FROM temp_sales_checkin_store WHERE tenant_id=UUID_TO_BIN(%s) ORDER BY id" + suffix, tenant),
-        'hr': query(hr, "SELECT employee_code target_id,employee_code target_code,employee_name name,city_name city,employment_status FROM hr_employee WHERE tenant_id=%s AND deleted=0 ORDER BY employee_code", tenant),
+        'hr': query(hr, """SELECT e.employee_code target_id,e.employee_code target_code,e.employee_name name,
+                            d.department_name city,e.employment_status
+                       FROM hr_employee e LEFT JOIN hr_department d
+                         ON d.tenant_id=e.tenant_id AND d.id=e.department_id AND d.deleted=0
+                        AND d.status_code='ACTIVE' AND EXISTS (
+                            SELECT 1 FROM hr_department_closure c JOIN hr_department root
+                              ON root.tenant_id=c.tenant_id AND root.id=c.ancestor_id
+                             WHERE c.tenant_id=d.tenant_id AND c.descendant_id=d.id AND root.id<>d.id
+                               AND root.department_name='销售部' AND root.status_code='ACTIVE' AND root.deleted=0)
+                      WHERE e.tenant_id=%s AND e.deleted=0 ORDER BY e.employee_code""", tenant),
         'crm': query(crm, "SELECT id target_id,customer_code target_code,customer_name name,city_name city,status_code status,address,contact_phone FROM crm_customer WHERE tenant_id=%s AND deleted=0 ORDER BY id", tenant),
         'employee_links': query(sales, "SELECT BIN_TO_UUID(salesperson_id) source_id,employee_code target_id FROM temp_sales_checkin_employee_link WHERE tenant_id=UUID_TO_BIN(%s) ORDER BY salesperson_id" + suffix, tenant),
         'customer_links': query(sales, "SELECT BIN_TO_UUID(store_id) source_id,customer_id target_id FROM temp_sales_checkin_customer_link WHERE tenant_id=UUID_TO_BIN(%s) ORDER BY store_id" + suffix, tenant),
