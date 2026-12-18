@@ -25,7 +25,7 @@ public class JdbcPaymentVoucherStore implements PaymentVoucherStore {
             }, args.toArray());
     }
     @Override public int requestRecognition(String tenantId,long paymentId) {
-        var scope=scopes.predicate("order:payment:check","o.",null);
+        var scope=scopes.paymentPredicate("order:payment:check", "o.", "p.");
         var args=new ArrayList<Object>(List.of(tenantId,paymentId));args.addAll(scope.args());
         if(jdbc.queryForObject("SELECT COUNT(*) FROM order_payment_record p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id"
                 + " WHERE p.tenant_id=? AND p.id=? AND p.deleted=0 AND ("+scope.sql()+")",Integer.class,args.toArray())!=1)

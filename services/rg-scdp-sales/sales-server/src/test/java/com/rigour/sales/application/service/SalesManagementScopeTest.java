@@ -35,7 +35,7 @@ class SalesManagementScopeTest {
     }
     @Test void attachmentRequiresAVisibleVisitInsideActualManagedDepartmentTree() {
         String page=SalesManagementScope.VISIT_RECORD_READ;
-        var city=new CallerIdentity("TENANT",user,tenant,user,null,UUID.randomUUID(),1,1,1,Set.of("CITY_MANGER"),Set.of(page));
+        var city=new CallerIdentity("TENANT",user,tenant,user,null,UUID.randomUUID(),1,1,1,Set.of(),Set.of(page));
         authorizeCityPage(city,page);
         var manager=identity("manager",12L,List.of(12L),List.of(12L));
         when(directory.identities(city,List.of("manager","child"))).thenReturn(List.of(manager,identity("child",41L,List.of(12L,41L),List.of())));

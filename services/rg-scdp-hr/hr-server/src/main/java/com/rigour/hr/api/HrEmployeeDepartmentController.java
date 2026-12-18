@@ -16,7 +16,7 @@ public final class HrEmployeeDepartmentController {
         AuthorizationContext.requirePermission("hr:employee:read");
         var actor=AuthorizationContext.requireCurrent();
         if (actor.tenantId()==null) throw new com.rigour.shared.context.AuthorizationDeniedException("tenant-caller");
-        return ApiResponse.success(organization.departments(actor.tenantId().toString()).stream()
+        return ApiResponse.success(organization.visibleDepartments(actor.tenantId().toString(), "hr:employee:read").stream()
                 .map(d -> new Department(d.id(),d.parentId(),d.departmentName(),d.sortOrder(),d.statusCode(),d.leaderEmployeeCode())).toList());
     }
 }

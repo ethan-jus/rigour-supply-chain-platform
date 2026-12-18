@@ -66,8 +66,9 @@ public class MybatisBiDataScopeStore implements BiDataScopeStore {
                     WHERE a.region_code=d.area_code OR JSON_CONTAINS(a.region_path,JSON_QUOTE(d.area_code)))
                 ORDER BY d.area_name,d.area_code
                 """,params,(r,i)->new Node(r.getString(1),r.getString(2),r.getString(3)));
+        var roots = rows.stream().filter(row -> row.node().parentCode() == null).toList();
         return new DepartmentDashboardFilters(rows.stream().map(Department::node).toList(), regions,
-                rows.stream().filter(Department::managed).map(row -> row.node().code()).findFirst().orElse(null));
+                roots.size() == 1 && roots.getFirst().managed() ? roots.getFirst().node().code() : null);
     }
 
     @Override

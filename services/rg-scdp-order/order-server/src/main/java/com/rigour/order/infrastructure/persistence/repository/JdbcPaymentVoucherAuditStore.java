@@ -18,7 +18,7 @@ public class JdbcPaymentVoucherAuditStore implements PaymentVoucherAuditStore {
         return value == null || value.isBlank() ? List.of() : Arrays.asList(JSON.readValue(value, String[].class));
     }
     @Override public List<Payment> payments(String tenant, String action) {
-        var scope=scopes.predicate(action, "o.", null);
+        var scope=scopes.paymentPredicate(action, "o.", "p.");
         var args=new ArrayList<Object>(List.of(tenant,tenant)); args.addAll(scope.args());
         var result=new LinkedHashMap<String,Payment>();
         jdbc.query("""

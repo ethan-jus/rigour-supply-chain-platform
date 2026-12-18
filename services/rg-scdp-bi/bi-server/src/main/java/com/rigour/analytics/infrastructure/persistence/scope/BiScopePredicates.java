@@ -361,6 +361,10 @@ public final class BiScopePredicates {
                                 .replace("a.department_path", "e.department_path"),
                         visit.args()));
         var city = predicate(p, "CITY");
+        // 本人范围可按可见订单定位部门。跨部门历史订单只贡献业绩，不给部门角色增加可选组织。
+        boolean selfOnly = p.clauses().stream().anyMatch(c -> "ANALYTICS".equals(c.objectType())
+                && "SELF".equals(c.scopeMode())) && p.clauses().stream().noneMatch(c ->
+                "ANALYTICS".equals(c.objectType()) && "DEPARTMENT".equals(c.scopeMode()));
         add(
                 ctes,
                 args,
@@ -373,8 +377,8 @@ public final class BiScopePredicates {
                                 + city.text()
                                         .replace("a.department_id", "f.department_id")
                                         .replace("a.department_path", "f.department_path")
-                                + " OR EXISTS(SELECT 1 FROM bi_sales_order_fact v WHERE"
-                                + " v.tenant_id=f.tenant_id AND v.region_code=f.region_code))",
+                                + (selfOnly ? " OR EXISTS(SELECT 1 FROM bi_sales_order_fact v WHERE"
+                                + " v.tenant_id=f.tenant_id AND v.region_code=f.region_code)" : "") + ")",
                         city.args()));
         add(
                 ctes,

@@ -112,7 +112,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         var dept=new com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView.Limit("SPECIFIED",List.of("20"));
         var iam=org.mockito.Mockito.mock(com.rigour.tenant.iam.client.SupplyAuthorizationClient.class);
         java.util.function.Function<String,com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView> policy=action -> {
-            String mode=action.contains("lines")?"SELF":action.contains("payments")?"DEPARTMENT":"ALL";
+            String mode=action.contains("lines")?"SELF":(action.contains("payments") || action.equals("order:payment:check") || action.equals("order:monthly-performance:export"))?"DEPARTMENT":"ALL";
             return new com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView("ACTIVE",caller.tenantId(),user,"ZS",1,1,1,1,
                     caller.permissions(),action,true,List.of(new com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView.Clause(
                     user,"ORDER",mode,mode.equals("DEPARTMENT")?dept:all,all,all,false)),all,all);
@@ -129,6 +129,14 @@ class JdbcOrderRegisterStoreMySqlTest {
             assertThat(lines.totals().get("payableAmount")).isEqualByComparingTo("100");
             assertThat(register.payments(tenant,0,20,allocationCriteria(null,null)).items())
                     .extracting(row -> row.paymentNo()).containsExactly("ZS-COLLECT");
+            var monthly = com.rigour.order.application.service.sales.RegisterPage.duringExport(
+                    "order:monthly-performance:export", () -> register.monthlyPerformance(tenant,
+                            Instant.parse("2026-09-30T16:00:00Z"),Instant.parse("2026-10-31T16:00:00Z")));
+            assertThat(monthly.stream().map(r -> r.receivedAmount()).reduce(BigDecimal.ZERO, BigDecimal::add))
+                    .isEqualByComparingTo("60");
+            var outside = jdbc.queryForObject("SELECT id FROM order_payment_record WHERE tenant_id=? AND payment_no='LS-COLLECT'",Long.class,tenant);
+            assertThatThrownBy(() -> register.checkPayment(tenant,outside,"TXN-SCOPE",1,"Z",Instant.now()))
+                    .hasMessageContaining("回款记录不存在");
             var opts=new JdbcPaymentFilterStore(jdbc,scopes);
             var page=com.rigour.order.application.service.sales.RegisterPage.LINES;
             assertThat(opts.visible(tenant,page).products()).extracting(p -> p.id()).containsExactly("71");
@@ -1234,6 +1242,9 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(store.monthlyPerformance(UUID.randomUUID().toString(),from,to)).isEmpty();
         var scope=org.mockito.Mockito.mock(OrderDataScope.class);
         org.mockito.Mockito.when(scope.registerPredicate(org.mockito.ArgumentMatchers.any())).thenReturn(new OrderDataScope.Predicate("o.id=?",List.of(april)));
+        org.mockito.Mockito.when(scope.registerPredicate(org.mockito.ArgumentMatchers.eq(
+                com.rigour.order.application.service.sales.RegisterPage.PAYMENTS), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(new OrderDataScope.Predicate("o.id=?",List.of(april)));
         assertThat(new JdbcOrderRegisterStore(jdbc,scope).monthlyPerformance(tenant,from,to).stream().map(v->v.receivedAmount()).reduce(BigDecimal.ZERO,BigDecimal::add)).isEqualByComparingTo("100");
     }
 

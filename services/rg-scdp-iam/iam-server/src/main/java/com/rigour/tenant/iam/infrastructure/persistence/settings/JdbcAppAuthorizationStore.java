@@ -10,6 +10,7 @@ import com.rigour.tenant.iam.application.model.settings.AppAuthorizationRole;
 import com.rigour.tenant.iam.application.model.settings.AppAuthorizationSnapshot.*;
 import com.rigour.tenant.iam.application.port.out.*;
 import com.rigour.tenant.iam.application.service.management.ManagementModels.Actor;
+import com.rigour.tenant.iam.application.service.settings.RoleDataScopes;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
@@ -25,8 +26,6 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
     private final JdbcAppRoleStore roles;
     private final AppEmployeeClient employees;
     private final AppReferenceClient references;
-    private static final Set<String> TEAM_READ = Set.of("sales:fieldwork:read", "sales:visit-record:read",
-            "sales:recording:sensitive:play", "sales:evidence:sensitive:read", "sales:location:sensitive:read");
 
     public JdbcAppAuthorizationStore(
             JdbcTemplate jdbc,
@@ -245,55 +244,42 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                         com.rigour.tenant.iam.domain.model.settings.AppScopeRules.objectType(
                                 action);
                 if (scope == null || object == null) continue;
+                if (scope.mode() == null) continue;
+                var rule = RoleDataScopes.rule(scope, action);
+                if (rule == null) continue;
+                boolean recursive = rule.includeDescendants();
+                List<String> ids = switch (rule.departmentMode()) {
+                    case "MANAGED" -> managed;
+                    case "CURRENT" -> employee == null || !employee.usable() || employee.departmentId() == null
+                            ? List.of() : List.of(employee.departmentId().toString());
+                    case "SPECIFIED" -> scope.departmentIds();
+                    default -> List.of();
+                };
+                // 非总部提报审核还须本人负责该部门。审核资格只收窄本角色，不借用其他角色的权限。
                 if (review && Collections.disjoint(centralNodes, role.menuNodeIds())) {
-                    if (managed.isEmpty()) continue;
-                    var allowed = managed;
-                    boolean recursive = true;
-                    if ("CUSTOM".equals(scope.mode())) {
-                        if (managedTree == null) managedTree = AppReferenceClient.activeDepartmentsUnder(
-                                managed, references.references(actor.tenantId(), "DEPARTMENT"));
-                        allowed = managedTree.stream().filter(scope.departmentIds()::contains).toList();
+                    if (managed.isEmpty() || "SELF".equals(rule.scopeMode())) continue;
+                    if ("ALL".equals(rule.scopeMode()) || "MANAGED".equals(rule.departmentMode())) {
+                        ids = managed;
+                        recursive = true;
+                    } else {
+                        var catalog = references.references(actor.tenantId(), "DEPARTMENT");
+                        if (managedTree == null)
+                            managedTree = AppReferenceClient.activeDepartmentsUnder(managed, catalog);
+                        var selected = recursive ? AppReferenceClient.activeDepartmentsUnder(ids, catalog) : ids;
+                        ids = selected.stream().filter(managedTree::contains).toList();
                         recursive = false;
-                    } else if (!Set.of("SELF", "DEPARTMENT", "ALL").contains(scope.mode())) continue;
-                    if (!allowed.isEmpty()) clauses.add(new Clause(role.id(), object, "DEPARTMENT",
-                            new Limit("SPECIFIED", allowed), all, all, recursive));
+                    }
+                    if (!ids.isEmpty()) clauses.add(new Clause(role.id(), object, "DEPARTMENT",
+                            new Limit("SPECIFIED", ids), all, all, recursive));
                     continue;
                 }
-                if (TEAM_READ.contains(action) && managed.isEmpty() && "DEPARTMENT".equals(scope.mode())
-                        && Set.of("CITY_MANAGER", "CITY_MANGER").contains(role.code())) continue;
-                if (TEAM_READ.contains(action) && !managed.isEmpty() && Set.of("SELF", "DEPARTMENT").contains(scope.mode())) {
-                    clauses.add(new Clause(role.id(), object, "DEPARTMENT", new Limit("SPECIFIED", managed), all, all, true));
-                    if ("DEPARTMENT".equals(scope.mode())) continue;
-                }
-                if ("analytics:dashboard:read".equals(action) && "DEPARTMENT".equals(scope.mode())
-                        && employee != null && employee.usable() && !employee.managedDepartmentIds().isEmpty()) {
+                if ("DEPARTMENT".equals(rule.scopeMode())) {
+                    if (ids == null || ids.isEmpty()) continue;
                     clauses.add(new Clause(role.id(), object, "DEPARTMENT",
-                            new Limit("SPECIFIED", managed), all, all, true));
-                    if (employee.departmentAncestorIds().stream().anyMatch(employee.managedDepartmentIds()::contains))
-                        continue;
+                            new Limit("SPECIFIED", ids), all, all, recursive));
+                } else if ("ALL".equals(rule.scopeMode()) || ("SELF".equals(rule.scopeMode()) && code != null)) {
+                    clauses.add(new Clause(role.id(), object, rule.scopeMode(), all, all, all, false));
                 }
-                Limit departments =
-                        switch (scope.mode()) {
-                            case "CUSTOM" -> new Limit("SPECIFIED", scope.departmentIds());
-                            case "DEPARTMENT" ->
-                                    employee == null || employee.departmentId() == null
-                                            ? new Limit("NONE", List.of())
-                                            : new Limit(
-                                                    "SPECIFIED",
-                                                    List.of(employee.departmentId().toString()));
-                            default -> all;
-                        };
-                if ("NONE".equals(departments.mode())) continue;
-                if ("SELF".equals(scope.mode()) && code == null) continue;
-                clauses.add(
-                        new Clause(
-                                role.id(),
-                                object,
-                                "CUSTOM".equals(scope.mode()) ? "DEPARTMENT" : scope.mode(),
-                                departments,
-                                all,
-                                all,
-                                false));
             }
         }
         return new AppAuthorizationSnapshot(

@@ -31,6 +31,7 @@ public class JdbcPaymentFilterStore implements PaymentFilterStore {
                   + "COALESCE(snap.department_name," + OrderDataScope.recordedDepartment("o.", true) + ")";
         var employees = new TreeMap<String,Person>();
         var departments = new TreeMap<Long,String>();
+        scopes.registerDepartmentIds(page).forEach(id -> departments.put(id, id.toString()));
         var creators = new TreeSet<String>();
         var areas = new TreeSet<String>();
         jdbc.query("SELECT DISTINCT " + fields + ",COALESCE(snap.region_code,o.region_code),"

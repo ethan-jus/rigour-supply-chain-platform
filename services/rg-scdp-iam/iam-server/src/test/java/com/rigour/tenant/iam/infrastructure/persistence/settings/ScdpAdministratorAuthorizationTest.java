@@ -261,6 +261,8 @@ class ScdpAdministratorAuthorizationTest {
             assertThat(clause.departments().references()).containsExactly("6");
             assertThat(clause.includeDescendants()).isFalse();
         });
+        jdbc.update("UPDATE iam_app_role SET data_scope_mode='MANAGED' WHERE tenant_id=? AND id=?", tenant, assignedRole);
+        settings.bump(ordinary);
         when(employee.employee(ordinary.tenantId(), "CITY-EMPLOYEE")).thenReturn(
                 new AppEmployeeClient.Employee(1, "CITY-EMPLOYEE", "城市负责人", "ACTIVE",
                         6L, "测试城市", "CITY", "城市负责人", java.util.List.of(1L, 5L, 6L),

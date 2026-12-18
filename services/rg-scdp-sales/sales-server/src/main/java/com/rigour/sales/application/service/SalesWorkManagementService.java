@@ -284,8 +284,8 @@ public class SalesWorkManagementService {
     }
 
     private void requireReviewTarget(CallerIdentity caller, UUID visitId, String action) {
+        fieldwork.requireVisit(visitId, action);
         if (!fieldwork.isManagedCityVisit(caller, visitId)) {
-            fieldwork.requireVisit(visitId, action);
             if (visitId != null) captures.requireEvidenceAccess(caller.tenantId(), visitId);
         }
         if (visitId == null || repository.findReviewTarget(caller.tenantId(), visitId, false).isEmpty()) {

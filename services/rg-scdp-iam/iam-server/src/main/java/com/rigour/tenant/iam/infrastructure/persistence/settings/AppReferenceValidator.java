@@ -29,7 +29,7 @@ public final class AppReferenceValidator {
     }
 
     @SuppressWarnings("unchecked")
-    private List<AppReferenceClient.Reference> references(UUID tenant, String dimension) {
+    List<AppReferenceClient.Reference> references(UUID tenant, String dimension) {
         if (!TransactionSynchronizationManager.isSynchronizationActive())
             return client.references(tenant, dimension);
         Map<String, List<AppReferenceClient.Reference>> reads =

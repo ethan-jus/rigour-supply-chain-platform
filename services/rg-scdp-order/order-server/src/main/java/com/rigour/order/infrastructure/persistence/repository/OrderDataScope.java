@@ -1,6 +1,7 @@
 package com.rigour.order.infrastructure.persistence.repository;
 
 import com.rigour.order.application.service.sales.RegisterPage;
+import com.rigour.order.application.service.sales.RegisterDepartments;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.rigour.shared.context.*;
 import com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView;
@@ -18,7 +19,15 @@ public final class OrderDataScope {
     private final SupplyAuthorizationClient client;
     private final JdbcTemplate jdbc;
 
+    private final RegisterDepartments departments;
+
     public OrderDataScope(SupplyAuthorizationClient client, JdbcTemplate jdbc) {
+        this(client, jdbc, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OrderDataScope(SupplyAuthorizationClient client, JdbcTemplate jdbc, RegisterDepartments departments) {
+        this.departments = departments;
         this.client = client;
         this.jdbc = jdbc;
     }
@@ -75,7 +84,9 @@ public final class OrderDataScope {
     /** 回款读取的 SELF 指向已确认回款人；其余角色条件及范围上限仍由统一策略决定。 */
     public Predicate paymentPredicate(String action, String orderAlias, String paymentAlias) {
         if (!paymentAlias.matches("[a-z_]*[.]?")) throw new IllegalArgumentException("固定别名无效");
-        return predicate(policy(action), action, orderAlias, null, null, false, paymentAlias + "payment_owner_code", null);
+        var verified = "CASE WHEN " + paymentAlias + "payment_owner_evidence IS NOT NULL THEN " + paymentAlias;
+        return predicate(policy(action), action, orderAlias, null, null, false,
+                verified + "payment_owner_code END", verified + "payment_owner_department_id END");
     }
 
     static String recordedDepartment(String alias, boolean name) {
@@ -84,13 +95,43 @@ public final class OrderDataScope {
                 + (name ? "register_department_name" : "register_department_id") + " END";
     }
 
+    // 包含零单据的战区节点，筛选条件仍与台账所在页面的数据范围取交集。
+    Set<Long> registerDepartmentIds(RegisterPage page) {
+        var scope = policy(page.permission());
+        if (scope == null) return Set.of();
+        var result = new LinkedHashSet<Long>();
+        for (var clause : scope.clauses()) {
+            if (!"ORDER".equals(clause.objectType()) || !"DEPARTMENT".equals(clause.scopeMode())
+                    || !"SPECIFIED".equals(clause.departments().mode())) continue;
+            departmentIds(clause).stream().map(Long::valueOf).forEach(result::add);
+        }
+        return result;
+    }
+
+    private List<String> departmentIds(Clause clause) {
+        var ids = clause.departments().references().stream().filter(id -> id.matches("[1-9][0-9]*")).toList();
+        return clause.includeDescendants() && departments != null ? departments.expand(ids) : ids;
+    }
+
     /** 调用台账查询时同时使用已冻结快照和已验证的历史任职。 */
     public Predicate registerPredicate(RegisterPage page) {
-        String action = page.permission();
+        return registerPredicate(page, page.permission());
+    }
+
+    // 月业绩由订单页发起。回款行按回款人核验同一组页面和导出权限。
+    Predicate registerPredicate(RegisterPage page, String permission) {
+        var read = registerActionPredicate(page, permission);
+        var export = RegisterPage.exportPermission();
+        if (export == null) return read;
+        var allowed = registerActionPredicate(page, export);
+        var args = new ArrayList<>(read.args());
+        args.addAll(allowed.args());
+        return new Predicate("(" + read.sql() + " AND " + allowed.sql() + ")", args);
+    }
+
+    private Predicate registerActionPredicate(RegisterPage page, String action) {
         if (page == RegisterPage.PAYMENTS)
-            return predicate(policy(action),action,"o.",null,null,false,
-                    "CASE WHEN p.payment_owner_evidence IS NOT NULL THEN p.payment_owner_code END",
-                    "CASE WHEN p.payment_owner_evidence IS NOT NULL THEN p.payment_owner_department_id END");
+            return paymentPredicate(action, "o.", "p.");
         return predicate(policy(action), action, "o.", null, null, true,
                 "COALESCE(snap.employee_code,o.owner_employee_code)",
                 "COALESCE(snap.department_id," + recordedDepartment("o.", false) + ")");
@@ -163,12 +204,12 @@ public final class OrderDataScope {
                 if (registerDepartment == null || !"SPECIFIED".equals(limit.mode())) {
                     and.add(path(limit, c.includeDescendants(), true, alias, values));
                 } else {
-                    var ids=limit.references().stream().filter(id -> id.matches("[1-9][0-9]*")).toList();
+                    var ids = departmentIds(c);
                     String match=ids.isEmpty() ? "1=0" : registerDepartment + " IN ("
                             + String.join(",",Collections.nCopies(ids.size(),"?")) + ")";
                     values.addAll(ids);
                     if (c.includeDescendants() && draftCreator)
-                        match="("+match+" OR "+path(limit,true,true,alias,values)+")";
+                        match="("+match+" OR (snap.department_id IS NOT NULL AND "+path(limit,true,true,alias,values)+"))";
                     and.add(match);
                 }
             }

@@ -2064,8 +2064,23 @@ class HrApplicationTests {
                         "ACTIVE", tenantId, user, "EMP-MANAGER", 1, 1, 1, 1,
                         java.util.Set.of("hr:employee:delete"), "hr:employee:delete", true,
                         java.util.List.of(clause), none, none));
+        for (var action : java.util.List.of("hr:department:update","hr:department:delete"))
+            org.mockito.Mockito.when(authorizations.authorization(caller, action))
+                    .thenReturn(new com.rigour.tenant.iam.api.v1.model.SupplyAuthorizationView(
+                            "ACTIVE",tenantId,user,"EMP-MANAGER",1,1,1,1,java.util.Set.of(action),
+                            action,true,java.util.List.of(clause),none,none));
         com.rigour.shared.context.TestAuthorizationContext.set(caller);
         try {
+            assertThat(organizations.visibleDepartments(tenant, "hr:employee:read"))
+                    .containsExactlyInAnyOrder(parent, child);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    organizations.deleteDepartment(tenant, other.id(), other.revision(), user.toString()))
+                    .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    organizations.saveDepartment(tenant, child.id(),
+                            new com.rigour.hr.api.v1.model.HrDepartmentCommand(other.id(), "移动", 0,
+                                    "ACTIVE",child.revision(),null,null,null),user.toString()))
+                    .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> organizations.deleteEmployee(tenant, hidden, 1, user.toString()))
                     .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
             assertThat(jdbcTemplate.queryForObject("SELECT deleted FROM hr_employee WHERE tenant_id=? AND id=?", Integer.class, tenant, hidden)).isZero();

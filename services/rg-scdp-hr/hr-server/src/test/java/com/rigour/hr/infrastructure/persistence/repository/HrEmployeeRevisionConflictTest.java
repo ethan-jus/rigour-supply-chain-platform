@@ -35,8 +35,11 @@ class HrEmployeeRevisionConflictTest {
                     + " VALUES(26,'T','D26','运营部',0,'ACTIVE',3,0)");
             var names = mock(HrAuditActorNameResolver.class);
             when(names.resolve("T", "HR")).thenReturn("李四");
+            var scopes = mock(HrDataScope.class);
+            when(scopes.allDepartments("hr:department:update")).thenReturn(true);
+            when(scopes.allDepartments("hr:department:delete")).thenReturn(true);
             var store = new JdbcHrOrganizationStore(jdbc, new DataSourceTransactionManager(dataSource),
-                    mock(HrDataScope.class), names, mock(HrEmployeeMapper.class));
+                    scopes, names, mock(HrEmployeeMapper.class));
             assertThatThrownBy(() -> store.saveDepartment("T", 26L,
                     new HrDepartmentCommand(null, "旧窗口部门名", 0, "ACTIVE", 2, null, null, null), "HR"))
                     .isInstanceOfSatisfying(BusinessException.class,

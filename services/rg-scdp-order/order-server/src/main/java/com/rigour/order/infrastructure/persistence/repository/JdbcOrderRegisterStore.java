@@ -111,7 +111,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterOrderView> orders(
             String tenantId, int begin, int step, OrderCriteria criteria) {
-        return queryCache.read(tenantId, "orders", java.util.Arrays.asList(begin, step, criteria), 15,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("orders"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadOrders(tenantId, begin, step, criteria, false));
     }
 
@@ -120,7 +120,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         var where = orderWhere(tenantId, criteria, invoiceLookup ? null : RegisterPage.ORDERS);
         if (invoiceLookup) eq(where, "o.order_no", criteria.orderNo());
         long total = invoiceLookup ? 0 :
-                queryCache.read(tenantId, "loadOrders-count", criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadOrders-count"), criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_sales_order o "
                                 + ORDER_ORIGINAL_JOIN
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -229,7 +229,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterLineView> lines(
             String tenantId, int begin, int step, LineCriteria criteria) {
-        return queryCache.read(tenantId, "lines", java.util.Arrays.asList(begin, step, criteria), 15,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("lines"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadLines(tenantId, begin, step, criteria));
     }
 
@@ -237,7 +237,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, LineCriteria criteria) {
         var where = lineWhere(tenantId, criteria);
         long total =
-                queryCache.read(tenantId, "loadLines-count", criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadLines-count"), criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_sales_order_line l "
                                 + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -331,7 +331,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterPaymentView> payments(
             String tenantId, int begin, int step, PaymentCriteria criteria) {
-        return queryCache.read(tenantId, "payments", java.util.Arrays.asList(begin, step, criteria), 10,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("payments"), java.util.Arrays.asList(begin, step, criteria), 10,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadPayments(tenantId, begin, step, criteria));
     }
 
@@ -348,7 +348,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, PaymentCriteria criteria) {
         var where = paymentWhere(tenantId, criteria);
         long total =
-                queryCache.read(tenantId, "loadPayments-count", criteria, 10, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadPayments-count"), criteria, 10, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_payment_record p "
                                 + " JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -533,7 +533,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     private Map<String, BigDecimal> orderTotals(String tenantId, OrderCriteria criteria) {
-        return queryCache.read(tenantId, "orderTotals", criteria, 30, new TypeReference<>() {},
+        return queryCache.read(tenantId, RegisterPage.cacheKey("orderTotals"), criteria, 30, new TypeReference<>() {},
                 () -> orderTotals(orderWhere(tenantId, criteria, RegisterPage.ORDERS)));
     }
 
@@ -601,13 +601,17 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     (rs,i) -> new OrderRegisterModels.MonthlyPerformanceRow(rs.getString("month"),rs.getString("region_code"),null,
                             rs.getString("employee_code"),rs.getString("employee_name"),rs.getBigDecimal("transaction_amount"),ZERO,ZERO),args.toArray()));
             // 回款人员按已确认快照独立分组，不能挂到下单业务员上；未知归属保留单独一行。
-            var paymentArgs = new ArrayList<Object>();
-            paymentArgs.add(month.toString()); paymentArgs.add(Timestamp.from(monthFrom)); paymentArgs.add(Timestamp.from(monthTo)); paymentArgs.addAll(where.args());
+            var receipts = scopes.registerPredicate(RegisterPage.PAYMENTS, RegisterPage.ORDERS.permission());
+            var paymentArgs = new ArrayList<Object>(List.of(month.toString(), Timestamp.from(monthFrom),
+                    Timestamp.from(monthTo), tenantId));
+            paymentArgs.addAll(receipts.args());
             rows.addAll(jdbc.query("SELECT ? month,COALESCE(p.payment_owner_region_code COLLATE utf8mb4_general_ci,snap.region_code,o.region_code) region_code,"
                     + " p.payment_owner_code employee_code,MAX(p.payment_owner_name) employee_name,SUM(p.paid_amount) received_amount"
                     + " FROM order_payment_record p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id"
                     + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'"
-                    + " WHERE p.deleted=0 AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_time>=? AND p.payment_time<? AND " + where.sql()
+                    + " WHERE p.deleted=0 AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_time>=? AND p.payment_time<?"
+                    + " AND o.tenant_id=? AND o.deleted=0 AND o.payable_amount>0"
+                    + " AND o.order_status_code NOT IN ('CANCELLED','DELETED') AND " + receipts.sql()
                     + " GROUP BY 2,3", (rs,i)->new OrderRegisterModels.MonthlyPerformanceRow(rs.getString("month"),rs.getString("region_code"),null,
                         rs.getString("employee_code"),rs.getString("employee_code")==null ? "回款归属待确认" : rs.getString("employee_name"),ZERO,rs.getBigDecimal("received_amount"),ZERO),paymentArgs.toArray()));
             // 待收余额按月末客户责任归属单独计算，不用个人交易额减个人回款额。
@@ -692,7 +696,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     private Map<String, BigDecimal> paymentTotals(String tenantId, PaymentCriteria criteria) {
-        return queryCache.read(tenantId, "paymentTotals", criteria, 10, new TypeReference<>() {}, () -> {
+        return queryCache.read(tenantId, RegisterPage.cacheKey("paymentTotals"), criteria, 10, new TypeReference<>() {}, () -> {
         var where = paymentWhere(tenantId, criteria);
         where.and("o.order_status_code NOT IN ('CANCELLED','DELETED')");
         String amount = selectedPaymentAmount("p.paid_amount", criteria);
@@ -956,7 +960,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     private HistoryCoverage historyCoverage(String tenantId, RegisterPage page) {
-        return queryCache.read(tenantId,"history-coverage",List.of(HistorySyncRules.CUTOVER,page),30,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("history-coverage"),List.of(HistorySyncRules.CUTOVER,page),30,
                 new TypeReference<>() {}, () -> loadHistoryCoverage(tenantId,page));
     }
 
@@ -1175,13 +1179,15 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String actorId,
             Instant checkedAt) {
         queryCache.changed(tenantId);
-        String current =
-                jdbc.query(
-                        "SELECT payment_status_code FROM order_payment_record"
-                                + " WHERE tenant_id=? AND id=? AND deleted=0",
-                        rs -> rs.next() ? rs.getString("payment_status_code") : null,
-                        tenantId,
-                        id);
+        var check = scopes.paymentPredicate("order:payment:check", "o.", "p.");
+        var args = new ArrayList<Object>(List.of(tenantId, id));
+        args.addAll(check.args());
+        String current = jdbc.query(
+                "SELECT p.payment_status_code FROM order_payment_record p JOIN order_sales_order o"
+                        + " ON o.tenant_id=p.tenant_id AND o.id=p.order_id"
+                        + " WHERE p.tenant_id=? AND p.id=? AND p.deleted=0 AND o.deleted=0 AND "
+                        + check.sql() + " FOR UPDATE",
+                rs -> rs.next() ? rs.getString("payment_status_code") : null, args.toArray());
         if (current == null) throw notFound("回款记录不存在");
         if ("CANCELLED".equals(current)) throw conflict("已取消的回款不能核对");
         if ("CHECKED".equals(current)) throw conflict("该回款已核对，无需重复核对");
@@ -1265,7 +1271,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         }
     }
     private Map<String, BigDecimal> lineTotals(String tenantId, LineCriteria criteria) {
-        return queryCache.read(tenantId, "line-totals", criteria, 30, new TypeReference<>() {}, () -> {
+        return queryCache.read(tenantId, RegisterPage.cacheKey("line-totals"), criteria, 30, new TypeReference<>() {}, () -> {
             var where = lineWhere(tenantId, criteria);
             where.and("o.order_status_code NOT IN ('CANCELLED','DELETED')");
             var totals = jdbc.queryForMap(

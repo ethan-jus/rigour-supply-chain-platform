@@ -1223,6 +1223,33 @@ class BiSupplyScopeIntegrationTest {
     @Autowired com.rigour.analytics.api.controller.AnalyticsPaymentRiskController paymentRisk;
 
     @Test
+    void departmentTreeDefaultsOnlyToOneVisibleManagedRoot() throws Exception {
+        department(1,null,"SALES","销售部");
+        department(5,1L,"ZONE","西安战区");
+        department(10,5L,"XA","西安市");
+        department(11,5L,"XY","咸阳市");
+        department(20,1L,"CQ","重庆市");
+        jdbc.update("UPDATE bi_source_hr_hr_department SET leader_employee_code='A' WHERE tenant_id=? AND id IN (5,10,20)",tenant);
+        productionMapper.refreshCityDimension(tenant);
+        var mvc=MockMvcBuilders.standaloneSetup(supplyDashboard).build();
+        for (boolean multiple : List.of(false, true)) {
+            var managed = policy(List.of(new SupplyAuthorizationView.Clause(UUID.randomUUID(),
+                    "ANALYTICS", "DEPARTMENT", multiple ? specified("5","20") : specified("5"),
+                    all(), none(), true)), all(), all());
+            when(iam.authorization(any(),any())).thenReturn(managed);
+            try (var context=SupplyAuthorizationContext.open(iam,actor,managed)) {
+                var result = mvc.perform(get("/api/v1/analytics/supply/dashboard/department-filters"))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.departments[?(@.code == 'XY')].parentCode").value("ZONE"));
+                if (multiple) result.andExpect(jsonPath("$.data.defaultDepartmentCode").isEmpty())
+                        .andExpect(jsonPath("$.data.departments[?(@.code == 'CQ')]").isNotEmpty());
+                else result.andExpect(jsonPath("$.data.defaultDepartmentCode").value("ZONE"))
+                        .andExpect(jsonPath("$.data.departments[?(@.code == 'CQ')]").isEmpty());
+            }
+        }
+    }
+
+    @Test
     void crossCitySalesUseIndependentDepartmentAndCustomerRegion() throws Exception {
         department(1,null,"SALES","销售部");
         department(5,1L,"GROUP","苏无部");

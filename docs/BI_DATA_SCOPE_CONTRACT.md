@@ -1,6 +1,29 @@
 # BI 数据范围契约
 
-## 调用约定
+## 当前供应链权限
+
+当前入口使用 IAM 按动作下发的角色条件。组织关系由 HR 维护，人员归属与负责人身份分别计算。业务模块按记录归属在服务端过滤，前端部门树只用于缩小查询范围。
+
+| 角色配置 | 解析规则 |
+| --- | --- |
+| 全部数据 ALL | 限当前企业及已授予的功能 |
+| 本人数据 SELF | 仅当前员工的业务记录 |
+| 本部门 DEPARTMENT | 本人当前所属部门 |
+| 本部门及下级部门 DEPARTMENT_TREE | 本人当前所属部门及其子树 |
+| 负责部门及下级部门 MANAGED | 以本人担任负责人的有效部门为根，合并所有子树。没有负责部门时本角色不提供部门数据 |
+| 指定部门 CUSTOM | 所有角色成员共用勾选的部门，逐个匹配，不自动包含下级 |
+
+- 一个账号有多个角色时，对同一动作合并各有效角色提供的范围。导出数据同时受页面和导出动作限制。录音、照片、位置、回款核对和部门维护分别核验相应动作。仓库、地域上限和门店提报审核的附加条件继续生效。
+- BI 使用 `analytics:dashboard:read`。通过 `GET /api/v1/analytics/supply/dashboard/department-filters` 取授权树。只有一个可见根且本人担任该根负责人时默认选中该根，多个根默认汇总全部授权部门。客户归属地区单独筛选。历史业绩按确认归属统计，目标和跨部门订单都不能给部门角色新增可选组织。
+- 订单台账使用冻结归属或经核实的历史任职。回款按确认的回款人及部门执行。只有部门编号的记录按 HR 组织树匹配，不能用销售人员现部门覆盖历史业务归属。
+- IAM V169 迁移供应链原为本部门的城市总角色。发布时先兼容各消费端和管理端，再切换 IAM 并执行迁移，避免新旧 IAM 节点同时解释新范围。迁移不修改个人部门、负责人、菜单权限或历史订单。回退 IAM 前须核对新建或修改的角色范围，旧版无法解释新增模式。
+- 验收时在用户管理中按操作预览两个同角色账号，验证下级可见、同级隔离、兼任去重、无负责人不回退。另需用不同范围验证查看与导出、修改及直接传入外部部门编号。
+
+## 历史方案记录
+
+下文保留旧投影方案的设计及历史验证记录。现行权限配置和默认部门行为以上文为准。
+
+### 调用约定
 
 - 注入 `com.rigour.analytics.application.service.BiDataScopeService`。
 - 所有按城市/销售查询的入口先执行 `var scope = scopes.resolve(regionCode, ownerStaffCode)`。
@@ -11,7 +34,7 @@
 - `GET /api/v1/analytics/supply-dashboard/effective-scope` 返回 `accessLevel` (`TENANT` / `CITY` / `SELF` / `DENIED`)、原因、授权城市、本人销售及默认范围。
 - 多城市授权不隐式扩大为全部城市；缺省采用已授权城市排序后的第一个。显式查询未授权城市或其他销售返回拒绝。
 
-## 信任边界
+### 信任边界
 
 已存在的 IAM `TENANT_SUPER_ADMIN` 角色且拥有 `analytics:dashboard:read` 可读全租户。其他账号必须有未过期的本地范围投影，签名身份的安全版本及租户策略版本必须一致。投影只能来源于 IAM 的 DataScope 决定、HR 员工主档与 IAM 账号绑定、CRM 的精确员工编码关联，禁止姓名猜测。
 
@@ -23,7 +46,7 @@ BI 先校验 `/api/v1/me` 的租户、账号与当前签名身份一致，再读
 
 `SELF` 固定本人销售和已授权城市；`CITY` 固定到已授权城市，可再按城市内销售缩小。无法可靠按销售/城市分区的库存、采购、来源水位不向受限账号返回；这些数据后续要依赖可信仓库/城市关联再开放。城市总成本只对城市范围开放，不能当作员工个人成本。
 
-## 配置与续期闭环
+### 配置与续期闭环
 
 - `POST /api/v1/analytics/supply-dashboard/data-scopes/synchronize`：`{userId, iamPolicyIds: UUID[], regionCodes: string[]}`。需既有租户超管与 `iam:data-scope:write`。先使旧范围失效，再从 IAM、HR、CRM 源 API 核验并建立 V12 本地投影；失败不恢复旧授权。
 - `DELETE /api/v1/analytics/supply-dashboard/data-scopes/{userId}`：同一管理权限，撤销投影并写审计。
@@ -34,7 +57,7 @@ BI 先校验 `/api/v1/me` 的租户、账号与当前签名身份一致，再读
 
 Portal 使用 `<BiScopeSettings v-model="visible" @changed="reload" />`，所有账号、策略和城市选项来自现有 IAM/CRM API，不提供内部 ID 文本输入。主页面用 `src/api/core/bi-access.ts` 的 `getBiEffectiveScope()`，先解析默认范围，再取筛选和数据。
 
-## 跨主体边界
+### 跨主体边界
 
 SELF 的 `unavailableSubjects` 包含 `INVENTORY`、`PROCUREMENT`、`CITY_COST`、`RECONCILIATION`、`SOURCE_GOVERNANCE`、`LEGACY_PERIOD_RECEIPTS`。CITY 则包含 `INVENTORY`、`PROCUREMENT`、`RECONCILIATION`、`SOURCE_GOVERNANCE`。客户历史与合法目标已按以下 SQL 规则开放，不再永久禁用。此字段描述账号能力；具体查询仍可因筛选粒度不兼容返回不可用，前端不能把隐藏值补成全租户数据、样例或零。
 
@@ -49,7 +72,7 @@ SELF 的 `unavailableSubjects` 包含 `INVENTORY`、`PROCUREMENT`、`CITY_COST`�
 
 以上是字段级可用边界，不代表城市总、销售全部工作均已闭环。仍未支持：跨城整人目标的单城归属、缺少业务关联的目标城市推定、按商品分类分析客户活跃、按客户类型/商品/来源分拆个人目标、SELF 的旧收款人混合口径期间回款、没有真实仓库城市关系的受限库存。不会通过假数据、分摊或姓名猜测补齐这些缺口。
 
-## 验证边界
+### 验证边界
 
 回归测试涵盖超管、普通销售、缺失身份、多城市默认、参数篡改、报表绕过、零客户合法性、同源 ID、自动续期与并发撤销。新增 `BiCustomerTargetScopeRepositoryTest` 使用独立 H2 实际执行 MyBatis 动态 SQL（仅适配 DATEDIFF/DATE_FORMAT 方言），验证两城市客户转归属、同城前销售、收款人不能替代归属销售、跨租户隔离、未筛选完整历史、跨城/未知城市目标排除及零成交但已有客户关联的合法目标。
 

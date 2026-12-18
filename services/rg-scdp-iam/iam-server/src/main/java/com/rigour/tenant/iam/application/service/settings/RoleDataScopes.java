@@ -13,8 +13,8 @@ public final class RoleDataScopes {
     public static void validate(RoleDataScope scope) {
         if (scope == null
                 || scope.mode() == null
-                || !Set.of("ALL", "CUSTOM", "DEPARTMENT", "SELF").contains(scope.mode()))
-            throw new RequestValidationException("请选择全部数据、选择部门、本部门或本人数据");
+                || !Set.of("ALL", "CUSTOM", "DEPARTMENT", "DEPARTMENT_TREE", "MANAGED", "SELF").contains(scope.mode()))
+            throw new RequestValidationException("请选择有效的业务数据范围");
         var ids = scope.departmentIds();
         if (ids == null
                 || ids.size() > 1000
@@ -32,10 +32,11 @@ public final class RoleDataScopes {
         String department =
                 switch (scope.mode()) {
                     case "CUSTOM" -> "SPECIFIED";
-                    case "DEPARTMENT" -> "CURRENT";
+                    case "DEPARTMENT", "DEPARTMENT_TREE" -> "CURRENT";
+                    case "MANAGED" -> "MANAGED";
                     default -> "ALL";
                 };
-        String mode = "CUSTOM".equals(scope.mode()) ? "DEPARTMENT" : scope.mode();
+        String mode = "ALL".equals(department) ? scope.mode() : "DEPARTMENT";
         return new ScopeRule(
                 null,
                 action,
@@ -44,7 +45,7 @@ public final class RoleDataScopes {
                 department,
                 "ALL",
                 "ALL",
-                false,
+                "MANAGED".equals(scope.mode()) || "DEPARTMENT_TREE".equals(scope.mode()),
                 "SPECIFIED".equals(department)
                         ? Map.of("DEPARTMENT", List.copyOf(scope.departmentIds()))
                         : Map.of());

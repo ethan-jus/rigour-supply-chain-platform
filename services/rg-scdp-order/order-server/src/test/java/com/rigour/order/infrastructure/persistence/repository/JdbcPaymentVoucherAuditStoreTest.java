@@ -20,8 +20,8 @@ class JdbcPaymentVoucherAuditStoreTest {
         jdbc.execute("ALTER TABLE order_payment_voucher_transaction ADD recognition_status VARCHAR(24)");
         jdbc.execute("ALTER TABLE order_payment_voucher_transaction ADD payee VARCHAR(255)");
         jdbc.execute("ALTER TABLE order_payment_voucher_transaction ADD payment_result VARCHAR(24)");
-        var scopes=mock(OrderDataScope.class);when(scopes.predicate("order:read","o.",null)).thenReturn(new OrderDataScope.Predicate("1=1",List.of()));
-        when(scopes.predicate("order:payment:check","o.",null)).thenReturn(new OrderDataScope.Predicate("o.id=?",List.of(1L)));
+        var scopes=mock(OrderDataScope.class);when(scopes.paymentPredicate("order:read", "o.", "p.")).thenReturn(new OrderDataScope.Predicate("1=1",List.of()));
+        when(scopes.paymentPredicate("order:payment:check", "o.", "p.")).thenReturn(new OrderDataScope.Predicate("o.id=?",List.of(1L)));
         var store=new JdbcPaymentVoucherAuditStore(jdbc,scopes);
         var rows=store.payments("a","order:read");assertThat(rows).hasSize(2);assertThat(rows.get(0).evidence()).hasSize(1);assertThat(rows.get(1).excluded()).isTrue();
         assertThat(store.payments("a","order:payment:check")).hasSize(1);

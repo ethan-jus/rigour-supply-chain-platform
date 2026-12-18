@@ -57,7 +57,7 @@ public class SalesRecordingAnalysisService {
     private CallerIdentity authorize(UUID visitId, boolean management, boolean write) {
         var caller=SalesWorkContextService.requireTenantCaller();
         if (management) {
-            if (write || !fieldwork.isManagedCityVisit(caller, visitId)) fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
+            fieldwork.requireVisit(visitId,"sales:recording:sensitive:play");
             if (write) fieldwork.requireVisit(visitId,"sales:visit:review");
             if (visits.findTargetSnapshot(caller.tenantId(),visitId).isEmpty())
                 throw new BusinessException(ErrorCode.SALES_VISIT_NOT_FOUND);

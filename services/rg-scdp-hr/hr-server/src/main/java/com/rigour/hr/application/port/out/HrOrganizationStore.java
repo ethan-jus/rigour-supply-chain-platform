@@ -9,6 +9,8 @@ import java.util.Optional;
 public interface HrOrganizationStore {
     List<HrDepartmentView> departments(String tenantId);
 
+    List<HrDepartmentView> visibleDepartments(String tenantId, String action);
+
     HrDepartmentView saveDepartment(
             String tenantId, Long id, HrDepartmentCommand command, String actorId);
 

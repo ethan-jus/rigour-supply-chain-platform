@@ -226,7 +226,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                         requireDelegable(a, c.menuNodeIds(), c.rules());
                         if (!protectedAdministrator(a)
                                 && c.rules().stream()
-                                        .anyMatch(r -> "CURRENT".equals(r.departmentMode())))
+                                        .anyMatch(r -> Set.of("CURRENT", "MANAGED").contains(r.departmentMode())))
                             for (String employeeCode :
                                     jdbc.queryForList(
                                             "SELECT b.employee_code FROM iam_app_member_role mr"
@@ -471,7 +471,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
             com.rigour.tenant.iam.application.port.out.AppEmployeeClient.Employee target,
             List<ScopeRule> rules) {
         if (protectedAdministrator(actor)
-                || rules.stream().noneMatch(r -> "CURRENT".equals(r.departmentMode()))) return;
+                || rules.stream().noneMatch(r -> Set.of("CURRENT", "MANAGED").contains(r.departmentMode()))) return;
         Set<UUID> assigned =
                 new HashSet<>(
                         jdbc.query(
@@ -513,7 +513,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                 rules.stream()
                         .filter(
                                 rule ->
-                                        "CURRENT".equals(rule.departmentMode())
+                                        Set.of("CURRENT", "MANAGED").contains(rule.departmentMode())
                                                 && !ownedAll.contains(rule.actionCode()))
                         .toList();
         if (restricted.isEmpty()) return;
@@ -534,6 +534,15 @@ public class JdbcAppRoleStore implements AppRoleStore {
         var employee = employees.employee(actor.tenantId(), binding.code());
         if (employee == null || !employee.usable() || employee.accessVersion() != binding.access())
             throw new AccessDeniedException("操作者员工关联已失效，请重新核验授权");
+        if (restricted.stream().anyMatch(rule -> "MANAGED".equals(rule.departmentMode()))) {
+            if (target == null || !target.usable() || employee.managedDepartmentIds().isEmpty())
+                throw new AccessDeniedException("无法核验负责部门的可授予边界");
+            var allowed = com.rigour.tenant.iam.application.port.out.AppReferenceClient.activeDepartmentsUnder(
+                    employee.managedDepartmentIds().stream().map(String::valueOf).toList(),
+                    references.references(actor.tenantId(), "DEPARTMENT"));
+            if (!target.managedDepartmentIds().stream().map(String::valueOf).allMatch(allowed::contains))
+                throw new AccessDeniedException("目标员工负责部门超出可授予边界");
+        }
         for (var rule : restricted)
             if ("CURRENT".equals(rule.departmentMode()))
                 JdbcAppMemberStore.requireCurrentDepartmentWithin(

@@ -31,7 +31,7 @@ public class HrOrganizationService {
     }
 
     public List<HrDepartmentView> departments() {
-        return store.departments(actor("hr:department:read").tenantId().toString());
+        return store.visibleDepartments(actor("hr:department:read").tenantId().toString(), "hr:department:read");
     }
 
     public HrDepartmentView saveDepartment(Long id, HrDepartmentCommand c) {

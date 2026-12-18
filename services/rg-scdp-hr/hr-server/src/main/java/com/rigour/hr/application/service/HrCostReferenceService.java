@@ -39,7 +39,7 @@ public final class HrCostReferenceService {
                 .map(
                         d ->
                                 new com.rigour.hr.api.v1.HrCostReferenceApi.Department(
-                                        d.id(), d.departmentName()))
+                                        d.id(), d.departmentName(), d.parentId()))
                 .toList();
     }
 

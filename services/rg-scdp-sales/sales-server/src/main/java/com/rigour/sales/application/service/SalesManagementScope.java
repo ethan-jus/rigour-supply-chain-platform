@@ -20,7 +20,7 @@ public final class SalesManagementScope {
     }
 
     boolean cityManagerMayReadVisit(CallerIdentity caller, String employeeCode) {
-        if (employeeCode == null || Collections.disjoint(caller.roles(), Set.of("CITY_MANAGER", "CITY_MANGER"))) return false;
+        if (employeeCode == null) return false;
         for (String page : List.of(VISIT_RECORD_READ, FIELDWORK_READ)) {
             if (!caller.permissions().contains(page)) continue;
             var policy = directory.authorization(caller, page);

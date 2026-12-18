@@ -11,6 +11,7 @@ import com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage;
 import com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPaymentView;
 import com.rigour.order.api.v1.model.OrderRegisterModels.PaymentCheckCommand;
 import com.rigour.order.application.service.sales.OrderRegisterService;
+import com.rigour.order.application.service.sales.RegisterPage;
 import com.rigour.shared.core.api.ApiResponse;
 import com.rigour.shared.context.AuthorizationContext;
 import com.rigour.tenant.iam.client.SupplyAuthorizationContext;
@@ -190,7 +191,8 @@ public class OrderRegisterController implements OrderRegisterApi {
     public ApiResponse<com.rigour.order.api.v1.model.OrderRegisterModels.MonthlyPerformanceReport> monthlyPerformance(
             String monthFrom, String monthTo) {
         requireExport("order:monthly-performance:export");
-        return ApiResponse.success(service.monthlyPerformance(monthFrom, monthTo));
+        return ApiResponse.success(RegisterPage.duringExport("order:monthly-performance:export",
+                () -> service.monthlyPerformance(monthFrom, monthTo)));
     }
 
     @Override
@@ -249,9 +251,10 @@ public class OrderRegisterController implements OrderRegisterApi {
         requireExport("order:export");
         List<OrderRegisterOrderView> rows = new ArrayList<>();
         for (int offset = 0; ; offset += EXPORT_PAGE_STEP) {
-            var page =
+            int start = offset;
+            var page = RegisterPage.duringExport("order:export", () ->
                     service.orders(
-                            offset,
+                            start,
                             EXPORT_PAGE_STEP,
                             orderNo,
                             customerId,
@@ -267,7 +270,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                             paymentStatusCode,
                             hasUnpaid,
                             invoiceStatusCode,
-                            null, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, paymentOwnerEmployeeCode);
+                            null, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, paymentOwnerEmployeeCode));
             rows.addAll(page.items());
             if (offset + EXPORT_PAGE_STEP >= page.total()) break;
         }
@@ -344,9 +347,10 @@ public class OrderRegisterController implements OrderRegisterApi {
         requireExport("order:line:export");
         List<OrderRegisterLineView> rows = new ArrayList<>();
         for (int offset = 0; ; offset += EXPORT_PAGE_STEP) {
-            var page =
+            int start = offset;
+            var page = RegisterPage.duringExport("order:line:export", () ->
                     service.lines(
-                            offset,
+                            start,
                             EXPORT_PAGE_STEP,
                             orderNo,
                             customerId,
@@ -361,7 +365,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                             orderStatusCode,
                             productKeyword,
                             productCode,
-                            productIds, paymentStatusCode, hasDiscount, sortBy, sortDirection, productVariantId, productVariantIds, paymentTimeFrom, paymentTimeTo, paymentOwnerEmployeeCode);
+                            productIds, paymentStatusCode, hasDiscount, sortBy, sortDirection, productVariantId, productVariantIds, paymentTimeFrom, paymentTimeTo, paymentOwnerEmployeeCode));
             rows.addAll(page.items());
             if (offset + EXPORT_PAGE_STEP >= page.total()) break;
         }
@@ -428,9 +432,10 @@ public class OrderRegisterController implements OrderRegisterApi {
         requireExport("order:payment:export");
         List<OrderRegisterPaymentView> rows = new ArrayList<>();
         for (int offset = 0; ; offset += EXPORT_PAGE_STEP) {
-            var page =
+            int start = offset;
+            var page = RegisterPage.duringExport("order:payment:export", () ->
                     service.payments(
-                            offset,
+                            start,
                             EXPORT_PAGE_STEP,
                             orderNo,
                             customerId,
@@ -449,7 +454,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                             paymentTimeFrom,
                             paymentTimeTo,
                             sortBy,
-                            sortDirection, createdBy, productIds, productVariantId, productVariantIds);
+                            sortDirection, createdBy, productIds, productVariantId, productVariantIds));
             rows.addAll(page.items());
             if (offset + EXPORT_PAGE_STEP >= page.total()) break;
         }

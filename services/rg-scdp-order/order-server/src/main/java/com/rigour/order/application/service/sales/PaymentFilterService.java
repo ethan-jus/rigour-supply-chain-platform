@@ -28,16 +28,16 @@ public class PaymentFilterService {
                     .forEach(a -> names.put(a.areaCode(),a.areaName()));
         var areas = visible.areas().stream().sorted().map(code -> new Choice(code,names.getOrDefault(code,code))).toList();
         var departments = new ArrayList<Department>();
-        if (!visible.departments().isEmpty()) {
+        var included = new LinkedHashSet<>(visible.departments().keySet());
+        if (!included.isEmpty()) {
             var directory = new HashMap<Long,HrEmployeeDisplayClient.DepartmentDisplay>();
             hr.departments(serviceCaller(actor,"hr:employee:read")).forEach(d -> directory.put(d.id(),d));
-            Set<Long> included=new LinkedHashSet<>(visible.departments().keySet());
             // 只补可见部门彼此之间的层级，不展示无关组织分支。
             for (var id:visible.departments().keySet()) {
                 var intermediate=new LinkedHashSet<Long>();
                 var row=directory.get(id);
                 while (row!=null && row.parentId()!=null && intermediate.add(row.parentId())) {
-                    if (visible.departments().containsKey(row.parentId())) {
+                    if (included.contains(row.parentId())) {
                         included.addAll(intermediate);
                         break;
                     }
@@ -70,7 +70,7 @@ public class PaymentFilterService {
         return new Options(areas,departments,visible.employees(),visible.creators(),
                 metadata.categories().stream().filter(c -> categoryIds.contains(c.id())).toList(),products,visible.paymentEmployees());
     }
-    private static CallerIdentity serviceCaller(CallerIdentity actor, String permission) {
+    static CallerIdentity serviceCaller(CallerIdentity actor, String permission) {
         return new CallerIdentity("SERVICE", UUID.nameUUIDFromBytes(
                 "service:rigour-order-center-service".getBytes(StandardCharsets.UTF_8)), actor.tenantId(),
                 null, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of(permission));

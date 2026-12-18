@@ -202,6 +202,7 @@ class BatchAppAuthorizationTest {
         for (String action : List.of(read,visit,audio,review)) when(settings.enabledActionNodes(actor,action)).thenReturn(Set.of(dashboardNode));
         when(settings.authorizationEmployee(actor,"E1")).thenReturn(new AppEmployeeClient.Employee(1,"E1","负责人","ACTIVE",
                 42L,"办公室","STAFF","员工",List.of(1L,42L),9,5,1,true,null,List.of(77L,88L)));
+        when(roles.authorizationRoles(actor)).thenReturn(List.of(definition(role("MANAGED",Set.of(dashboardNode)))));
         var policies=store.authorizations(caller(actor),List.of(read,visit,audio,review));
         assertThat(policies).allSatisfy(policy -> assertThat(policy.clauses()).singleElement().satisfies(clause -> {
             assertThat(clause.departments().references()).containsExactly("77","88");
@@ -227,9 +228,46 @@ class BatchAppAuthorizationTest {
         String action = "sales:recording:sensitive:play";
         contexts.put(actor, new Context(true, false, "ACTIVE", 11, Set.of(action)));
         when(settings.enabledActionNodes(actor, action)).thenReturn(Set.of(dashboardNode));
-        var city = new AppAuthorizationRole(department.id(), "CITY_MANGER", "ACTIVE", Set.of(dashboardNode), department.dataScope());
+        var city = new AppAuthorizationRole(department.id(), "CITY_MANGER", "ACTIVE", Set.of(dashboardNode), new RoleDataScope("MANAGED",List.of()));
         when(roles.authorizationRoles(actor)).thenReturn(List.of(city));
         assertThat(store.authorization(caller(actor), action).clauses()).isEmpty();
+    }
+
+    @Test
+    void oneRoleResolvesEachMembersRootsAndRevokesImmediatelyAcrossBusinessActions() {
+        var other = new Actor("TENANT", UUID.randomUUID(), tenant);
+        addActor(other, "E2", 99L);
+        var actions = List.of("analytics:dashboard:read", "order:register-orders:read", "order:register-payments:read",
+                "order:export", "order:delete", "sales:dashboard:read", "sales:visit-plan:read", "sales:visit-plan:write", "crm:customer:read", "hr:employee:read");
+        var role = definition(role("MANAGED", Set.of(dashboardNode)));
+        for (var person : List.of(actor, other)) {
+            contexts.put(person,new Context(true,false,"ACTIVE",11,Set.copyOf(actions)));
+            when(roles.authorizationRoles(person)).thenReturn(List.of(role));
+            for (var action : actions) when(settings.enabledActionNodes(person,action)).thenReturn(Set.of(dashboardNode));
+        }
+        when(settings.authorizationEmployee(actor,"E1")).thenReturn(new AppEmployeeClient.Employee(1,"E1","甲","ACTIVE",
+                42L,"分部","STAFF","员工",List.of(1L,77L,42L),9,5,1,true,null,List.of(77L,88L)));
+        when(settings.authorizationEmployee(other,"E2")).thenReturn(new AppEmployeeClient.Employee(2,"E2","乙","ACTIVE",
+                99L,"另一部门","STAFF","员工",List.of(1L,99L),9,5,1,true,null,List.of(99L)));
+        assertThat(store.authorizations(caller(actor), actions)).allSatisfy(p ->
+                assertThat(p.clauses()).singleElement().satisfies(c -> {
+                    assertThat(c.departments().references()).containsExactly("77","88");
+                    assertThat(c.includeDescendants()).isTrue();
+                }));
+        assertThat(store.authorizations(caller(other), actions)).allSatisfy(p ->
+                assertThat(p.clauses().getFirst().departments().references()).containsExactly("99"));
+        for (String mode : List.of("DEPARTMENT", "DEPARTMENT_TREE")) {
+            when(roles.authorizationRoles(actor)).thenReturn(List.of(definition(role(mode, Set.of(dashboardNode)))));
+            assertThat(store.authorizations(caller(actor), actions)).allSatisfy(p ->
+                    assertThat(p.clauses()).singleElement().satisfies(c -> {
+                        assertThat(c.departments().references()).containsExactly("42");
+                        assertThat(c.includeDescendants()).isEqualTo(mode.equals("DEPARTMENT_TREE"));
+                    }));
+        }
+        when(roles.authorizationRoles(actor)).thenReturn(List.of(role));
+        when(settings.authorizationEmployee(actor,"E1")).thenReturn(new AppEmployeeClient.Employee(1,"E1","甲","ACTIVE",
+                42L,"分部","STAFF","员工",List.of(1L,77L,42L),9,6,1,true,null,List.of()));
+        assertThat(store.authorizations(caller(actor), actions)).allSatisfy(p -> assertThat(p.clauses()).isEmpty());
     }
 
     @Test

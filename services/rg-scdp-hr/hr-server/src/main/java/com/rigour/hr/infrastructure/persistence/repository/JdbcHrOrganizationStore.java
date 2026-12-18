@@ -10,6 +10,8 @@ import com.rigour.hr.application.port.out.HrOrganizationStore;
 import com.rigour.hr.domain.code.HrBusinessCodeRules;
 import com.rigour.hr.domain.organization.DepartmentTree;
 import com.rigour.shared.core.code.BusinessCodeGenerator;
+import com.rigour.shared.context.AuthorizationDeniedException;
+import com.rigour.tenant.iam.client.SupplyAuthorizationContext;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
 
@@ -266,6 +268,38 @@ UPDATE hr_employee_assignment SET effective_to=?,revision=revision+1
                 tenant);
     }
 
+    @Override
+    public List<HrDepartmentView> visibleDepartments(String tenant, String action) {
+        if (scopes.allDepartments(action)) return departments(tenant);
+        var visible = visibleDepartmentIds(tenant, action);
+        return departments(tenant).stream().filter(d -> visible.contains(d.id())).toList();
+    }
+
+    private Set<Long> visibleDepartmentIds(String tenant, String action) {
+        var predicate = scopes.departmentPredicate(action);
+        var args = new ArrayList<Object>();
+        args.add(tenant);
+        args.addAll(predicate.args());
+        return new HashSet<>(jdbc.queryForList(
+                "SELECT id FROM hr_department WHERE tenant_id=? AND deleted=0 AND " + predicate.sql(),
+                Long.class, args.toArray()));
+    }
+
+    private void requireDepartmentChange(String tenant, HrDepartmentView old, Long parent) {
+        String action = old != null ? "hr:department:update"
+                : parent != null && SupplyAuthorizationContext.current().isPresent()
+                        ? "hr:department:create-child" : "hr:department:create";
+        if (scopes.allDepartments(action)) return;
+        var visible = visibleDepartmentIds(tenant, action);
+        if (old != null && !visible.contains(old.id())) throw new AuthorizationDeniedException(action);
+        if (old != null && Objects.equals(old.parentId(), parent)) return;
+        if (parent == null || !visible.contains(parent)) throw new AuthorizationDeniedException(action);
+        // 移动节点会同时改变整棵子树的权限继承。
+        if (old != null && !visible.containsAll(jdbc.queryForList(
+                "SELECT descendant_id FROM hr_department_closure WHERE tenant_id=? AND ancestor_id=?",
+                Long.class, tenant, old.id()))) throw new AuthorizationDeniedException(action);
+    }
+
     private static HrDepartmentView department(ResultSet rs) throws SQLException {
         return new HrDepartmentView(
                 rs.getLong("id"),
@@ -297,6 +331,7 @@ UPDATE hr_employee_assignment SET effective_to=?,revision=revision+1
                                             .findFirst()
                                             .orElseThrow(
                                                     () -> new IllegalArgumentException("部门不存在"));
+                    requireDepartmentChange(tenant, old, c.parentId());
                     if ((old == null ? 0 : old.revision()) != c.revision())
                         throw new BusinessException(ErrorCode.CONFLICT, "部门已修改，请刷新", List.of());
                     if (c.parentId() != null
@@ -436,6 +471,9 @@ UPDATE hr_employee SET department_name_snapshot=?,revision=revision+1,updated_ti
         tx.executeWithoutResult(
                 status -> {
                     lock(tenant);
+                    if (!scopes.allDepartments("hr:department:delete")
+                            && !visibleDepartmentIds(tenant, "hr:department:delete").contains(id))
+                        throw new AuthorizationDeniedException("hr:department:delete");
                     HrDepartmentView department =
                             departments(tenant).stream()
                                     .filter(d -> d.id() == id)
