@@ -43,6 +43,8 @@ class HistoryOrderSyncTest {
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
         tx.setIsolationLevel(
                 org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        db.execute(new ClassPathResource("db/migration/V89__dhb_receipt_reversal.sql")
+                .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).split(" ENGINE=")[0]);
         db.execute(new ClassPathResource("db/migration/V87__receipt_duplicate_decision.sql")
                 .getContentAsString(java.nio.charset.StandardCharsets.UTF_8).split(" ENGINE=")[0]);
         db.execute(
@@ -1590,6 +1592,123 @@ class HistoryOrderSyncTest {
         var missing=new Receipt(c.connectorId(),c.receiptNo(),c.sourceOrderNo(),c.customerId(),c.amount(),c.occurredAt(),c.status(),c.updatedAt(),c.checksum());
         syncHistorical(missing);
         assertThat(db.queryForList("SELECT * FROM order_payment_record")).isEqualTo(before);
+    }
+
+    private ReversalEvidence refundFixture(boolean historical) throws Exception {
+        String key=connector.toString();
+        db.execute("CREATE TABLE order_refund_record(tenant_id VARCHAR(36),order_id BIGINT,deleted INT)");
+        db.execute("ALTER TABLE order_fund_document ADD business_type_code VARCHAR(40)");
+        db.execute("ALTER TABLE order_fund_document ADD customer_code_snapshot VARCHAR(40)");
+        db.execute("ALTER TABLE order_fund_document ADD customer_id BIGINT");
+        order(1, 1, historical?"117":"135",historical?"585":"545","1");
+        db.execute("ALTER TABLE order_sales_order ADD updated_by VARCHAR(50)");
+        intake("D1",1,historical?"117":"135","1");
+        db.update("UPDATE order_sync_source SET state=?,group_id=?", historical?"BOUND":"NEW",historical?"G":null);
+        if (historical) {
+            db.update("INSERT INTO order_history_member VALUES(?,1,'G',CURRENT_TIMESTAMP,312)",tenant);
+            db.update("INSERT INTO order_sync_allocation VALUES(?,?,'R2',1,2,273,'auto','SYSTEM',CURRENT_TIMESTAMP)",tenant,key);
+        } else db.update("UPDATE order_sales_order SET source_system_code='DINGHUOBAO',source_order_no='D1',unpaid_amount=0");
+        var due=BigDecimal.valueOf(historical?117:135);
+        Map<String,BigDecimal> gross=historical?Map.of("R1",BigDecimal.valueOf(312),"R2",BigDecimal.valueOf(273))
+                :Map.of("R1",BigDecimal.valueOf(545));
+        Map<String,BigDecimal> reds=historical?Map.of("X1",BigDecimal.valueOf(273),"X2",BigDecimal.valueOf(195))
+                :Map.of("X1",BigDecimal.valueOf(410));
+        for (var x:gross.entrySet()) {
+            db.update("""
+                    INSERT INTO order_sync_receipt(tenant_id,connector_id,receipt_no,source_order_no,customer_id,amount,source_status,checksum,state)
+                    VALUES(?,?,?,'D1',1,?,'CONFIRMED','original',?)
+                    """,tenant,key,x.getKey(),x.getValue(),!historical?"NEW":"R1".equals(x.getKey())?"BASELINE_COVERED":"ALLOCATED");
+            db.update("""
+                    INSERT INTO order_payment_record(tenant_id,connector_id,id,order_id,customer_id,source_system_code,source_document_no,
+                        payment_owner_code,payment_owner_department_id,paid_amount,payment_status_code,deleted,revision,payment_time)
+                    VALUES(?,?,?,1,1,'DINGHUOBAO',?,'EMP',7,?,'CHECKED',0,0,?)
+                    """,tenant,key,"R1".equals(x.getKey())?1:2,x.getKey(),x.getValue(),java.sql.Timestamp.from(paidAt));
+        }
+        var all=new HashMap<>(gross);
+        all.putAll(reds);
+        all.forEach((no,amount)->db.update("""
+                INSERT INTO order_fund_document(tenant_id,connector_id,source_system_code,direction_code,source_order_no,
+                  source_document_no,document_status_code,amount,business_type_code,customer_code_snapshot,occurred_time,deleted)
+                VALUES(?,?,'DINGHUOBAO','RECEIPT','D1',?,'CONFIRMED',?,?,'C1',CURRENT_TIMESTAMP,0)
+                """,tenant,key,no,amount,reds.containsKey(no)?"REVERSAL":"ORDER_RECEIPT"));
+        return new ReversalEvidence(connector,"D1","C1",due,due,gross,reds);
+    }
+
+    private String applyRefund(ReversalEvidence evidence) {
+        return tx.execute(s->store.reconcileReversals(tenant,evidence)).state();
+    }
+
+    @Test
+    void historicalRefundNetsOpeningAndAllocationOnceAndPreservesGrossOwnerAndDate() throws Exception {
+        var evidence=refundFixture(true);
+        var originals=db.queryForList("SELECT * FROM order_sync_receipt ORDER BY receipt_no");
+        var owners=db.queryForList("SELECT id,payment_owner_code,payment_owner_department_id,payment_time FROM order_payment_record ORDER BY id");
+        assertThat(applyRefund(evidence)).isEqualTo("APPLIED");
+        assertThat(applyRefund(evidence)).isEqualTo("UNCHANGED");
+        assertThat(paid(1)).isEqualByComparingTo("117");
+        assertThat(db.queryForObject("SELECT unpaid_amount FROM order_sales_order",BigDecimal.class)).isZero();
+        assertThat(db.queryForObject("SELECT opening_paid FROM order_history_member",BigDecimal.class)).isEqualByComparingTo("117");
+        assertThat(db.queryForObject("SELECT amount FROM order_sync_allocation",BigDecimal.class)).isZero();
+        assertThat(db.queryForObject("SELECT SUM(reversed_amount) FROM order_dhb_receipt_reversal",BigDecimal.class)).isEqualByComparingTo("468");
+        assertThat(db.queryForObject("SELECT SUM(paid_amount) FROM order_payment_record",BigDecimal.class)).isEqualByComparingTo("117");
+        assertThat(db.queryForList("SELECT * FROM order_sync_receipt ORDER BY receipt_no")).isEqualTo(originals);
+        assertThat(db.queryForList("SELECT id,payment_owner_code,payment_owner_department_id,payment_time FROM order_payment_record ORDER BY id")).isEqualTo(owners);
+    }
+
+    @Test
+    void originalReceiptReplayCannotRestoreGrossOrSilentlyCancelNet() throws Exception {
+        var e=refundFixture(false);
+        db.update("UPDATE order_sync_receipt SET occurred_at=?",java.time.LocalDateTime.ofInstant(paidAt,java.time.ZoneOffset.UTC));
+        assertThat(applyRefund(e)).isEqualTo("APPLIED");
+        for (String status : List.of("CONFIRMED","CANCELLED")) {
+            var receipt=new Receipt(connector,"R1","D1",1L,BigDecimal.valueOf(545),paidAt,status,paidAt,"again");
+            assertThat(store.receipt(tenant,receipt).state()).isEqualTo("CONFIRMED".equals(status)?"SYNCED":"SOURCE_CHANGED_REVIEW");
+        }
+        assertThat(paid(1)).isEqualByComparingTo("135");
+    }
+
+    @Test
+    void concurrentReversalOnNewOrderIsAppliedExactlyOnce() throws Exception {
+        var e=refundFixture(false);
+        try (var pool=java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first=pool.submit(()->applyRefund(e));
+            var second=pool.submit(()->applyRefund(e));
+            assertThat(List.of(first.get(),second.get())).containsExactlyInAnyOrder("APPLIED","UNCHANGED");
+        }
+        assertThat(paid(1)).isEqualByComparingTo("135");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_dhb_receipt_reversal",Integer.class)).isOne();
+    }
+
+    @Test
+    void inconsistentAllocationRollsBackEntireReversal() throws Exception {
+        var e=refundFixture(true);
+        db.update("UPDATE order_sync_allocation SET amount=222");
+        assertThatThrownBy(()->applyRefund(e)).isInstanceOf(IllegalStateException.class);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_dhb_receipt_reversal",Integer.class)).isZero();
+        assertThat(db.queryForObject("SELECT SUM(paid_amount) FROM order_payment_record",BigDecimal.class)).isEqualByComparingTo("585");
+        assertThat(paid(1)).isEqualByComparingTo("585");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"protected","different-owner","split","cancelled","wrong-customer","other-tenant","pending","already-refunded","missing-red","manual-net"})
+    void uncertainReversalNeverChangesMoney(String scenario) throws Exception {
+        var evidence=refundFixture(true);
+        switch(scenario) {
+            case "protected" -> protect("D1",1);
+            case "different-owner" -> db.update("UPDATE order_payment_record SET payment_owner_code='OTHER' WHERE id=1");
+            case "split" -> db.update("INSERT INTO order_history_member VALUES(?,2,'G',CURRENT_TIMESTAMP,0)",tenant);
+            case "cancelled" -> db.update("UPDATE order_sales_order SET order_status_code='CANCELLED'");
+            case "wrong-customer" -> db.update("UPDATE order_fund_document SET customer_code_snapshot='OTHER'");
+            case "other-tenant" -> db.update("UPDATE order_fund_document SET tenant_id='OTHER'");
+            case "pending" -> db.update("UPDATE order_payment_record SET payment_status_code='RECEIVED'");
+            case "already-refunded" -> db.update("INSERT INTO order_refund_record VALUES(?,1,0)",tenant);
+            case "missing-red" -> db.update("DELETE FROM order_fund_document WHERE source_document_no='X1'");
+            case "manual-net" -> db.update("UPDATE order_payment_record SET paid_amount=117 WHERE id=1");
+        }
+        var before=db.queryForList("SELECT * FROM order_payment_record ORDER BY id");
+        assertThat(applyRefund(evidence)).isEqualTo("REVIEW");
+        assertThat(db.queryForList("SELECT * FROM order_payment_record ORDER BY id")).isEqualTo(before);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM order_dhb_receipt_reversal",Integer.class)).isZero();
     }
 
 }

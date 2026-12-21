@@ -202,4 +202,30 @@ class DhbScheduledHistoryProtectionTest {
         verify(store).markRawProcessed(tenant, raw.rawLandingId());
     }
 
+    @org.junit.jupiter.api.Test
+    void orderRefundRequiresCompleteConfirmedListAndMatchingCustomer() {
+        var client=mock(DhbClient.class);
+        var connector=new DhbClient.Connector(UUID.randomUUID(),UUID.randomUUID(),null,null);
+        var service=new DhbOrderSyncService(mock(DhbSyncStore.class),client,mock(OrderSalesOrderProjectionClient.class),mock(HrDhbStaffSyncClient.class));
+        var page=DhbClient.PageRequest.first(100);
+        var payment=new DhbClient.Receipt("R","R","DH","C",null,"13",null,BigDecimal.valueOf(545),
+                "pend_receipted",null,null,null,null,null,null,null,null,Map.of("TypeId","Offline"));
+        var red=new DhbClient.Receipt("X","X","DH","C",null,"9",null,BigDecimal.valueOf(410),
+                "pend_receipted",null,null,null,null,null,null,null,"订单变更生成退款红冲收款单",Map.of("TypeId","Refund_Red_Reversal"));
+        var detail=new DhbClient.OrderDetail("DH","finished",BigDecimal.valueOf(680),
+                Map.of("ClientNO","C","DiscountTotal","135.00","AccountPaid","135.00"));
+        when(client.getOrderContent(connector,"DH")).thenReturn(detail);
+        when(client.getReceipts(eq(connector),any())).thenReturn(new DhbClient.Page<>(page,2,List.of(payment,red)));
+        var result=service.reversalEvidence(connector,"DH");
+        assertThat(result.reversals()).containsEntry("X",BigDecimal.valueOf(410));
+        assertThat(result.receipts()).containsOnlyKeys("R");
+        assertThat(result.netPaid()).isEqualByComparingTo("135");
+        when(client.getOrderContent(connector,"DH")).thenReturn(new DhbClient.OrderDetail("DH","finished",null,
+                Map.of("ClientNO","OTHER","DiscountTotal","135.00","AccountPaid","135.00")));
+        assertThat(service.reversalEvidence(connector,"DH")).isNull();
+        when(client.getOrderContent(connector,"DH")).thenReturn(detail);
+        when(client.getReceipts(eq(connector),any())).thenReturn(new DhbClient.Page<>(page,3,List.of(payment,red)));
+        assertThat(service.reversalEvidence(connector,"DH")).isNull();
+    }
+
 }

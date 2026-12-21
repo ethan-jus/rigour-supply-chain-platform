@@ -227,18 +227,28 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             "r.tenant_id=o.tenant_id AND r.order_id=o.id AND r.deleted=0"
                     + " AND r.payment_status_code IN ('RECEIVED','CHECKED') AND r.paid_amount>0";
     // 每笔有效收款只读取一次，不展开订单行，不向前端传原始凭证、客户版本或内部审计内容。
+    private static final String REVERSED_AMOUNT =
+            "(SELECT SUM(x.reversed_amount) FROM order_dhb_receipt_reversal x"
+                    + " WHERE x.tenant_id=p.tenant_id COLLATE utf8mb4_general_ci AND x.payment_id=p.id)";
     private static final String PAYMENT_CONTRIBUTIONS = """
             (SELECT JSON_ARRAYAGG(JSON_OBJECT(
                'ownerName', CASE WHEN r.payment_owner_evidence IS NOT NULL AND r.payment_owner_code IS NOT NULL
                                   THEN COALESCE(NULLIF(r.payment_owner_name,''),r.payment_owner_code) ELSE '待补齐' END,
                'amount', CAST(r.paid_amount AS CHAR),
+               'reversedAmount', (SELECT SUM(x.reversed_amount) FROM order_dhb_receipt_reversal x
+                                   WHERE x.tenant_id=r.tenant_id COLLATE utf8mb4_general_ci AND x.payment_id=r.id),
                'paymentTime', DATE_FORMAT(r.payment_time,'%Y-%m-%dT%H:%i:%s.%fZ'),
                'departmentName', IF(r.payment_owner_evidence IS NULL,NULL,r.payment_owner_department_name),
                'basis', CASE WHEN r.payment_owner_evidence IS NULL OR r.payment_owner_code IS NULL THEN 'PENDING'
                              WHEN r.payment_owner_evidence LIKE '%沿用原订单业务员%' THEN 'ORDER_OWNER'
                              WHEN r.payment_owner_evidence LIKE '首次同步客户归属%' THEN 'CUSTOMER_SNAPSHOT'
                              ELSE 'RECORDED' END))
-             FROM order_payment_record r WHERE """ + " " + VALID_ORDER_PAYMENTS + ")";
+             FROM order_payment_record r
+             WHERE r.tenant_id=o.tenant_id AND r.order_id=o.id AND r.deleted=0
+               AND r.payment_status_code IN ('RECEIVED','CHECKED')
+               AND (r.paid_amount>0 OR EXISTS(SELECT 1 FROM order_dhb_receipt_reversal x
+                 WHERE x.tenant_id=r.tenant_id COLLATE utf8mb4_general_ci AND x.payment_id=r.id)))
+            """;
 
     private static List<OrderRegisterModels.PaymentContribution> contributions(ResultSet rs) throws SQLException {
         var raw = rs.getString("payment_contributions");
@@ -420,7 +430,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " COALESCE(snap.employee_name,o.owner_employee_name_snapshot) AS owner_employee_name,"
                                 + " p.payment_owner_department_id AS department_id,p.payment_owner_department_name AS department_name,o.order_date,o.payable_amount,"
                                 + " p.payment_owner_code,p.payment_owner_name,p.payment_owner_evidence,p.payment_owner_department_name,p.payment_owner_region_code,p.paid_amount,p.payment_status_code,p.payment_time,p.transaction_no,"
-                                + " p.voucher_keys_json,p.created_by,p.created_time,p.updated_by,p.updated_time,"
+                                + " " + REVERSED_AMOUNT + " AS reversed_amount,p.voucher_keys_json,p.created_by,p.created_time,p.updated_by,p.updated_time,"
                                 + " p.synced_by,p.synced_at,p.checked_by,p.checked_at,p.revision,"
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at "
                                 + " FROM order_payment_record p "
@@ -1193,7 +1203,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 instant(rs, "checked_at"),
                 rs.getInt("revision")).withPaymentOwner(new OrderRegisterModels.PaymentOwner(
                     rs.getString("payment_owner_code"),rs.getString("payment_owner_name"),rs.getString("payment_owner_evidence"),
-                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code"))).withSyncReview(syncReview(rs));
+                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code"))).withReconciliation(syncReview(rs),rs.getBigDecimal("reversed_amount"));
     }
 
     private static final String PAYMENT_ROW_SELECT =
@@ -1205,7 +1215,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     + " COALESCE(snap.employee_name,o.owner_employee_name_snapshot) AS owner_employee_name,"
                     + " p.payment_owner_department_id AS department_id,p.payment_owner_department_name AS department_name,o.order_date,o.payable_amount,"
                     + " p.payment_owner_code,p.payment_owner_name,p.payment_owner_evidence,p.payment_owner_department_name,p.payment_owner_region_code,p.paid_amount,p.payment_status_code,p.payment_time,p.transaction_no,"
-                    + " p.voucher_keys_json,p.created_by,p.created_time,p.updated_by,p.updated_time,"
+                    + " " + REVERSED_AMOUNT + " AS reversed_amount,p.voucher_keys_json,p.created_by,p.created_time,p.updated_by,p.updated_time,"
                     + " p.synced_by,p.synced_at,p.checked_by,p.checked_at,p.revision,"
                     + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at"
                     + " FROM order_payment_record p"

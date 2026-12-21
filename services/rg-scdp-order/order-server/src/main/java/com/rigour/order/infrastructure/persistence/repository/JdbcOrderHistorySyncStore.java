@@ -45,6 +45,19 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
     }
 
     @Override
+    public List<String> pendingReversals(String tenant, UUID connectorId) {
+        return new DhbReversalSettlement(jdbc).pending(tenant, connectorId);
+    }
+
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Intake reconcileReversals(String tenant, ReversalEvidence evidence) {
+        var result = new DhbReversalSettlement(jdbc).apply(tenant, evidence);
+        if ("APPLIED".equals(result.state())) queryCache.changed(tenant);
+        return result;
+    }
+
+    @Override
     @Transactional
     public List<VoucherBackfillCandidate> claimVoucherBackfill(String tenant, VoucherBackfillClaim c) {
         require(c != null && c.connectorId() != null && c.limit() >= 1 && c.limit() <= 50 && c.scanStartedAt() != null, "补图批次参数无效");
@@ -1245,6 +1258,20 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
         return value == null ? null : value.setScale(2, RoundingMode.HALF_UP);
     }
 
+    // 原收款单仍是毛额。重放只确认已接续，不能把毛额重新投影到净额回款。
+    private Intake reconciledReplay(String tenant, Receipt c, Map<String,Object> old) {
+        if (jdbc.queryForObject("SELECT COUNT(*) FROM order_dhb_receipt_reversal"
+                + " WHERE tenant_id=? AND connector_id=? AND receipt_no=?", Integer.class,
+                tenant, c.connectorId().toString(), c.receiptNo()) == 0) return null;
+        String group = text(old, "group_id");
+        if ("CONFIRMED".equals(c.status()) && money(old, "amount").compareTo(c.amount()) == 0
+                && Objects.equals(text(old, "source_order_no"), c.sourceOrderNo())
+                && Objects.equals(old.get("customer_id"), c.customerId())
+                && Objects.equals(instant(old.get("occurred_at")), c.occurredAt()))
+            return new Intake("SYNCED", group, null);
+        return new Intake("SOURCE_CHANGED_REVIEW", group, "已核销退款的原收款发生变化，请核对");
+    }
+
     /** 历史保护冻结业务事实，不冻结后来发生的确认/撤销。只更新已证明关联的现有款。 */
     @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public Intake historicalReceiptStatus(String t, Receipt c) {
@@ -1267,6 +1294,8 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
         if (old.get("source_updated_at") != null && c.updatedAt() != null
                 && c.updatedAt().isBefore(instant(old.get("source_updated_at"))))
             return new Intake("STALE", group, "旧版本响应已忽略");
+        var replay = reconciledReplay(t, c, old);
+        if (replay != null) return replay;
         if (closeInactiveReceiptSource(t, c, old, sources))
             return new Intake("CANCELLED".equals(c.status()) ? "CANCELLED" : "ORDER_CANCELLED", group, null);
         // 历史核销保留原入账事实；同一收款来源的资金作废状态仍需接续。
@@ -1413,6 +1442,10 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                         t,
                         c.connectorId().toString(),
                         c.receiptNo());
+        if (!old.isEmpty()) {
+            var replay = reconciledReplay(t, c, old.getFirst());
+            if (replay != null) return replay;
+        }
         if (!old.isEmpty() && "CANCELLED".equals(text(old.getFirst(),"state"))
                 && !"CANCELLED".equals(c.status())
                 && Boolean.TRUE.equals(jdbc.queryForObject("""

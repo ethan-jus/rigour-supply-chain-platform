@@ -631,6 +631,7 @@ class DhbSyncOrchestrationServiceTest {
         ordered.verify(crmClient).syncLatestCustomers(any(),eq(CONNECTOR_ID),eq(CRM_TASK_ID),eq(10),any());
         ordered.verify(orderSyncService).runOrderPull(any(),eq(ORDER_TASK_ID),any(),eq(10),any());
         org.mockito.Mockito.verify(orderSyncService).runOrderPull(any(),eq(ORDER_TASK_ID),any(),eq(10),any());
+        ordered.verify(orderSyncService).reconcileReversals(any(),eq(ORDER_TASK_ID));
         org.mockito.Mockito.verifyNoMoreInteractions(orderSyncService);
     }
 

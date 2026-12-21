@@ -3129,6 +3129,62 @@ public final class DhbOrderSyncService {
         }
     }
 
+    /** 红冲仍作为原始资金单保存。只有最新订单、完整已确认清单和订单域台账三方吻合才允许冲减。 */
+    public com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView reconcileReversals(
+            CallerIdentity caller, UUID taskId) {
+        var task = store.loadTask(caller.tenantId(), taskId);
+        validateTask(task);
+        var actor = orderServiceCaller(caller.tenantId());
+        var pending = orderProjectionClient.pendingReversals(actor, task.connectorId());
+        if (pending.isEmpty()) return null;
+        int applied = 0;
+        var review = new ArrayList<String>();
+        for (var number : pending) {
+            var evidence = reversalEvidence(task.connector(), number);
+            if (evidence == null) {
+                review.add(number);
+                continue;
+            }
+            var result = orderProjectionClient.reconcileReversals(actor, evidence);
+            if ("APPLIED".equals(result.state())) applied++;
+            else if (!"UNCHANGED".equals(result.state())) review.add(number);
+        }
+        return new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
+                "ORDER", "RECEIPT_REVERSAL", review.isEmpty() ? "SUCCEEDED" : "SUCCEEDED_WITH_WARNINGS",
+                null, pending.size(), applied, review.size(), Map.of(),
+                "退款红冲已核销 " + applied + " 单" + (review.isEmpty() ? "" : "，待核对 " + review));
+    }
+
+    com.rigour.order.api.v1.model.HistorySyncModels.ReversalEvidence reversalEvidence(
+            Connector connector, String number) {
+        var page = client.getReceipts(connector,
+                new ReceiptQuery(PageRequest.first(DEFAULT_PAGE_SIZE), number, null, null, "pend_receipted"));
+        if (page.hasNext() || page.total() != page.items().size()) return null;
+        var detail = client.getOrderContent(connector, number);
+        if (detail == null || !number.equals(detail.orderNumber())
+                || inactiveOrderStatus(detail.status(), detail.attributes()) != null) return null;
+        String customer = first(detail.attributes(), "ClientNO", "ClientNo");
+        var due = decimal(detail.attributes().get("DiscountTotal"));
+        var paid = decimal(detail.attributes().get("AccountPaid"));
+        if (blank(customer) || due == null || paid == null) return null;
+        var receipts = new LinkedHashMap<String, BigDecimal>();
+        var reversals = new LinkedHashMap<String, BigDecimal>();
+        for (var item : page.items()) {
+            if (!number.equals(item.orderNumber()) || !customer.equals(item.customerNumber())
+                    || blank(item.receiptNumber()) || item.amount() == null || item.amount().signum() <= 0
+                    || !"CONFIRMED".equals(verifiedReceiptStatus(item.status()))) return null;
+            boolean red = "refund_red_reversal".equals(lower(first(item.attributes(), "TypeId")));
+            // 6 为独立退货；取消付款的红冲也不能再次冲减订单。
+            if (red && (!"9".equals(item.businessType()) || item.remark() == null
+                    || !item.remark().contains("订单变更生成退款红冲"))) return null;
+            if (receipts.containsKey(item.receiptNumber()) || reversals.containsKey(item.receiptNumber())) return null;
+            (red ? reversals : receipts).put(item.receiptNumber(), item.amount());
+        }
+        if (reversals.isEmpty() || receipts.isEmpty()) return null;
+        return new com.rigour.order.api.v1.model.HistorySyncModels.ReversalEvidence(
+                connector.connectorId(), number, customer, due, paid, receipts, reversals);
+    }
+
     /** 增量接口不返回已删除订单；全量完整分页和单笔不存在回执共同证明来源删除。 */
     public com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView reconcileDeletedOrders(
             CallerIdentity caller,

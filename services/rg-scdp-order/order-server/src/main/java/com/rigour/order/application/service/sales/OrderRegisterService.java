@@ -443,7 +443,7 @@ public class OrderRegisterService {
                             v.attachments(), v.attachmentViews(), v.createdBy(), v.createdTime(),
                             v.updatedBy(),
                             v.updatedTime(), v.syncedBy(), v.syncedAt(), v.checkedBy(),
-                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations()).withPaymentOwner(v.paymentOwner()).withSyncReview(v.syncReview());
+                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations()).withPaymentOwner(v.paymentOwner()).withReconciliation(v.syncReview(), v.reversedAmount());
         }
         return item;
     }
@@ -573,7 +573,7 @@ public class OrderRegisterService {
                 item.paidAmount(), item.paymentStatusCode(), item.paymentTime(), item.transactionNo(),
                 item.attachments(), views, item.createdBy(), item.createdTime(), item.updatedBy(),
                 item.updatedTime(), item.syncedBy(), item.syncedAt(), item.checkedBy(),
-                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations()).withPaymentOwner(item.paymentOwner()).withSyncReview(item.syncReview());
+                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations()).withPaymentOwner(item.paymentOwner()).withReconciliation(item.syncReview(), item.reversedAmount());
     }
 
     private String temporaryFundAttachmentUrl(String tenantId, String objectKey) {

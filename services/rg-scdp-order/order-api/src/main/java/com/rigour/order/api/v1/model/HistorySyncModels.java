@@ -12,6 +12,11 @@ public final class HistorySyncModels {
     public record VoucherBackfillResult(java.util.UUID connectorId, long paymentId, String leaseToken, String state) {}
 
 
+    /** 仅通过订货宝原单及按订单查询的已确认收款清单提供，金额均为正数。 */
+    public record ReversalEvidence(UUID connectorId, String sourceNo, String customerNo,
+            BigDecimal payable, BigDecimal netPaid, Map<String, BigDecimal> receipts,
+            Map<String, BigDecimal> reversals) {}
+
     private HistorySyncModels() {}
 
     /** 仅更新已关联回款的自有存储附件，不修改金额、付款日期或确认状态。 */

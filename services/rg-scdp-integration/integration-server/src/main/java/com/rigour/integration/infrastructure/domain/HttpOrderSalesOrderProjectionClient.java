@@ -810,6 +810,24 @@ public final class HttpOrderSalesOrderProjectionClient implements OrderSalesOrde
     }
 
     @Override
+    public java.util.List<String> pendingReversals(CallerIdentity caller, UUID connectorId) {
+        requireCaller(caller);
+        var uri = UriComponentsBuilder.fromUri(baseUri).path(com.rigour.order.api.v1.OrderHistorySyncApi.BASE
+                + "/reversals/pending").queryParam("connectorId", connectorId).build().encode().toUri();
+        var response = restClient.get().uri(uri).accept(MediaType.APPLICATION_JSON)
+                .headers(headers -> signedHeaders("GET", uri, caller).forEach(headers::set))
+                .exchange((request, httpResponse) -> SignedDomainRequest.readResponse(httpResponse,
+                        new TypeReference<ApiResponse<java.util.List<String>>>() {}, "查询待核对的订货宝退款"));
+        return SignedDomainRequest.required(response, "查询待核对的订货宝退款");
+    }
+
+    @Override
+    public com.rigour.order.api.v1.model.HistorySyncModels.Intake reconcileReversals(
+            CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.ReversalEvidence evidence) {
+        return historyIntake(caller, "/reversals/reconcile", evidence);
+    }
+
+    @Override
     public java.util.Map<String,String> inactiveSources(CallerIdentity caller, UUID connectorId) {
         requireCaller(caller);
         var uri=UriComponentsBuilder.fromUri(baseUri).path(com.rigour.order.api.v1.OrderHistorySyncApi.BASE

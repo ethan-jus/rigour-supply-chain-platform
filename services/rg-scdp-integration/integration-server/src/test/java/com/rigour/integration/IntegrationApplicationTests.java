@@ -1381,6 +1381,16 @@ class IntegrationApplicationTests {
 
     private static final class FakeOrderProjectionClient
             implements OrderSalesOrderProjectionClient {
+        @Override
+        public java.util.List<String> pendingReversals(com.rigour.shared.context.CallerIdentity caller, java.util.UUID connectorId) {
+            return java.util.List.of();
+        }
+        @Override
+        public com.rigour.order.api.v1.model.HistorySyncModels.Intake reconcileReversals(
+                com.rigour.shared.context.CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.ReversalEvidence evidence) {
+            throw new UnsupportedOperationException();
+        }
+
         @Override public com.rigour.order.api.v1.model.HistorySyncModels.Intake registerSourceOrder(CallerIdentity caller,com.rigour.order.api.v1.model.HistorySyncModels.SourceOrder c){return new com.rigour.order.api.v1.model.HistorySyncModels.Intake("NEW",null,null);}
         @Override public com.rigour.order.api.v1.model.HistorySyncModels.Intake registerReceipt(CallerIdentity caller,com.rigour.order.api.v1.model.HistorySyncModels.Receipt c){return new com.rigour.order.api.v1.model.HistorySyncModels.Intake("NEW",null,null);}
 

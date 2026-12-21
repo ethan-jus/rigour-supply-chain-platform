@@ -254,6 +254,7 @@ public final class DhbSyncOrchestrationService {
                             if (!refreshCustomersBeforeReceipts(actor, caller, bucket, pages, steps, progress, true)) break;
                             runIncrementalOrderPackageSteps(caller, bucket, pages, steps, progress, true);
                             appendPaymentStatusReconciliation(caller, bucket, pages, steps, progress);
+                            appendReversals(caller, bucket, steps);
                             appendScheduledShipmentLogistics(caller, bucket, pages, steps, progress);
                         }
                         case VOUCHER_BACKFILL -> {
@@ -269,6 +270,7 @@ public final class DhbSyncOrchestrationService {
                                 Set.of("RECEIPT", "PAYMENT").contains(type) ? protectHistory(caller) : caller, bucket.orderTarget.taskId(),
                                 new SyncRunCommand(command.from(),command.to(),null,null,null,type),pages,progress);
                             steps.add(orderPackageStep(type, r));
+                            if ("RECEIPT".equals(type) || "SALES_ORDER".equals(type)) appendReversals(caller, bucket, steps);
                         }
                         case ORDER_SALES_PACKAGE -> {
                             if (bucket.orderTarget == null) throw new IllegalArgumentException("未配置订单同步任务");
@@ -278,6 +280,7 @@ public final class DhbSyncOrchestrationService {
                             } else {
                                 runOrderPackageSteps(caller, bucket, command, pages, steps);
                             }
+                            appendReversals(caller, bucket, steps);
                         }
                         case CUSTOMER, ADDRESS, CLIENT_TYPE -> {
                             if (bucket.crmTarget == null) throw new IllegalArgumentException("未配置客户同步任务");
@@ -740,6 +743,16 @@ public final class DhbSyncOrchestrationService {
             catch (RuntimeException error) { steps.add(failed("ORDER", "VOUCHER_BACKFILL", error)); }
         }
 
+    }
+
+    private void appendReversals(CallerIdentity caller, TargetBucket bucket, List<DhbSyncOrchestrationStepView> steps) {
+        if (bucket.orderTarget == null) return;
+        try {
+            var result = orderSyncService.reconcileReversals(caller, bucket.orderTarget.taskId());
+            if (result != null) steps.add(result);
+        } catch (RuntimeException error) {
+            steps.add(failed("ORDER", "RECEIPT_REVERSAL", error));
+        }
     }
 
     /** 付款接口只有创建时间筛选，每轮业务同步全量核对后续确认和作废，不挪动普通增量游标。 */

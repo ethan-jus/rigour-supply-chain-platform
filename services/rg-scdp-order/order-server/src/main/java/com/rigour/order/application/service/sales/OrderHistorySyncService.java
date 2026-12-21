@@ -17,6 +17,14 @@ public class OrderHistorySyncService {
         this.store = store;
     }
 
+    public java.util.List<String> pendingReversals(java.util.UUID connectorId) {
+        return store.pendingReversals(actor(false, true).tenantId().toString(), connectorId);
+    }
+
+    public Intake reconcileReversals(ReversalEvidence evidence) {
+        return store.reconcileReversals(actor(true, true).tenantId().toString(), evidence);
+    }
+
     public java.util.List<String> knownSources(java.util.UUID connectorId, String sourceNo) {
         var a = actor(false, true);
         return store.knownSources(a.tenantId().toString(), connectorId, sourceNo);
