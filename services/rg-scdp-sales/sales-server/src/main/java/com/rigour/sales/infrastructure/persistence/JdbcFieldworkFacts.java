@@ -216,7 +216,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
         var params = new MapSqlParameterSource("tenant", SalesUuidCodec.encode(tenant))
                 .addValue("visits", visitIds.stream().map(SalesUuidCodec::encode).toList())
                 .addValue("codes", access.employeeCodes());
-        return jdbc.query(
+        return visitsJdbc.query(
                 """
                 SELECT current_visit.id, COUNT(*) store_visits,
                     SUM(history.sales_profile_id=current_visit.sales_profile_id) salesperson_visits
@@ -303,7 +303,7 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
             }
         }
         try {
-            var rows = queryVisits(tenant, from, to, scope, profile, history);
+            var rows = queryVisits(tenant, from, to, scope, profile, history, false);
             if (cacheKey != null) {
                 long now = System.currentTimeMillis();
                 if (historyCache.size() >= HISTORY_CACHE_MAX_ENTRIES) {
@@ -320,8 +320,17 @@ WHERE p.tenant_id=:tenant AND d.business_date=:date AND c.status IN ('OPEN','AWA
         }
     }
 
+    @Override
+    public List<VisitFact> exportVisits(UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile) {
+        // The export worker has its own slot and timeout. Do not occupy or evict the online history cache.
+        var rows=queryVisits(tenant,from,to,scope,profile,from==null||!from.equals(to),true);
+        if(rows.size()>com.rigour.shared.export.ExportJobs.MAX_ROWS)
+            throw new com.rigour.shared.core.exception.RequestValidationException("候选记录超过 5 万条，请缩小日期或选择业务员");
+        return rows;
+    }
+
     private List<VisitFact> queryVisits(
-            UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile, boolean history) {
+            UUID tenant, LocalDate from, LocalDate to, Access scope, UUID profile, boolean history, boolean exporting) {
         var args = args(tenant, from, scope).addValue("to", to);
         String person = profile == null ? "" : " AND p.id=:profile";
         if (profile != null) args.addValue("profile", SalesUuidCodec.encode(profile));
@@ -365,6 +374,7 @@ WITH visits AS (
                         + checkedInWindow
                         + scope(scope)
                         + person
+                        + (exporting ? " LIMIT " + (com.rigour.shared.export.ExportJobs.MAX_ROWS + 1) : "")
                         + """
 ), clips AS (
   SELECT s.visit_id,s.silent_duration_ms,s.verified_total_duration_ms,s.evidence_status recording_status,c.voice_measured_ms,c.no_speech_ms,c.verify_status,c.verified_duration_ms,
@@ -401,7 +411,7 @@ LEFT JOIN sales_visit_policy_version r ON r.tenant_id=v.tenant_id AND r.id=v.vis
 LEFT JOIN recordings rec ON rec.visit_id=v.id
 LEFT JOIN storefront sf ON sf.visit_id=v.id
 ORDER BY v.business_date DESC,v.checked_in_at,v.id
-""",
+""" + (exporting?" LIMIT "+(com.rigour.shared.export.ExportJobs.MAX_ROWS+1):""),
                 args,
                 (r, n) -> {
                     UUID store = uuid(r, "store_id");

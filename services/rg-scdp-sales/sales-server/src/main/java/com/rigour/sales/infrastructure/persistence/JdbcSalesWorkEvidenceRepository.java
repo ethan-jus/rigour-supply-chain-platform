@@ -85,6 +85,27 @@ public class JdbcSalesWorkEvidenceRepository implements SalesWorkEvidenceReposit
                 """, (rs, rowNum) -> photo(rs), bin(tenantId), bin(visitId));
     }
 
+    @Override
+    public List<PhotoEvidenceRow> exportPhotos(UUID tenant,List<UUID> visits){
+        if(visits.isEmpty())return List.of();
+        if(visits.size()>200)throw new IllegalArgumentException("照片批次过大");
+        var args=new java.util.ArrayList<Object>();
+        args.add(bin(tenant));
+        visits.forEach(v->args.add(bin(v)));
+        String markers=String.join(",",java.util.Collections.nCopies(visits.size(),"?"));
+        return jdbc.query("""
+                SELECT * FROM (
+                    SELECT id,visit_id,client_evidence_id,evidence_role,capture_source,captured_at,
+                           object_key,media_type,object_size_bytes,content_hash,longitude,latitude,
+                           accuracy_meters,distance_to_target_meters,evidence_status,server_received_at,
+                           ROW_NUMBER() OVER(PARTITION BY visit_id ORDER BY
+                               (evidence_status='TECHNICALLY_VERIFIED') DESC,captured_at,server_received_at,id) rn
+                    FROM sales_visit_evidence WHERE tenant_id=? AND visit_id IN (%s)
+                      AND evidence_type='PHOTO' AND evidence_role='STOREFRONT' AND evidence_status<>'WITHDRAWN'
+                ) p WHERE rn=1
+                """.formatted(markers),(rs,n)->photo(rs),args.toArray());
+    }
+
     private static PhotoEvidenceRow photo(ResultSet rs) throws SQLException {
         return new PhotoEvidenceRow(
                 SalesUuidCodec.decode(rs.getBytes("id")),

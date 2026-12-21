@@ -73,6 +73,13 @@ public class OrderRegisterService {
                 fundAttachmentUrlResolverProvider.getIfAvailable(() -> FundAttachmentUrlResolver.NONE);
     }
 
+    /** One consistent database view, bounded to one export worker and three minutes. */
+    @org.springframework.transaction.annotation.Transactional(readOnly=true, timeout=180,
+            isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public void exportSnapshot(Runnable task) {
+        RegisterPage.readSnapshot(task);
+    }
+
     public OrderRegisterPage<OrderRegisterOrderView> orders(
             int begin,
             int step,
@@ -113,6 +120,7 @@ public class OrderRegisterService {
                         dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"));
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
         var result = store.orders(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
+        if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
         return withInvoiceStatuses(
                 actor, withRegionNames(actor, result));
     }
@@ -275,6 +283,7 @@ public class OrderRegisterService {
                         text(sortBy, 32, "sortBy"),
                         text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, Set.of(), Map.of());
         var result = store.payments(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
+        if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
         var page = withAttachmentViews(actor, withRegionNames(actor, result));
         var numbers = store.voucherTransactionNos(actor.tenantId().toString(), page.items().stream().map(OrderRegisterPaymentView::id).filter(java.util.Objects::nonNull).toList());
         return new OrderRegisterPage<>(page.total(), page.begin(), page.step(),

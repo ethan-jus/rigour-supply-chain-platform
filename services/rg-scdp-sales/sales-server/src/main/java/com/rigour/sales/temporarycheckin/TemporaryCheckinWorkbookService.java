@@ -28,13 +28,13 @@ class TemporaryCheckinWorkbookService {
         this.evidence=evidence; this.writer=writer; this.tenant=properties.requireTenantId();this.riskService=riskService;
     }
 
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,timeout=120)
     public byte[] export(AdminScope scope, LocalDate from, LocalDate to, String city, UUID salespersonId,
             String status, String visitType, String query, TemporaryCheckinRepository.AdminReadOptions options) {
         return export(scope, from, to, city, salespersonId, status, visitType, query, options, null, null);
     }
 
-    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ,timeout=120)
     public byte[] export(AdminScope scope, LocalDate from, LocalDate to, String city, UUID salespersonId,
             String status, String visitType, String query, TemporaryCheckinRepository.AdminReadOptions options,
             String summarySortBy, String summarySortDirection) {

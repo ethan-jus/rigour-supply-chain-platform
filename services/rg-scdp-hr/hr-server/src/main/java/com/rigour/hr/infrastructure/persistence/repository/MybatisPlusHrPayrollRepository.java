@@ -806,16 +806,21 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                 total, count, total - count, gross, net, Map.copyOf(statuses));
     }
 
+    private List<HrPayrollEntity> exportRows(QueryWrapper<HrPayrollEntity> query) {
+        var rows = mapper.selectList(query.last("LIMIT 2001"));
+        if (rows.size() > 2000) throw error(ErrorCode.BAD_REQUEST, "工资明细每次最多导出 2000 条，请缩小范围");
+        return rows;
+    }
+
     @Override
     public List<PayrollDetailView> export(String tenant, PayrollQuery query, String action) {
         return payrollViews(tenant,
-                mapper.selectList(filteredQuery(tenant, query, action).orderByAsc("employee_code")));
+                exportRows(filteredQuery(tenant, query, action).orderByAsc("employee_code")));
     }
 
     @Override
     public List<PayrollDetailView> exportSources(String tenant, PayrollQuery query, String action) {
-        return mapper
-                .selectList(filteredQuery(tenant, query, action).orderByAsc("employee_code"))
+        return exportRows(filteredQuery(tenant, query, action).orderByAsc("employee_code"))
                 .stream()
                 .map(row -> payrollView(row, List.of(), List.of()))
                 .toList();
@@ -823,7 +828,7 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
 
     @Override
     public List<PayrollExportSelectionView> exportSelection(String tenant, PayrollQuery query, String action) {
-        return mapper.selectList(filteredQuery(tenant, query, action)
+        return exportRows(filteredQuery(tenant, query, action)
                         .select("id", "revision", "payroll_month", "employee_code").orderByAsc("employee_code"))
                 .stream().map(row -> new PayrollExportSelectionView(row.getId(), row.getRevision(),
                         row.getPayrollMonth(), row.getEmployeeCode()))

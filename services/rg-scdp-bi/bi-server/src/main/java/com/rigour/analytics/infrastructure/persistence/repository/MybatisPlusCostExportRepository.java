@@ -34,9 +34,18 @@ public class MybatisPlusCostExportRepository implements CostExportStore {
     }
 
     public Task find(String tenant, String actor, String id) {
+        return read(tenant, actor, id, true);
+    }
+
+    public Task metadata(String tenant, String actor, String id) {
+        return read(tenant, actor, id, false);
+    }
+
+    private Task read(String tenant, String actor, String id, boolean content) {
         var e =
                 mapper.selectOne(
                         new QueryWrapper<CostExportEntity>()
+                                .select(CostExportEntity.class, f -> content || !"content".equals(f.getProperty()))
                                 .first("/* supply-scoped */")
                                 .eq("tenant_id", tenant)
                                 .eq("actor_id", actor)

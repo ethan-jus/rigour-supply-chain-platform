@@ -65,6 +65,11 @@
                 <artifactId>shared-file</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>com.rigour</groupId>
+                <artifactId>shared-export</artifactId>
+                <version>${project.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 </project>

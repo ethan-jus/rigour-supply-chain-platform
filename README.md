@@ -27,7 +27,8 @@ shared/
 ├── shared-idempotency/    # 可选：幂等状态与存储端口
 ├── shared-outbox/         # 可选：Outbox 消息与事务内写入端口
 ├── shared-cache/          # 可选：缓存端口
-└── shared-file/           # 可选：文件元数据与存储端口
+├── shared-file/           # 可选：文件元数据与存储端口
+└── shared-export/         # 可选：导出任务、配额与同步接口保护
 services/
 ├── rg-scdp-gateway/             # 网关聚合工程
 │   └── gateway-server/          # 网关启动模块，端口 26880
@@ -37,7 +38,9 @@ services/
     └── <domain>-server/         # 业务实现和启动应用，端口26881-26892
 ```
 
-`rigour-platform-starter` 只聚合 `core/context/logging`、Spring Web、Validation 和 Actuator。`audit/idempotency/outbox/cache/file` 不会被强制带入服务，领域服务必须按实际需求显式依赖并提供基础设施实现。
+`rigour-platform-starter` 只聚合 `core/context/logging`、Spring Web、Validation 和 Actuator。`audit/idempotency/outbox/cache/file/export` 不会被强制带入服务，领域服务必须按实际需求显式依赖并提供基础设施实现。
+
+导出的运行参数、部署顺序和压力验证见[导出任务和服务保护](docs/EXPORTS.md)。
 
 ## 构建与测试
 

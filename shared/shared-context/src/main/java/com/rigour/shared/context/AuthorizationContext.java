@@ -111,6 +111,29 @@ public final class AuthorizationContext {
         }
     }
 
+    /** Only capture the current verified caller. Never allow a worker to supply an identity. */
+    public static Runnable capture(Runnable work) {
+        var caller = requireCurrent();
+        String application = APPLICATION.get();
+        String tenant = TenantContext.getTenantId();
+        String requestId = RequestContext.getRequestId();
+        String language = RequestContext.getAcceptLanguage();
+        return () -> {
+            if (HOLDER.get() != null) throw new IllegalStateException("任务线程已有身份");
+            try {
+                set(caller);
+                if (application != null) APPLICATION.set(application);
+                TenantContext.setTenantId(tenant);
+                RequestContext.set(requestId, language);
+                work.run();
+            } finally {
+                clear();
+                TenantContext.clear();
+                RequestContext.clear();
+            }
+        };
+    }
+
     static void clear() {
         HOLDER.remove();
         APPLICATION.remove();

@@ -111,6 +111,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterOrderView> orders(
             String tenantId, int begin, int step, OrderCriteria criteria) {
+        if (RegisterPage.snapshot()!=null) return loadOrders(tenantId,begin,step,criteria,false);
         return queryCache.read(tenantId, RegisterPage.cacheKey("orders"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadOrders(tenantId, begin, step, criteria, false));
     }
@@ -119,8 +120,14 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, OrderCriteria criteria, boolean invoiceLookup) {
         var where = orderWhere(tenantId, criteria, invoiceLookup ? null : RegisterPage.ORDERS);
         if (invoiceLookup) eq(where, "o.order_no", criteria.orderNo());
-        long total = invoiceLookup ? 0 :
-                queryCache.read(tenantId, RegisterPage.cacheKey("loadOrders-count"), criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+        var batch = invoiceLookup ? null : exportBatch(where, "o.id", begin, step, () ->
+                        "SELECT o.id,o.id FROM order_sales_order o "
+                                + (criteria.hasDiscount()!=null || orderOrderBy(criteria).contains("ol.") ? ORDER_ORIGINAL_JOIN : "")
+                                + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
+                                + " WHERE "
+                                + where.sql()
+                                + orderOrderBy(criteria));
+        java.util.function.Supplier<Long> countRows = () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_sales_order o "
                                 + ORDER_ORIGINAL_JOIN
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -128,7 +135,10 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + where.sql()
                                 + " LIMIT 1",
                         Long.class,
-                        where.args().toArray()));
+                        where.args().toArray());
+        long total = invoiceLookup ? 0 :
+                batch != null ? batch.total() :
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadOrders-count"), criteria, 30, new TypeReference<Long>() {}, countRows);
         var items =
                 jdbc.query(
                         "SELECT o.remark AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections,o.id,o.order_no,m.internal_order_no,m.state AS mapping_state,"
@@ -149,12 +159,13 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at, "
                                 + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
                                 + " FROM order_sales_order o "
-                                + ORDER_ORIGINAL_JOIN
+                                + (batch == null ? ORDER_ORIGINAL_JOIN : batch.restrict(ORDER_ORIGINAL_JOIN))
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + " LEFT JOIN order_number_mapping m ON m.tenant_id=o.tenant_id AND m.dhb_order_no=o.order_no AND m.state='ACTIVE' AND m.deleted=0 "
                                 + " LEFT JOIN (SELECT tenant_id,order_id,SUM(paid_amount) AS checked_amount "
                                 + "             FROM order_payment_record "
-                                + "             WHERE payment_status_code='CHECKED' AND deleted=0 "
+                                + " WHERE " + (batch == null ? "" : batch.predicate()+" AND ")
+                                + "payment_status_code='CHECKED' AND deleted=0 "
                                 + "             GROUP BY tenant_id,order_id) pc ON pc.tenant_id=o.tenant_id AND pc.order_id=o.id "
                                 + " WHERE "
                                 + where.sql()
@@ -198,8 +209,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         rs.getString("synced_by"),
                                         instant(rs, "synced_at"),
                                         rs.getInt("revision"), instant(rs, "payment_time"), List.of(), syncReview(rs), contributions(rs)),
-                        append(where.args(), step, begin).toArray());
+                        append(where.args(), step, batch == null ? begin : 0).toArray());
         if (invoiceLookup) return new OrderRegisterPage<>(items.size(),begin,step,items,Map.of(),null);
+        if (RegisterPage.snapshot()!=null) return new OrderRegisterPage<>(total,begin,step,items,Map.of(),null);
         Map<String, BigDecimal> totals = orderTotals(tenantId, criteria);
         return new OrderRegisterPage<>(total, begin, step, items, totals, historyCoverage(tenantId, RegisterPage.ORDERS));
     }
@@ -247,6 +259,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterLineView> lines(
             String tenantId, int begin, int step, LineCriteria criteria) {
+        if (RegisterPage.snapshot()!=null) return loadLines(tenantId,begin,step,criteria);
         return queryCache.read(tenantId, RegisterPage.cacheKey("lines"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadLines(tenantId, begin, step, criteria));
     }
@@ -254,8 +267,15 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private OrderRegisterPage<OrderRegisterLineView> loadLines(
             String tenantId, int begin, int step, LineCriteria criteria) {
         var where = lineWhere(tenantId, criteria);
-        long total =
-                queryCache.read(tenantId, RegisterPage.cacheKey("loadLines-count"), criteria, 30, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+        var batch = exportBatch(where, "l.id", begin, step, () ->
+                        "SELECT l.id,o.id FROM order_sales_order_line l "
+                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
+                                + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
+                                + (criteria.hasDiscount()!=null || lineOrderBy(criteria).contains("la.") ? LINE_ALLOCATION_JOIN : "")
+                                + " WHERE "
+                                + where.sql()
+                                + " ORDER BY " + lineOrderBy(criteria));
+        java.util.function.Supplier<Long> countRows = () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_sales_order_line l "
                                 + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -264,7 +284,10 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + where.sql()
                                 + " LIMIT 1",
                         Long.class,
-                        where.args().toArray()));
+                        where.args().toArray());
+        long total =
+                batch != null ? batch.total() :
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadLines-count"), criteria, 30, new TypeReference<Long>() {}, countRows);
         var items =
                 jdbc.query(
                         "SELECT l.id,l.order_id,l.line_no,l.source_line_id,l.product_id,l.product_variant_id,"
@@ -288,7 +311,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " FROM order_sales_order_line l "
                                 + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
-                                + LINE_ALLOCATION_JOIN
+                                + (batch == null ? LINE_ALLOCATION_JOIN : batch.restrict(LINE_ALLOCATION_JOIN))
                                 + " WHERE "
                                 + where.sql()
                                 + " ORDER BY " + lineOrderBy(criteria) + " LIMIT ? OFFSET ?",
@@ -334,7 +357,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         firstInstant(rs, "source_updated_at", "updated_time"),
                                         rs.getString("synced_by"),
                                         instant(rs, "synced_at"), instant(rs, "payment_time"), List.of(), contributions(rs)),
-                        append(where.args(), step, begin).toArray());
+                        append(where.args(), step, batch == null ? begin : 0).toArray());
+        if (RegisterPage.snapshot()!=null) return new OrderRegisterPage<>(total,begin,step,items,Map.of(),null);
         var resultTotals = lineTotals(tenantId, criteria);
         return new OrderRegisterPage<>(
                 total,
@@ -349,6 +373,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     @Transactional(readOnly = true)
     public OrderRegisterPage<OrderRegisterPaymentView> payments(
             String tenantId, int begin, int step, PaymentCriteria criteria) {
+        if (RegisterPage.snapshot()!=null) return loadPayments(tenantId,begin,step,criteria);
         return queryCache.read(tenantId, RegisterPage.cacheKey("payments"), java.util.Arrays.asList(begin, step, criteria), 10,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadPayments(tenantId, begin, step, criteria));
     }
@@ -357,7 +382,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, PaymentCriteria criteria) {
         if ("CANCELLED".equals(criteria.paymentStatusCode())) {
             return CancelledSourceReceiptQuery.merge(jdbc, scopes, tenantId, begin, step, criteria,
-                    loadBusinessPayments(tenantId, 0, begin + step, criteria));
+                    RegisterPage.snapshot()==null ? loadBusinessPayments(tenantId, 0, begin + step, criteria)
+                            : loadBusinessPayments(tenantId,RegisterPage.snapshot().businessOffset,step,criteria));
         }
         return loadBusinessPayments(tenantId, begin, step, criteria);
     }
@@ -365,8 +391,14 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private OrderRegisterPage<OrderRegisterPaymentView> loadBusinessPayments(
             String tenantId, int begin, int step, PaymentCriteria criteria) {
         var where = paymentWhere(tenantId, criteria);
-        long total =
-                queryCache.read(tenantId, RegisterPage.cacheKey("loadPayments-count"), criteria, 10, new TypeReference<Long>() {}, () -> jdbc.queryForObject(
+        var batch = exportBatch(where, "p.id", begin, step, () ->
+                        "SELECT p.id,o.id FROM order_payment_record p "
+                                + " JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0 "
+                                + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
+                                + " WHERE "
+                                + where.sql()
+                                + paymentOrderBy(criteria));
+        java.util.function.Supplier<Long> countRows = () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_payment_record p "
                                 + " JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0 "
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
@@ -374,10 +406,13 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + where.sql()
                                 + " LIMIT 1",
                         Long.class,
-                        where.args().toArray()));
+                        where.args().toArray());
+        long total =
+                batch != null ? batch.total() :
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadPayments-count"), criteria, 10, new TypeReference<Long>() {}, countRows);
         var items =
                 jdbc.query(
-                        "SELECT CONCAT_WS('\n',NULLIF(p.remark,''),IF(p.remark=o.remark,NULL,NULLIF(o.remark,''))) AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections," + selectedPaymentAmount("p.paid_amount", criteria) + " AS allocated_payment_amount,p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
+                        "SELECT CONCAT_WS('\n',NULLIF(p.remark,''),IF(p.remark=o.remark,NULL,NULLIF(o.remark,''))) AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections," + selectedPaymentAmount("p.paid_amount", criteria, batch) + " AS allocated_payment_amount,p.id,p.payment_no,COALESCE(NULLIF(p.source_record_id,''),NULLIF(p.source_document_no,'')) AS source_record_id,p.order_id,o.order_no,"
                                 + " " + DHB_ORDER_NO_EXPRESSION + " AS dhb_order_no,"
                                 + " p.customer_id,p.customer_code_snapshot,p.customer_name_snapshot,"
                                 + " COALESCE(snap.region_code,o.region_code) AS region_code,"
@@ -396,8 +431,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + paymentOrderBy(criteria)
                                 + " LIMIT ? OFFSET ?",
                         (rs, i) -> paymentRow(rs, i).withAllocation(rs.getBigDecimal("allocated_payment_amount"), List.of()),
-                        append(where.args(), step, begin).toArray());
-        items = withPaymentAllocations(tenantId, items, criteria);
+                        append(where.args(), step, batch == null ? begin : 0).toArray());
+        if (batch == null) items = withPaymentAllocations(tenantId, items, criteria);
+        if (RegisterPage.snapshot()!=null) return new OrderRegisterPage<>(total,begin,step,items,Map.of(),null);
         var totals = paymentTotals(tenantId, criteria);
         return new OrderRegisterPage<>(total, begin, step, items, totals, historyCoverage(tenantId, RegisterPage.PAYMENTS));
     }
@@ -682,9 +718,13 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     private static String selectedPaymentAmount(String amount, PaymentCriteria criteria) {
+        return selectedPaymentAmount(amount, criteria, null);
+    }
+
+    private static String selectedPaymentAmount(String amount, PaymentCriteria criteria, ExportBatch batch) {
         if (criteria.productIds() == null) return amount;
         return "(SELECT SUM(" + paymentLineAmount(amount) + ") FROM order_sales_order_line l "
-                + LINE_ALLOCATION_JOIN
+                + (batch == null ? LINE_ALLOCATION_JOIN : batch.restrict(LINE_ALLOCATION_JOIN))
                 + " WHERE l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0 AND "
                 + paymentProductPredicate(criteria) + ")";
     }
@@ -1269,6 +1309,32 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
 
     private static BusinessException conflict(String message) {
         return new BusinessException(ErrorCode.CONFLICT, message, List.of());
+    }
+
+    // The ordered index contains only database IDs. No page beyond the first scans/discards prior rows.
+    private ExportBatch exportBatch(Sql where, String id, int begin, int step,
+                                    java.util.function.Supplier<String> orderedSql) {
+        var snapshot = RegisterPage.snapshot();
+        if (snapshot == null) return null;
+        var keys = snapshot.keys(() -> jdbc.query(
+                orderedSql.get() + " LIMIT " + (com.rigour.shared.export.ExportJobs.MAX_ROWS + 1),
+                (rs, n) -> new RegisterPage.ExportKey(rs.getLong(1), rs.getLong(2)), where.args().toArray()));
+        var page = keys.subList(Math.min(begin,keys.size()), Math.min(begin+step,keys.size()));
+        inIds(where, id, page.stream().map(RegisterPage.ExportKey::id).toList());
+        return new ExportBatch(keys.size(),page);
+    }
+
+    private record ExportBatch(int total, List<RegisterPage.ExportKey> page) {
+        // Only typed database longs. Preserve every line of a selected order, even for product filters.
+        String predicate() {
+            if (page.isEmpty()) return "1=0";
+            return "order_id IN (" + page.stream().map(RegisterPage.ExportKey::orderId).distinct()
+                    .map(String::valueOf).collect(java.util.stream.Collectors.joining(",")) + ")";
+        }
+        String restrict(String join) {
+            return join.replace("FROM order_sales_order_line WHERE deleted=0",
+                    "FROM order_sales_order_line WHERE deleted=0 AND " + predicate());
+        }
     }
 
     private static final class Sql {

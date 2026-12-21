@@ -20,6 +20,8 @@ public interface CostExportStore {
 
     Task find(String tenant, String actor, String id);
 
+    Task metadata(String tenant, String actor, String id);
+
     boolean start(String tenant, String id);
 
     void finish(String tenant, String id, String content, long count);

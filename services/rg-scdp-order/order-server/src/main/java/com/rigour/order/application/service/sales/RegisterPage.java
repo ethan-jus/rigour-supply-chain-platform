@@ -8,6 +8,43 @@ public enum RegisterPage {
     LINES("order:register-lines:read"),
     PAYMENTS("order:register-payments:read");
 
+    // Job-scoped counters: never populate the interactive page cache during a bulk read.
+    private static final ScopedValue<Snapshot> SNAPSHOT = ScopedValue.newInstance();
+
+    public record ExportKey(long id, long orderId) {}
+
+    public static final class Snapshot {
+        private java.util.List<ExportKey> keys;
+
+        public java.util.List<ExportKey> keys(
+                java.util.function.Supplier<java.util.List<ExportKey>> fetch) {
+            if (keys == null) {
+                var result = fetch.get();
+                if (result.size() > com.rigour.shared.export.ExportJobs.MAX_ROWS)
+                    throw new com.rigour.shared.core.exception.RequestValidationException(
+                            "每次最多导出 5 万行，请缩小范围");
+                keys = java.util.List.copyOf(result);
+            }
+            return keys;
+        }
+
+        private final java.util.Map<String, Long> counts = new java.util.HashMap<>();
+        public int businessOffset;
+        public int sourceOffset;
+
+        public long count(String key, java.util.function.LongSupplier read) {
+            return counts.computeIfAbsent(key, k -> read.getAsLong());
+        }
+    }
+
+    public static Snapshot snapshot() {
+        return SNAPSHOT.isBound() ? SNAPSHOT.get() : null;
+    }
+
+    static void readSnapshot(Runnable task) {
+        ScopedValue.where(SNAPSHOT, new Snapshot()).run(task);
+    }
+
     private final String action;
 
     // 导出必须同时满足页面和导出动作的范围，绑定只在当前分页读取期间有效。
@@ -19,13 +56,17 @@ public enum RegisterPage {
         return ScopedValue.where(EXPORT, permission).call(read::get);
     }
 
-    public static String exportPermission() { return EXPORT.isBound() ? EXPORT.get() : null; }
+    public static String exportPermission() {
+        return EXPORT.isBound() ? EXPORT.get() : null;
+    }
 
     public static String cacheKey(String operation) {
         return EXPORT.isBound() ? operation + "-" + EXPORT.get() : operation;
     }
 
-    RegisterPage(String action) { this.action = action; }
+    RegisterPage(String action) {
+        this.action = action;
+    }
 
     public String permission() {
         return SupplyAuthorizationContext.current().isPresent() ? action : "order:read";

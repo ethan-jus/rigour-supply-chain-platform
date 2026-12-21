@@ -35,10 +35,10 @@ public class CostDashboardExportService {
     private final ThreadPoolExecutor executor =
             new ThreadPoolExecutor(
                     1,
-                    2,
+                    1,
                     30,
                     TimeUnit.SECONDS,
-                    new ArrayBlockingQueue<>(8),
+                    new ArrayBlockingQueue<>(1),
                     r -> {
                         Thread t = new Thread(r, "cost-export");
                         t.setDaemon(true);
@@ -63,7 +63,22 @@ public class CostDashboardExportService {
         this.enabled = enabled;
     }
 
+    private final Semaphore admission = new Semaphore(1);
+
     public CostDashboardExportView create(CostDashboardQuery query) {
+        if (!admission.tryAcquire()) throw new CostDashboardFailure("EXPORT_BUSY", 429, "已有费用导出正在执行，请稍后重试");
+        String id;
+        try {
+            id = enqueue(query);
+        } catch (RuntimeException | Error failure) {
+            admission.release();
+            throw failure;
+        }
+        // Creation already checked the full filter. Polling revalidates it against current authorizations.
+        return new CostDashboardExportView(id, "PENDING", null, null, null);
+    }
+
+    private String enqueue(CostDashboardQuery query) {
         var c = service.context(query);
         requireExport(c.access());
         if (c.filter().reviewOnly()) throw new IllegalArgumentException("待核对来源仅供查看");
@@ -105,12 +120,6 @@ public class CostDashboardExportService {
                         null,
                         null,
                         clock.instant()));
-        try {
-            executor.execute(() -> generate(tenant, actor, id, c, rows));
-        } catch (RejectedExecutionException e) {
-            store.fail(tenant, id, "EXPORT_BUSY");
-            log.warn("cost_export_rejected tenant={} actor={} export={}", tenant, actor, id);
-        }
         log.info(
                 "cost_export_created tenant={} actor={} export={} snapshot={} rows={} year={}"
                         + " month={} scope={} city={}",
@@ -123,7 +132,17 @@ public class CostDashboardExportService {
                 c.filter().month(),
                 c.filter().scope(),
                 c.filter().city());
-        return status(id);
+        try {
+            executor.execute(() -> {
+                try { generate(tenant, actor, id, c, rows); }
+                finally { admission.release(); }
+            });
+
+        } catch (RejectedExecutionException e) {
+            store.fail(tenant, id, "EXPORT_BUSY");
+            throw new CostDashboardFailure("EXPORT_BUSY", 429, "费用导出繁忙，请稍后重试");
+        }
+        return id;
     }
 
     private void generate(
@@ -159,7 +178,7 @@ public class CostDashboardExportService {
     }
 
     public CostDashboardExportView status(String id) {
-        var task = authorized(id);
+        var task = authorized(id, false);
         return new CostDashboardExportView(
                 id,
                 task.status(),
@@ -171,7 +190,7 @@ public class CostDashboardExportService {
     }
 
     public byte[] download(String id) {
-        var task = authorized(id);
+        var task = authorized(id, true);
         if (!"READY".equals(task.status()) || task.content() == null)
             throw new CostDashboardFailure("COST_EXPORT_NOT_READY", 409, "导出尚未完成");
         log.info(
@@ -185,25 +204,27 @@ public class CostDashboardExportService {
     }
 
     public void cancel(String id) {
-        var task = authorized(id);
+        var task = authorized(id, false);
         store.cancel(task.tenant(), task.actor(), id);
         log.info(
                 "cost_export_cancel tenant={} actor={} export={}", task.tenant(), task.actor(), id);
     }
 
-    private CostExportStore.Task authorized(String id) {
+    private CostExportStore.Task authorized(String id, boolean content) {
         UUID.fromString(id);
         var a = access.current();
         requireExport(a);
-        var task =
-                store.find(a.actor().tenantId().toString(), a.actor().principalId().toString(), id);
+        String tenant = a.actor().tenantId().toString();
+        String owner = a.actor().principalId().toString();
+        var task = content ? store.find(tenant, owner, id) : store.metadata(tenant, owner, id);
         if (task == null)
             throw new BusinessException(ErrorCode.NOT_FOUND, "导出任务不存在或无权限", List.of());
         if (task.createdAt().isBefore(clock.instant().minus(Duration.ofHours(24))))
             throw CostDashboardFailure.expired();
         var c = service.context(json.readValue(task.filterJson(), CostDashboardQuery.class));
-        requireExportRows(c.access(), service.matching(c));
-        if (!task.authorizationHash().equals(fingerprint(c.access().hash(), service.matching(c))))
+        var rows = service.matching(c);
+        requireExportRows(c.access(), rows);
+        if (!task.authorizationHash().equals(fingerprint(c.access().hash(), rows)))
             throw new AuthorizationDeniedException("导出数据权限已变化，请重新导出");
         return task;
     }
@@ -335,6 +356,8 @@ public class CostDashboardExportService {
     }
 
     private static void append(StringBuilder out, String... cells) {
+        if (out.length() > 16 * 1024 * 1024 || Thread.currentThread().isInterrupted())
+            throw new IllegalArgumentException("费用明细文件过大或已中断，请缩小筛选范围");
         out.append(
                         Arrays.stream(cells)
                                 .map(CostDashboardExportService::cell)

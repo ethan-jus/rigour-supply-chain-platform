@@ -49,15 +49,17 @@ final class CancelledSourceReceiptQuery {
                 + " AND deleted=0 GROUP BY tenant_id,customer_id) customer"
                 + " ON customer.tenant_id=r.tenant_id AND customer.customer_id=r.customer_id WHERE "+where;
         args.addFirst(tenant);
-        long count=jdbc.queryForObject("SELECT COUNT(*)"+from,Long.class,args.toArray());
+        var snapshot=RegisterPage.snapshot();
+        java.util.function.LongSupplier readCount=()->jdbc.queryForObject("SELECT COUNT(*)"+from,Long.class,args.toArray());
+        long count=snapshot==null?readCount.getAsLong():snapshot.count("cancelled",readCount);
         String sort=switch(c.sortBy()==null?"":c.sortBy()) {
             case "createdTime", "syncedAt" -> "NULL";
             default -> "r.occurred_at";
         };
         String direction="asc".equalsIgnoreCase(c.sortDirection())?" ASC":" DESC";
-        var pageArgs=new ArrayList<>(args);pageArgs.add(begin+step);
+        var pageArgs=new ArrayList<>(args);pageArgs.add(snapshot==null?begin+step:step);pageArgs.add(snapshot==null?0:snapshot.sourceOffset);
         var source=jdbc.query("SELECT r.*,customer.customer_name,customer.customer_code"+from
-                +" ORDER BY "+sort+direction+",r.receipt_no,r.connector_id LIMIT ?",(rs,n)->new OrderRegisterPaymentView(
+                +" ORDER BY "+sort+direction+",r.receipt_no,r.connector_id LIMIT ? OFFSET ?",(rs,n)->new OrderRegisterPaymentView(
                 null,rs.getString("receipt_no"),rs.getString("receipt_no"),null,
                 rs.getString("source_order_no"),rs.getString("source_order_no"),
                 rs.getObject("customer_id",Long.class),rs.getString("customer_code"),rs.getString("customer_name"),
@@ -75,8 +77,12 @@ final class CancelledSourceReceiptQuery {
         },dates);
         rows.sort(order.thenComparing(OrderRegisterPaymentView::id,Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(OrderRegisterPaymentView::paymentNo));
-        return new OrderRegisterPage<>(business.total()+count,begin,step,
-                rows.stream().skip(begin).limit(step).toList(),business.totals(),business.coverage());
+        var result=rows.stream().skip(snapshot==null?begin:0).limit(step).toList();
+        if(snapshot!=null){
+            // Each input is already ordered. Only advance the rows emitted from each input.
+            for(var item:result)if(item.id()==null)snapshot.sourceOffset++;else snapshot.businessOffset++;
+        }
+        return new OrderRegisterPage<>(business.total()+count,begin,step,result,business.totals(),business.coverage());
     }
 
     private static boolean present(String value){return value!=null&&!value.isBlank();}

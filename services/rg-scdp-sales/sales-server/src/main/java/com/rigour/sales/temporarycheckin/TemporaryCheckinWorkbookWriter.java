@@ -49,7 +49,7 @@ class TemporaryCheckinWorkbookWriter {
             List<TemporaryCheckinStatisticsRepository.DailyAttendance> daily,
             Map<UUID,TemporaryCheckinEvidenceRepository.EvidenceView> evidence,
             Map<UUID,Long> photos,String criteria,TemporaryCheckinRiskWorkbookEvidence risk) {
-        try(SXSSFWorkbook workbook=new SXSSFWorkbook(100);ByteArrayOutputStream bytes=new ByteArrayOutputStream()) {
+        try(SXSSFWorkbook workbook=new SXSSFWorkbook(100);ByteArrayOutputStream bytes=new WorkbookBuffer()) {
             workbook.setCompressTempFiles(true);
             Styles styles=new Styles(workbook);
             Sheet summary=sheet(workbook,"每日销售汇总",DAILY,new int[]{14,14,18,14,16,16,23,23,16},criteria,
@@ -83,6 +83,14 @@ class TemporaryCheckinWorkbookWriter {
             workbook.write(bytes);
             return bytes.toByteArray();
         } catch(IOException error) { throw new IllegalStateException("Excel导出失败，请重试",error); }
+    }
+
+    private static final class WorkbookBuffer extends ByteArrayOutputStream {
+        private void reserve(int size) {
+            if (size > 32 * 1024 * 1024 - count) throw TemporaryCheckinException.badRequest("文件超过 32 MiB，请缩小导出范围");
+        }
+        @Override public void write(int b) {reserve(1);super.write(b);}
+        @Override public void write(byte[] b,int offset,int size) {reserve(size);super.write(b,offset,size);}
     }
 
     private static Object[] riskCells(TemporaryCheckinRiskModels.SubmissionSummary item,Map<String,Long> deviceMatches,String rulesVersion) {

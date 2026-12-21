@@ -513,6 +513,26 @@ class FieldworkReportServiceTest {
         }
     }
 
+    @Test void exportIntersectsGrantsOnceAndBatchesTheFrozenResult() throws Exception {
+        bind(Set.of("sales:visit-record:read", "sales:visit-record:export"));
+        var limited = new SalesManagementDirectory.Access(false, Set.of("A"));
+        when(scope.resolve(any(), eq("sales:visit-record:export"))).thenReturn(limited);
+        var input = java.util.stream.IntStream.rangeClosed(1, 201)
+                .mapToObj(n -> visit(a, "A", n, "门店" + n, null, 0, 0, 0)).toList();
+        when(facts.exportVisits(tenant, day, day, limited, null)).thenReturn(input);
+        var sink = mock(FieldworkReportService.LedgerSink.class);
+        var query = new FieldworkReportService.ExportQuery(day,day,null,null,null,false,null,null,null,null,
+                null,"date",false,null,false,false,false);
+        service.export(query, sink);
+        verify(sink).start(201);
+        verify(sink).batch(argThat(list -> list.size()==200),anyMap(),anyMap(),anyMap());
+        verify(sink).batch(argThat(list -> list.size()==1),anyMap(),anyMap(),anyMap());
+        verify(facts).exportVisits(tenant, day, day, limited, null);
+        verify(facts,never()).visits(any(),any(),any(),any(),any());
+        bind(Set.of("sales:visit-record:read"));
+        assertThatThrownBy(() -> service.export(query, sink)).isInstanceOf(AuthorizationDeniedException.class);
+    }
+
     @Test void ledgerFiltersPersonalVisitHistoryBeforeCountingAndPaging() {
         var first = visit(a, "A", 1, "同一门店", null, 0, 0, 0);
         var again = visit(a, "A", 2, "同一门店", null, 0, 0, 0);

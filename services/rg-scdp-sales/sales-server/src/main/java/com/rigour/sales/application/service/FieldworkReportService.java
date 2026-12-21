@@ -679,6 +679,29 @@ public class FieldworkReportService {
     public Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
             boolean descendants, String keyword, String assessment, String origin, UUID visitId,
             String employeeCode, int page, int size, String sort, Boolean ascending, VisitType visitType) {
+        return ledger(from,to,person,city,department,descendants,keyword,assessment,origin,visitId,
+                employeeCode,page,size,sort,ascending,visitType,null);
+    }
+
+    public record ExportQuery(LocalDate from,LocalDate to,UUID person,String city,String departmentId,
+            Boolean includeDescendants,String keyword,String assessment,String origin,UUID visitId,
+            String employeeCode,String sort,Boolean ascending,VisitType visitType,Boolean images,Boolean map,Boolean audio) {}
+
+    interface LedgerSink {
+        void check();
+        void start(int total);
+        void batch(List<Visit> items,Map<UUID,VisitFact> details,Map<UUID,StoreVisitCounts> counts,Map<UUID,String> regions);
+    }
+
+    void export(ExportQuery q,LedgerSink sink) {
+        ledger(q.from(),q.to(),q.person(),q.city(),q.departmentId(),Boolean.TRUE.equals(q.includeDescendants()),
+                q.keyword(),q.assessment(),q.origin(),q.visitId(),q.employeeCode(),1,200,
+                blank(q.sort())?"date":q.sort(),q.ascending(),q.visitType(),sink);
+    }
+
+    private Ledger ledger(LocalDate from, LocalDate to, UUID person, String city, String department,
+            boolean descendants, String keyword, String assessment, String origin, UUID visitId,
+            String employeeCode, int page, int size, String sort, Boolean ascending, VisitType visitType, LedgerSink sink) {
         boolean byStore = "store".equals(sort);
         var order = byStore ? ledgerOrder("date", false) : ledgerOrder(sort, ascending);
         var storeGroups = new TreeMap<String, List<Visit>>();
@@ -694,15 +717,19 @@ public class FieldworkReportService {
             throw new RequestValidationException("拜访来源无效");
         boolean voiceReview = "VOICE_ONLY".equals(assessment);
         var recordsScope = access(caller, SalesManagementScope.VISIT_RECORD_READ);
+        if(sink!=null) recordsScope=recordsScope.intersect(access(caller,"sales:visit-record:export"));
         var scope = voiceReview ? recordsScope.intersect(access(caller, "sales:risk:read")) : recordsScope;
         int measured = 0, over30 = 0, over50 = 0, over70 = 0;
-        var rows = facts.visits(tenant, from, to, scope, null);
+        var rows = sink==null ? facts.visits(tenant, from, to, scope, null)
+                : facts.exportVisits(tenant,from,to,scope,person);
+        if (sink!=null) sink.check();
         var cities = new TreeSet<String>();
         var visibleDepartments = new HashSet<String>();
         var people = new LinkedHashMap<String, String>();
         var typeCounts = new HashMap<UUID, StoreVisitCounts>();
         if (visitType != null) {
             for (int start = 0; start < rows.size(); start += 200) {
+                if(sink!=null)sink.check();
                 var batch = rows.subList(start, Math.min(rows.size(), start + 200));
                 typeCounts.putAll(facts.storeVisitCounts(tenant, scope, batch.stream().map(v -> v.visit().id()).toList()));
             }
@@ -715,6 +742,7 @@ public class FieldworkReportService {
         String term = Objects.toString(keyword, "").strip().toLowerCase(Locale.ROOT);
         var sources = sources(tenant, to == null ? LocalDate.ofInstant(now, ZONE) : to, now, List.of(), rows);
         for (var day : byDay.entrySet()) {
+            if(sink!=null)sink.check();
             var orgs =
                     organizations(
                             tenant,
@@ -785,6 +813,19 @@ public class FieldworkReportService {
                     .forEachOrdered(result::addAll);
         } else {
             result.sort(order);
+        }
+        // Freeze the sorted selection once. Subsequent batches never rerun the interactive ledger.
+        if(sink!=null){
+            sink.start(result.size());
+            Map<UUID,VisitFact> details=rows.stream().collect(Collectors.toMap(row->row.visit().id(),Function.identity()));
+            for(int offset=0;offset<result.size();offset+=200){
+                sink.check();
+                var batch=result.subList(offset,Math.min(offset+200,result.size()));
+                var ids=batch.stream().map(Visit::id).toList();
+                var counts=visitType==null?facts.storeVisitCounts(tenant,scope,ids):typeCounts;
+                sink.batch(batch,details,counts,storeRegions(tenant,ids.stream().map(details::get).toList(),batch));
+            }
+            return null;
         }
         var items = page(result, page, size);
         return new Ledger(

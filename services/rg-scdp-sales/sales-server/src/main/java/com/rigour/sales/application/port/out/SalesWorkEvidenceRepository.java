@@ -23,6 +23,10 @@ public interface SalesWorkEvidenceRepository {
 
     List<PhotoEvidenceRow> findStorefrontPhotos(UUID tenantId, UUID visitId);
 
+    default List<PhotoEvidenceRow> exportPhotos(UUID tenant, List<UUID> visits) {
+        return visits.stream().flatMap(id -> findStorefrontPhotos(tenant,id).stream().limit(1)).toList();
+    }
+
     record PhotoEvidenceRow(
             UUID id, UUID visitId, String clientEvidenceId, String evidenceRole,
             String captureSource, Instant capturedAt, String objectKey, String mediaType,

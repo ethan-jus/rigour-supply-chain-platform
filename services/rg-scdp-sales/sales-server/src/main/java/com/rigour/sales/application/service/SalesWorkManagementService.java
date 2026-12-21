@@ -216,8 +216,22 @@ public class SalesWorkManagementService {
                 .filter(item -> evidenceId.equals(item.id()))
                 .findFirst()
                 .orElseThrow(() -> invalid("照片证据不存在"));
+        return readEvidencePhoto(caller, photo);
+    }
+
+    // The batch index is internal. Re-check visit and CRM access before each private object read.
+    EvidenceContent exportEvidencePhoto(SalesWorkEvidenceRepository.PhotoEvidenceRow photo) {
+        CallerIdentity caller = SalesWorkContextService.requireTenantCaller();
+        requireReviewTarget(caller, photo.visitId(), "sales:evidence:sensitive:read");
+        return readEvidencePhoto(caller, photo);
+    }
+
+    private EvidenceContent readEvidencePhoto(CallerIdentity caller, SalesWorkEvidenceRepository.PhotoEvidenceRow photo) {
+        UUID visitId = photo.visitId(), evidenceId = photo.id();
         try (var input = fileStorage.open(caller.tenantId().toString(), photo.objectKey())) {
-            byte[] bytes = input.readAllBytes();
+            if (photo.objectSizeBytes() < 1 || photo.objectSizeBytes() >= Integer.MAX_VALUE)
+                throw invalid("照片登记大小异常");
+            byte[] bytes = input.readNBytes((int) photo.objectSizeBytes() + 1);
             if (bytes.length != photo.objectSizeBytes() || !sha256Hex(bytes).equals(photo.contentHash())) {
                 throw new IllegalStateException("门头照对象与登记事实不一致");
             }

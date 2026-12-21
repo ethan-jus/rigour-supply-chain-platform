@@ -60,6 +60,11 @@ public interface FieldworkFacts {
 
     Optional<VisitContent> visitContent(UUID tenant, SalesManagementDirectory.Access scope, UUID visitId);
 
+    default List<VisitFact> exportVisits(UUID tenant, LocalDate from, LocalDate to,
+            SalesManagementDirectory.Access scope, UUID profile) {
+        return visits(tenant,from,to,scope,profile);
+    }
+
     List<VisitFact> visits(
             UUID tenant,
             LocalDate from,

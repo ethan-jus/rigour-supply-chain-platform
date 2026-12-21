@@ -21,6 +21,7 @@
         <module>shared/shared-outbox</module>
         <module>shared/shared-cache</module>
         <module>shared/shared-file</module>
+        <module>shared/shared-export</module>
         <module>platform/rigour-platform-starter</module>
         <module>services/rg-scdp-gateway</module>
         <module>services/rg-scdp-iam</module>
@@ -201,6 +202,11 @@
             <dependency>
                 <groupId>com.rigour</groupId>
                 <artifactId>shared-file</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.rigour</groupId>
+                <artifactId>shared-export</artifactId>
                 <version>${project.version}</version>
             </dependency>
         </dependencies>
