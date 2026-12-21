@@ -1,4 +1,5 @@
 import datetime as dt
+import json
 import unittest
 from unittest.mock import Mock
 from decimal import Decimal
@@ -137,6 +138,26 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(self.result()["issues"][0]["kind"], "回款归属")
         self.data["payments"][0]["performance_department"] = None
         self.assertEqual(self.result()["review_payments"], ["FR.1"])
+
+    def test_confirmed_reversals_preserve_face_value_and_only_net_matched_cash(self):
+        self.order["AccountPaid"] = "5.00"
+        for i, net in enumerate(["5.00", "0.00"], 1):
+            ref, red = f"FR.{i}", f"RED.{i}"
+            for key, value, kind in [(ref, Decimal(net)+3, "Offline"), (red, 3, "Refund_Red_Reversal")]:
+                self.src["confirmed"][key] = dict(OrdersNum=DOC, Amount=str(value), ReceiptsDate=DAY, TypeId=kind)
+            fields = dict(order_id=1, payment_no=ref, source_document_no=ref, paid_amount=Decimal(net),
+                          payment_status_code="CHECKED")
+            self.data["payments"].append(dict(id=i, deleted=0, performance_department=10,
+                                             reversals=json.dumps({red: "3.00"}), **fields))
+            self.data["cash"].append(dict(payment_id=i, reference_no=ref, region_code="sub", performance_department_id=10,
+                                          cash_at=dt.datetime(2026, 12, 12), **fields))
+        result = self.result()
+        self.assertFalse(result["issues"])
+        totals = result["regions"]["本月"]["深圳战区"]
+        self.assertEqual(totals["来源已确认"], 500)
+        self.assertEqual(totals["来源当期已确认凭证票面"], 1100)
+        self.src["confirmed"]["RED.1"]["Amount"] = "4"
+        self.assertIn("退款红冲", {issue["kind"] for issue in self.result()["issues"]})
 
     def test_same_region_department_mismatch_only_refreshes_bi(self):
         self.data["board"][0]["performance_department_id"] = 40

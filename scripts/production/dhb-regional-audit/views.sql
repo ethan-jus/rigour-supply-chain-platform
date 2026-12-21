@@ -42,6 +42,10 @@ WHERE tenant_id=@TENANT AND connector_id=@CONNECTOR AND object_type IN ('RECEIPT
 CREATE OR REPLACE VIEW manual AS SELECT source_object_type,source_id FROM rigour_integration.integration_manual_resolution WHERE tenant_id=UUID_TO_BIN(@TENANT) AND connector_id=UUID_TO_BIN(@CONNECTOR) AND status='ACTIVE';
 
 CREATE OR REPLACE VIEW payments AS SELECT p.id,p.order_id,p.payment_no,p.source_document_no,p.paid_amount,p.payment_status_code,p.deleted,
+ (SELECT JSON_OBJECTAGG(x.reversal_no,CAST(x.reversed_amount AS CHAR))
+    FROM rigour_order.order_dhb_receipt_reversal x
+   WHERE x.tenant_id=@TENANT AND x.connector_id=@CONNECTOR AND x.payment_id=p.id AND x.order_id=p.order_id
+     AND x.receipt_no=p.source_document_no COLLATE utf8mb4_general_ci) reversals,
  CASE WHEN p.deleted=1 THEN p.payment_owner_department_id END archived_department,
  CASE WHEN NULLIF(TRIM(p.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(p.payment_owner_code),'') IS NOT NULL
  THEN (SELECT IF(COUNT(*)=1,MIN(h.department_id),NULL) FROM rigour_hr.hr_employee_assignment h

@@ -353,12 +353,32 @@ def compare(src, data, policy, today):
             return parts
         return {next(iter(parts)) if len(parts) == 1 else UNKNOWN: amount}
 
+    # 仅采用已入账、绑定到此收款且在本批来源中能逐张确认的红冲。原凭证仍按票面汇总。
+    reductions = {}
+    for row in recorded.values():
+        if not row.get("reversals"):
+            continue
+        ref = row["source_document_no"]
+        original = src["confirmed"].get(ref)
+        entries = json.loads(row["reversals"])
+        delta = sum(cents(v) for v in entries.values())
+        if (not original or not entries or matched.get(original["OrdersNum"]) != row["order_id"]
+                or row["payment_status_code"] != "CHECKED"
+                or cents(original["Amount"]) != cents(row["paid_amount"]) + delta
+                or any(not (red := src["confirmed"].get(key)) or red["TypeId"] != "Refund_Red_Reversal"
+                       or red["OrdersNum"] != original["OrdersNum"] or cents(red["Amount"]) != cents(value)
+                       for key, value in entries.items())):
+            issue(ref, "退款红冲", "已核销的红冲与本批来源或原收款不一致，请核对")
+            continue
+        reductions[ref] = delta
+
     flows = defaultdict(list)
     for ref, voucher in src["confirmed"].items():
         no, day = voucher["OrdersNum"], receipt_day(voucher)
         if voucher["TypeId"] == "Refund_Red_Reversal":
             continue
-        amount = cents(voucher["Amount"])
+        gross = cents(voucher["Amount"])
+        amount = gross - reductions.get(ref, 0)
         distribution = split(ref, "CHECKED", amount)
         region = next(iter(distribution)) if len(distribution) == 1 else UNKNOWN
         parts = sorted(allocations[ref])
@@ -377,7 +397,10 @@ def compare(src, data, policy, today):
         if verified and not parts and ref not in pending and len(archived[ref]) == 1:
             distribution = {next(iter(archived[ref])): amount}
         for dep, value in distribution.items():
-            flows[no].append((day, value, dep))
+            if value:
+                flows[no].append((day, value, dep))
+        face = split(ref, "CHECKED", gross) if ref in reductions else distribution
+        for dep, value in face.items():
             total("来源当期已确认凭证票面", dep, day, value)
         if sum(a for _, _, a in parts) == amount and all(n == target and d == day for n, d, _ in parts):
             continue
