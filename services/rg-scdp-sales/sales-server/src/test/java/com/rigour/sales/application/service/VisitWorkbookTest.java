@@ -70,6 +70,10 @@ class VisitWorkbookTest {
     }
 
     private void fixture(int n) {
+        fixture(n, false);
+    }
+
+    private void fixture(int n, boolean open) {
         doAnswer(
                         call -> {
                             LedgerSink sink = call.getArgument(1);
@@ -88,7 +92,7 @@ class VisitWorkbookTest {
                                                     null,
                                                     "DONE",
                                                     Instant.EPOCH,
-                                                    Instant.EPOCH.plusSeconds(600),
+                                                    open ? null : Instant.EPOCH.plusSeconds(600),
                                                     null,
                                                     null,
                                                     null,
@@ -184,6 +188,21 @@ class VisitWorkbookTest {
     }
 
     @Test
+    void unclosedVisitIsLabelledWithoutReadingPhoto() throws Exception {
+        fixture(1, true);
+        var bytes = new ByteArrayOutputStream();
+        writer.generate(query(true), progress, bytes);
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
+            assertNotNull(zip.getNextEntry());
+            try (var book = new XSSFWorkbook(new ByteArrayInputStream(zip.readAllBytes()))) {
+                assertEquals(
+                        "未签退，暂不可查看", book.getSheetAt(0).getRow(1).getCell(12).getStringCellValue());
+            }
+        }
+        verifyNoInteractions(photos);
+    }
+
+    @Test
     void imageArchiveSplitsAndEmbedsVerifiedThumbnail() throws Exception {
         fixture(501);
         var png = new ByteArrayOutputStream();
@@ -212,10 +231,7 @@ class VisitWorkbookTest {
                                                         null,
                                                         null))
                                         : List.of());
-        when(photos.exportEvidencePhoto(any()))
-                .thenReturn(
-                        new SalesWorkManagementService.EvidenceContent(
-                                "image/png", png.toByteArray()));
+        when(photos.exportEvidencePhoto(any())).thenReturn(png.toByteArray());
         var bytes = new ByteArrayOutputStream();
         writer.generate(query(true), progress, bytes);
         try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {

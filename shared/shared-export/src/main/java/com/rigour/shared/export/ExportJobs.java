@@ -40,17 +40,19 @@ public final class ExportJobs implements AutoCloseable {
     private final Semaphore submitting = new Semaphore(2);
     private final Semaphore downloads = new Semaphore(2);
     private final Path directory;
-    private final BooleanSupplier enabled, imagesEnabled;
+    private final BooleanSupplier enabled, imagesEnabled, databaseAvailable;
 
     public ExportJobs(ExportCapacity capacity, Path directory, BooleanSupplier enabled) {
-        this(capacity, directory, enabled, () -> true);
+        this(capacity, directory, enabled, () -> true, () -> true);
     }
 
     public ExportJobs(
             ExportCapacity capacity,
             Path directory,
             BooleanSupplier enabled,
-            BooleanSupplier imagesEnabled) {
+            BooleanSupplier imagesEnabled,
+            BooleanSupplier databaseAvailable) {
+        this.databaseAvailable = databaseAvailable;
         this.imagesEnabled = imagesEnabled;
         this.capacity = capacity;
         this.directory = directory;
@@ -104,6 +106,7 @@ public final class ExportJobs implements AutoCloseable {
         volatile Runnable pending;
         volatile Path path;
         long deadline, nextCheck;
+        int remainingPauses = 40;
         boolean images;
 
         Job(String name, Object query, Supplier<?> policy, Object stamp) {
@@ -132,12 +135,37 @@ public final class ExportJobs implements AutoCloseable {
                 throw new CancellationException();
             if (System.nanoTime() - nextCheck >= 0) {
                 nextCheck = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
-                if (images && !imagesEnabled.getAsBoolean())
-                    throw new RequestValidationException("含图导出暂时停用，请使用标准明细");
-                checkResources();
+                awaitResources();
             }
             if (System.nanoTime() - deadline > 0)
                 throw new RequestValidationException("导出超时，请缩小范围");
+        }
+
+        // Never wait on a servlet thread. Bound both individual stalls and total time
+        // spent yielding inside an order snapshot transaction.
+        void awaitResources() {
+            for (int attempt = 0; ; attempt++) {
+                if (cancelled || Thread.currentThread().isInterrupted())
+                    throw new CancellationException();
+                if (System.nanoTime() - deadline > 0)
+                    throw new RequestValidationException("导出超时，请缩小范围");
+                if (images && !imagesEnabled.getAsBoolean())
+                    throw new RequestValidationException("含图导出暂时停用，请使用标准明细");
+                String reason = pressure();
+                if (reason == null) return;
+                if (attempt == 0) LOG.info("export_paused id={} reason={}", id, reason);
+                if (attempt >= 15 || remainingPauses == 0) {
+                    LOG.warn("export_overloaded id={} reason={}", id, reason);
+                    throw new RequestValidationException("当前负载较高，请稍后重试");
+                }
+                remainingPauses--;
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException();
+                }
+            }
         }
 
         @Override
@@ -154,7 +182,7 @@ public final class ExportJobs implements AutoCloseable {
                 throw new RequestValidationException("任务行数不一致，请重新导出");
             done = n;
             total = count;
-            checkResources();
+            awaitResources();
         }
 
         synchronized void finish(String result, String reason) {
@@ -225,10 +253,15 @@ public final class ExportJobs implements AutoCloseable {
         }
     }
 
-    private void checkResources() {
+    private String pressure() {
+        if (!enabled.getAsBoolean()) throw new RequestValidationException("导出暂时停用，请稍后重试");
         Runtime rt = Runtime.getRuntime();
-        if (!enabled.getAsBoolean() || rt.totalMemory() - rt.freeMemory() > rt.maxMemory() * 0.90)
-            throw new RequestValidationException("当前负载较高，请稍后重试");
+        if (rt.totalMemory() - rt.freeMemory() > rt.maxMemory() * 0.90) return "heap";
+        return databaseAvailable.getAsBoolean() ? null : "database_pool";
+    }
+
+    private void checkResources() {
+        if (pressure() != null) throw new RequestValidationException("当前负载较高，请稍后重试");
     }
 
     private void run(Job job, boolean images, Writer writer) {
@@ -246,7 +279,7 @@ public final class ExportJobs implements AutoCloseable {
                                     + (images ? 180 : 50) * MIB
                             > 2 * 1024 * MIB)
                 throw new RequestValidationException("导出存储空间不足，请稍后再试");
-            checkResources();
+            job.awaitResources();
             ExportCapacity.Lease lease = null;
             for (int i = 0; i < 120 && lease == null; i++) {
                 job.check();

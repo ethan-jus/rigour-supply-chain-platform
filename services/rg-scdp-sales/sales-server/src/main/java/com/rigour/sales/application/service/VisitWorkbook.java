@@ -277,6 +277,7 @@ public class VisitWorkbook {
             }
             if (images && v.hasStorefrontPhoto()) {
                 if (!photos.allows(v.employee())) r.getCell(12).setCellValue("无权限");
+                else if (v.departed() == null) r.getCell(12).setCellValue("未签退，暂不可查看");
                 else if (photo == null) r.getCell(12).setCellValue("照片不可用");
                 else addPhoto(r, photo);
                 if (r.getCell(12).getCellType() != CellType.BLANK) unavailablePhotos++;
@@ -301,12 +302,12 @@ public class VisitWorkbook {
             long wait = nextPhoto - System.nanoTime();
             if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait);
             check();
-            nextPhoto = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(250);
+            nextPhoto = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(350);
             byte[] thumbnail;
             try {
                 // Keep the same CRM ownership, city-manager, evidence and audit checks as
                 // interactive reads.
-                thumbnail = VisitThumbnail.render(management.exportEvidencePhoto(photo).bytes());
+                thumbnail = VisitThumbnail.render(management.exportEvidencePhoto(photo));
             } catch (AuthorizationDeniedException denied) {
                 row.getCell(12).setCellValue("无权限");
                 return;

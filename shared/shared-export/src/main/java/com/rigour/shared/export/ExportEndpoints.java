@@ -41,9 +41,9 @@ public abstract class ExportEndpoints {
                         () ->
                                 redis != null
                                         && env.getProperty(
-                                                "rigour.export.enabled", Boolean.class, true)
-                                        && idleCapacity(database),
-                        () -> env.getProperty("rigour.export.images-enabled", Boolean.class, true));
+                                                "rigour.export.enabled", Boolean.class, true),
+                        () -> env.getProperty("rigour.export.images-enabled", Boolean.class, true),
+                        () -> idleCapacity(database));
     }
 
     private static boolean idleCapacity(javax.sql.DataSource database) {

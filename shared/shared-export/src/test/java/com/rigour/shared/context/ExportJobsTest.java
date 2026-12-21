@@ -63,6 +63,53 @@ class ExportJobsTest {
     }
 
     @Test
+    void temporaryPoolPressurePausesWorkerButDoesNotLoseRows() throws Exception {
+        jobs.close();
+        var stalls = new AtomicInteger();
+        jobs =
+                new ExportJobs(
+                        capacity,
+                        directory,
+                        () -> true,
+                        () -> true,
+                        () -> stalls.getAndDecrement() <= 0);
+        var job =
+                jobs.submit(
+                        "a",
+                        "q",
+                        false,
+                        () -> true,
+                        (p, out) -> {
+                            out.write(1);
+                            stalls.set(2);
+                            p.update(1, 1);
+                        });
+        assertEquals(1, await(job.id(), "READY").bytes());
+        assertTrue(stalls.get() < 0);
+    }
+
+    @Test
+    void persistentPoolPressureFailsClosedAndRejectsNewWork() throws Exception {
+        jobs.close();
+        var busy = new java.util.concurrent.atomic.AtomicBoolean();
+        jobs = new ExportJobs(capacity, directory, () -> true, () -> true, () -> !busy.get());
+        var job =
+                jobs.submit(
+                        "a",
+                        "q",
+                        false,
+                        () -> true,
+                        (p, out) -> {
+                            busy.set(true);
+                            p.update(1, 1);
+                        });
+        assertTrue(await(job.id(), "FAILED").message().contains("负载"));
+        assertThrows(
+                RequestValidationException.class,
+                () -> jobs.submit("b", "q", false, () -> true, (p, out) -> fail()));
+    }
+
+    @Test
     void ownerScopeAndReauthorization() throws Exception {
         var policy = new AtomicInteger(1);
         var job =

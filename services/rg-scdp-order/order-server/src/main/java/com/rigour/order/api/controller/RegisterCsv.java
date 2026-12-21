@@ -79,7 +79,15 @@ final class RegisterCsv {
             if (id != null && !ids.add(id)) throw new RequestValidationException("查询结果重复，请重新导出");
             line(values.apply(item));
         }
-        if (progress != null) progress.update(offset + page.items().size(), total);
+        if (progress != null) {
+            int next = offset + page.items().size();
+            if (next < total) {
+                // Leave a gap between database batches for interactive queries.
+                java.util.concurrent.locks.LockSupport.parkNanos(
+                        java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(100));
+            }
+            progress.update(next, total);
+        }
     }
 
     private void write(String text) {
