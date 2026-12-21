@@ -71,12 +71,40 @@ public class JdbcAppRoleStore implements AppRoleStore {
         return all(a).stream().filter(r -> !r.protectedRole()).toList();
     }
 
+    // 读取完整的角色定义（包括停用角色和暂时关闭的功能），避免停用后转授或移除保护。
+    MemberAssignmentPolicy assignmentPolicy(Actor actor) {
+        var definitions = new HashMap<UUID, MemberAssignmentPolicy.Definition>();
+        jdbc.query("""
+                SELECT r.id,r.role_code,r.status,r.protected_role,r.admin_only_assignment,r.data_scope_mode,
+                       COALESCE(n.permission_code,res.permission_code) permission_code
+                  FROM iam_app_role r
+                  LEFT JOIN iam_app_role_grant g ON g.tenant_id=r.tenant_id AND g.application_id=r.application_id AND g.role_id=r.id
+                  LEFT JOIN iam_app_menu_node n ON n.tenant_id=g.tenant_id AND n.application_id=g.application_id AND n.id=g.menu_node_id
+                  LEFT JOIN iam_resource res ON res.id=n.resource_id AND res.application_id=n.application_id
+                 WHERE r.tenant_id=? AND r.application_id=? AND r.deleted_at IS NULL
+                """, (org.springframework.jdbc.core.RowCallbackHandler) row -> {
+            UUID id = UuidBinaryCodec.decode(row.getBytes("id"));
+            var previous = definitions.get(id);
+            boolean management = MemberAssignmentPolicy.managementPermission(row.getString("permission_code"));
+            if (previous == null || management && !previous.management())
+                definitions.put(id, new MemberAssignmentPolicy.Definition(row.getString("role_code"),
+                        "ACTIVE".equals(row.getString("status")), row.getBoolean("protected_role"), management,
+                        row.getBoolean("admin_only_assignment"), "MANAGED".equals(row.getString("data_scope_mode"))));
+        }, tenant(actor), app());
+        boolean admin = protectedAdministrator(actor)
+                || JdbcAppSettingsStore.managementPermissions(settings.permissions(actor));
+        return new MemberAssignmentPolicy(actor.principalId(), admin, definitions);
+    }
+
     public List<Role> all(Actor a) {
+        var policy = assignmentPolicy(a);
         return jdbc.query(
                 "SELECT * FROM iam_app_role WHERE tenant_id=? AND application_id=? AND deleted_at"
                         + " IS NULL ORDER BY protected_role DESC,role_name,id",
                 (r, n) -> {
                     UUID id = UuidBinaryCodec.decode(r.getBytes("id"));
+                    if (!policy.definitions().containsKey(id))
+                        throw new StateConflictException("角色已变化，请刷新");
                     var scope =
                             new RoleDataScope(
                                     r.getString("data_scope_mode"),
@@ -104,7 +132,10 @@ public class JdbcAppRoleStore implements AppRoleStore {
                                     bin(id)),
                             grants(a, id),
                             rules(a, id, scope),
-                            scope);
+                            scope,
+                            r.getBoolean("admin_only_assignment"),
+                            policy.definitions().get(id).management(),
+                            policy.restricted(id));
                 },
                 tenant(a),
                 app());
@@ -207,6 +238,15 @@ public class JdbcAppRoleStore implements AppRoleStore {
                         throw new RequestValidationException("角色说明过长");
                     if (c.menuNodeIds() == null || c.rules() == null)
                         throw new RequestValidationException("请提交完整菜单授权和数据规则");
+                    boolean adminOnly = c.adminOnlyAssignment() == null
+                            ? old != null && old.adminOnlyAssignment() : c.adminOnlyAssignment();
+                    boolean protectionChanged = adminOnly != (old != null && old.adminOnlyAssignment());
+                    boolean management = settings.rows(a).stream().anyMatch(n -> c.menuNodeIds().contains(n.id())
+                            && MemberAssignmentPolicy.managementPermission(n.permissionCode()));
+                    if ((protectionChanged || management || (old != null && (old.managementRole() || old.adminOnlyAssignment())))
+                            && !assignmentPolicy(a).administrator())
+                        throw AppGrantDeniedException.assignment("仅管理员可维护受限角色");
+                    if (protectionChanged) settings.requirePermission(a, "supply:role:grant");
                     boolean scopeChanged =
                             !Objects.equals(old == null ? null : old.dataScope(), c.dataScope());
                     boolean grantsChanged =
@@ -215,6 +255,10 @@ public class JdbcAppRoleStore implements AppRoleStore {
                                             ? !c.menuNodeIds().isEmpty() || !c.rules().isEmpty()
                                             : !old.menuNodeIds().equals(c.menuNodeIds())
                                                     || !old.rules().equals(c.rules()));
+                    if (old != null && (grantsChanged || !old.status().equals(c.status()))
+                            && settings.count("SELECT COUNT(*) FROM iam_app_member_role WHERE tenant_id=? AND application_id=? AND user_id=? AND role_id=?",
+                                    tenant(a), app(), bin(a.principalId()), bin(id)) > 0)
+                        throw AppGrantDeniedException.assignment("不能修改本人已持有角色的权限或状态，请由其他管理员操作");
                     if (grantsChanged) {
                         settings.requirePermission(a, "supply:role:grant");
                         requireDelegable(a, c.menuNodeIds(), c.rules());
@@ -322,9 +366,9 @@ public class JdbcAppRoleStore implements AppRoleStore {
                                 bin(node));
                     if (c.dataScope() != null)
                         jdbc.update(
-                                "UPDATE iam_app_role SET data_scope_mode=?,data_scope_departments=?"
+                                "UPDATE iam_app_role SET admin_only_assignment=?,data_scope_mode=?,data_scope_departments=?"
                                     + " WHERE tenant_id=? AND application_id=? AND id=?",
-                                c.dataScope().mode(),
+                                adminOnly, c.dataScope().mode(),
                                 tools.jackson.databind.json.JsonMapper.builder()
                                         .build()
                                         .writeValueAsString(c.dataScope().departmentIds()),
@@ -345,6 +389,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                             old == null ? "ROLE_CREATE" : "ROLE_UPDATE",
                             target.toString(),
                             name
+                                    + "；仅管理员分配 " + (management || adminOnly)
                                     + "；功能 "
                                     + c.menuNodeIds().size()
                                     + " 项；数据规则 "
@@ -378,7 +423,7 @@ public class JdbcAppRoleStore implements AppRoleStore {
                 c.version(),
                 c.menuNodeIds(),
                 rules,
-                c.dataScope());
+                c.dataScope(), c.adminOnlyAssignment());
     }
 
     private static boolean grantsAction(Role role, ScopeRule rule, Map<UUID, Node> menus) {
@@ -634,6 +679,8 @@ public class JdbcAppRoleStore implements AppRoleStore {
                     settings.requirePermission(a, "supply:role:delete");
                     Role role = role(a, id);
                     if (role.protectedRole()) throw new RequestValidationException("不能删除受保护的恢复角色");
+                    if (assignmentPolicy(a).restricted(id))
+                        throw AppGrantDeniedException.assignment("仅管理员可删除受限角色");
                     if (role.version() != version) throw new StateConflictException("角色已修改，请刷新");
                     if (!"DISABLED".equals(role.status()))
                         throw new RequestValidationException("请先禁用角色，再解除用户关联后删除");

@@ -19,6 +19,10 @@ public final class AppGrantDeniedException extends AccessDeniedException {
                 "当前账号不能授予未拥有的功能：" + String.join("、", missing), missing);
     }
 
+    public static AppGrantDeniedException assignment(String reason) {
+        return new AppGrantDeniedException(reason, List.of());
+    }
+
     public static AppGrantDeniedException dataScope() {
         return new AppGrantDeniedException("待授予的数据范围超出当前账号的授权范围", List.of());
     }

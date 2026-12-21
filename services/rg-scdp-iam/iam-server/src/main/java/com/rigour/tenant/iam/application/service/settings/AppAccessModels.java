@@ -33,7 +33,17 @@ public final class AppAccessModels {
             int userCount,
             Set<UUID> menuNodeIds,
             List<ScopeRule> rules,
-            RoleDataScope dataScope) {
+            RoleDataScope dataScope,
+            boolean adminOnlyAssignment,
+            boolean managementRole,
+            boolean assignmentRestricted) {
+        public Role(UUID id, String code, String name, String description, String status,
+                    boolean protectedRole, long version, int userCount, Set<UUID> menuNodeIds,
+                    List<ScopeRule> rules, RoleDataScope dataScope) {
+            this(id, code, name, description, status, protectedRole, version, userCount,
+                    menuNodeIds, rules, dataScope, false, false, protectedRole);
+        }
+
         public Role(
                 UUID id,
                 String code,
@@ -68,7 +78,13 @@ public final class AppAccessModels {
             long version,
             Set<UUID> menuNodeIds,
             List<ScopeRule> rules,
-            RoleDataScope dataScope) {}
+            RoleDataScope dataScope,
+            Boolean adminOnlyAssignment) {
+        public RoleCommand(String code, String name, String description, String status, long version,
+                           Set<UUID> menuNodeIds, List<ScopeRule> rules, RoleDataScope dataScope) {
+            this(code, name, description, status, version, menuNodeIds, rules, dataScope, null);
+        }
+    }
 
     public record RoleImpact(
             UUID id,

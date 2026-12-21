@@ -7,7 +7,7 @@ import com.rigour.shared.core.exception.StateConflictException;
 import com.rigour.tenant.iam.application.port.out.*;
 import com.rigour.tenant.iam.application.port.out.AppEmployeeClient.Employee;
 import com.rigour.tenant.iam.application.service.management.ManagementModels.Actor;
-import com.rigour.tenant.iam.application.service.settings.AppAccessModels.Role;
+import com.rigour.tenant.iam.application.service.settings.AppGrantDeniedException;
 import com.rigour.tenant.iam.application.service.settings.AppMemberModels.*;
 import com.rigour.tenant.iam.infrastructure.persistence.UuidBinaryCodec;
 
@@ -101,7 +101,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 .orElseThrow(() -> new RequestValidationException("供应链用户不存在"));
     }
 
-    private Member view(Actor a, Raw r, Employee employee) {
+    private Member view(Actor a, Raw r, Employee employee, MemberAssignmentPolicy policy) {
         List<Assignment> assigned = assignments(a, r.id());
         String reason =
                 !"ACTIVE".equals(r.globalStatus())
@@ -136,7 +136,8 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 auditActor(a, r.id(), true),
                 r.createdTime(),
                 auditActor(a, r.id(), false),
-                r.updatedTime());
+                r.updatedTime(),
+                "PROTECTED".equals(r.kind()) || policy.locked(r.id(), assigned) || platformAccount(a, r.id()));
     }
 
     private static String displayName(Raw account, Employee employee) {
@@ -166,22 +167,13 @@ public class JdbcAppMemberStore implements AppMemberStore {
         return found.isEmpty() ? null : found.getFirst();
     }
 
-    private Member view(Actor a, UUID id) {
-        Raw r = raw(a, id);
-        return view(
-                a,
-                r,
-                r.employeeCode() == null
-                        ? null
-                        : employees.employee(a.tenantId(), r.employeeCode()));
-    }
-
     @Override
     public Page members(Actor a, String keyword, int page, int size, Long departmentId,
             UUID roleId, String employeeName, String positionName) {
         settings.requirePermission(a, "supply:user:read");
         if (page < 1 || size < 1 || size > 100 || page > 100000)
             throw new RequestValidationException("分页参数无效");
+        var policy = roles.assignmentPolicy(a);
         String filter = keyword == null ? "" : keyword.strip();
         if (filter.length() > 128) throw new RequestValidationException("搜索词过长");
         String suffix = " AND (u.username LIKE ? OR b.employee_code LIKE ?)";
@@ -236,7 +228,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                     matched.stream()
                             .skip((long) (page - 1) * size)
                             .limit(size)
-                            .map(row -> view(a, row, identities.get(row.employeeCode())))
+                            .map(row -> view(a, row, identities.get(row.employeeCode()), policy))
                             .toList(),
                     matched.size(),
                     page,
@@ -263,7 +255,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                                 r,
                                                 r.employeeCode() == null
                                                         ? null
-                                                        : identities.get(r.employeeCode())))
+                                                        : identities.get(r.employeeCode()), policy))
                         .toList(),
                 total,
                 page,
@@ -278,7 +270,9 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 "SELECT u.id,u.username,u.status FROM iam_user u WHERE u.tenant_id=? AND"
                     + " u.deleted_at IS NULL AND u.status='ACTIVE' AND u.username LIKE ? AND NOT"
                     + " EXISTS(SELECT 1 FROM iam_app_member m WHERE m.tenant_id=u.tenant_id AND"
-                    + " m.user_id=u.id AND m.application_id=? AND m.deleted_at IS NULL) ORDER BY"
+                    + " m.user_id=u.id AND m.application_id=? AND m.deleted_at IS NULL)"
+                    + " AND NOT EXISTS(SELECT 1 FROM iam_user_role ur WHERE ur.tenant_id=u.tenant_id"
+                    + " AND ur.user_id=u.id AND ur.status='ACTIVE' AND (ur.effective_to IS NULL OR ur.effective_to>UTC_TIMESTAMP(6))) ORDER BY"
                     + " u.username LIMIT 100",
                 (r, n) ->
                         new Account(
@@ -324,8 +318,10 @@ public class JdbcAppMemberStore implements AppMemberStore {
                     }
                     if (old != null && !old.status().equals(c.status()))
                         settings.requirePermission(a, "supply:user:disable");
-                    if (old != null && "DISABLED".equals(c.status())) requireNotSelf(a, old.id());
+                    var policy = roles.assignmentPolicy(a);
                     List<Assignment> previous = old == null ? List.of() : assignments(a, id);
+                    UUID existing = old == null ? c.existingUserId() : id;
+                    if (existing != null) checkTarget(a, policy, existing, previous);
                     boolean grantChanged =
                             (old != null
                                             && !"ACTIVE".equals(old.status())
@@ -334,8 +330,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                     || old == null
                                     || !previous.equals(c.roles());
                     if (grantChanged) settings.requirePermission(a, "supply:user:assign-role");
-                    validateAssignments(
-                            a, c.roles(), "ACTIVE".equals(c.status()), grantChanged, employee);
+                    if (grantChanged) policy.checkRoles(c.roles(), "ACTIVE".equals(c.status()), employee);
 
                     UUID target = id;
                     if (target == null) {
@@ -451,7 +446,8 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                 old == null ? "首次开通供应链" : c.bindingReason(),
                                 bin(a.principalId()));
                     }
-                    persistAssignments(a, target, c.roles());
+                    if (grantChanged) persistAssignments(a, target, c.roles());
+                    auditRoles(a, target, policy, previous, c.roles());
                     settings.requireManagementEntry(a);
                     settings.bump(a);
                     settings.audit(
@@ -464,7 +460,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                     + c.roles().size()
                                     + " 个"
                                     + (bindingChanged ? "；已核验员工身份" : ""));
-                    return view(a, raw(a, target), employee);
+                    return view(a, raw(a, target), employee, policy);
                 });
     }
 
@@ -482,6 +478,27 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                 + " ('ACTIVE','LOCKED') AND deleted_at IS NULL",
                         tenant(a))
                 >= limits.getFirst()) throw new StateConflictException("登录账号数量已达到订阅上限");
+    }
+
+    private boolean platformAccount(Actor a, UUID id) {
+        return settings.count("SELECT COUNT(*) FROM iam_user_role WHERE tenant_id=? AND user_id=?"
+                + " AND status='ACTIVE' AND (effective_to IS NULL OR effective_to>UTC_TIMESTAMP(6))",
+                tenant(a), bin(id)) > 0;
+    }
+
+    private void checkTarget(Actor a, MemberAssignmentPolicy policy, UUID id, List<Assignment> assigned) {
+        policy.checkTarget(id, assigned);
+        if (platformAccount(a, id))
+            throw AppGrantDeniedException.assignment("该账号具有平台授权，请在统一账号管理中处理");
+    }
+
+    private void auditRoles(Actor a, UUID target, MemberAssignmentPolicy policy,
+                            List<Assignment> previous, List<Assignment> next) {
+        // 逐项记录，避免批量操作时角色清单超出审计摘要长度。
+        for (var item : previous) if (!next.contains(item))
+            settings.audit(a, "MEMBER_ROLE_REMOVE", target.toString(), policy.definitions().get(item.roleId()).code());
+        for (var item : next) if (!previous.contains(item))
+            settings.audit(a, "MEMBER_ROLE_ADD", target.toString(), policy.definitions().get(item.roleId()).code());
     }
 
     private void editable(Raw r, long version) {
@@ -503,32 +520,6 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 bin(user));
     }
 
-    private void validateAssignments(
-            Actor a,
-            List<Assignment> next,
-            boolean active,
-            boolean delegation,
-            Employee targetEmployee) {
-        if (next == null || next.size() > 50 || (active && next.isEmpty()))
-            throw new RequestValidationException("启用用户至少选择一个有效角色，最多 50 个角色");
-        Set<UUID> seen = new HashSet<>();
-        for (Assignment assignment : next) {
-            if (assignment == null
-                    || !seen.add(assignment.roleId())
-                    || assignment.parameters() == null)
-                throw new RequestValidationException("角色分配重复或参数无效");
-            Role role = roles.role(a, assignment.roleId());
-            if (!"ACTIVE".equals(role.status()) || role.protectedRole())
-                throw new RequestValidationException("请选择有效普通角色");
-            if (delegation) {
-                roles.requireDelegable(a, role.menuNodeIds(), role.rules());
-                roles.requireCurrentDepartmentDelegable(a, targetEmployee, role.rules());
-            }
-            if (!assignment.parameters().isEmpty())
-                throw new RequestValidationException("数据范围请在角色中统一设置");
-        }
-    }
-
     /** CURRENT 在每位员工身上解析不同，必须按 HR 当前任职比较，而非比较模板文本。 */
     static void requireCurrentDepartmentWithin(
             Employee actor, Employee target, boolean descendants) {
@@ -544,11 +535,6 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 && target.departmentAncestorIds() != null
                 && target.departmentAncestorIds().contains(actor.departmentId())) return;
         throw new AccessDeniedException("目标员工当前部门超出可授予边界");
-    }
-
-    private static void requireNotSelf(Actor actor, UUID target) {
-        if (actor.principalId().equals(target))
-            throw new RequestValidationException("不能禁用或删除当前登录的供应链账号");
     }
 
     private void persistAssignments(Actor a, UUID user, List<Assignment> next) {
@@ -584,7 +570,9 @@ public class JdbcAppMemberStore implements AppMemberStore {
                     settings.requirePermission(a, "supply:user:disable");
                     Raw old = raw(a, id);
                     editable(old, c.version());
-                    if ("DISABLED".equals(c.status())) requireNotSelf(a, id);
+                    var policy = roles.assignmentPolicy(a);
+                    var current = assignments(a, id);
+                    checkTarget(a, policy, id, current);
                     if (!Set.of("ACTIVE", "DISABLED").contains(c.status()))
                         throw new RequestValidationException("状态无效");
                     if ("ACTIVE".equals(c.status())) {
@@ -592,7 +580,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                         Employee employee = employees.employee(a.tenantId(), old.employeeCode());
                         if (!employee.usable() || employee.accessVersion() != old.accessVersion())
                             throw new RequestValidationException("员工状态已变化，请编辑用户重新核验授权");
-                        validateAssignments(a, assignments(a, id), true, true, employee);
+                        policy.checkRoles(current, true, employee);
                     }
                     jdbc.update(
                             "UPDATE iam_app_member SET"
@@ -616,9 +604,12 @@ public class JdbcAppMemberStore implements AppMemberStore {
                     settings.requirePermission(a, "supply:user:delete");
                     Raw old = raw(a, id);
                     editable(old, version);
-                    requireNotSelf(a, id);
+                    var policy = roles.assignmentPolicy(a);
+                    var current = assignments(a, id);
+                    checkTarget(a, policy, id, current);
                     if (!"DISABLED".equals(old.status()))
                         throw new RequestValidationException("请先禁用供应链用户");
+                    auditRoles(a, id, policy, current, List.of());
                     SupplyAccountDeletion.delete(jdbc, a.tenantId(), settings.applicationId(), id);
                     settings.requireManagementEntry(a);
                     settings.bump(a);
@@ -644,12 +635,14 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 });
     }
 
-    private void validateBatch(Actor a, BatchCommand c, boolean checkVersion) {
+    private MemberAssignmentPolicy validateBatch(Actor a, BatchCommand c, boolean checkVersion) {
         if (c == null
                 || c.members() == null
                 || c.members().isEmpty()
                 || c.members().size() > 100
-                || c.roles() == null
+                || c.roles() == null || c.roles().size() > 50
+                || c.members().stream().anyMatch(m -> m == null || m.id() == null)
+                || c.mode() == null
                 || !Set.of("APPEND", "REMOVE", "REPLACE").contains(c.mode()))
             throw new RequestValidationException("批量分配最多 100 人，模式必须为追加、移除或替换");
         if (c.members().stream().map(VersionedMember::id).distinct().count() != c.members().size())
@@ -663,17 +656,25 @@ public class JdbcAppMemberStore implements AppMemberStore {
                                 app())
                         != c.applicationVersion())
             throw new StateConflictException("授权配置已变化，请重新预览");
+        var policy = roles.assignmentPolicy(a);
+        Set<UUID> requested = new HashSet<>();
+        for (var item : c.roles()) {
+            if (item == null || item.roleId() == null || item.parameters() == null || !item.parameters().isEmpty()
+                    || !requested.add(item.roleId())) throw new RequestValidationException("角色分配重复或参数无效");
+            if (policy.restricted(item.roleId())) throw AppGrantDeniedException.assignment("所选角色不可分配或移除");
+        }
         for (var member : c.members()) {
             Raw r = raw(a, member.id());
             editable(r, member.version());
-            List<Assignment> next = merge(assignments(a, r.id()), c.roles(), c.mode());
-            validateAssignments(
-                    a,
-                    next,
-                    "ACTIVE".equals(r.status()),
-                    true,
-                    employees.employee(a.tenantId(), r.employeeCode()));
+            var current = assignments(a, r.id());
+            checkTarget(a, policy, r.id(), current);
+            List<Assignment> next = merge(current, c.roles(), c.mode());
+            var employee = employees.employee(a.tenantId(), r.employeeCode());
+            if ("ACTIVE".equals(r.status()) && (!employee.usable() || employee.accessVersion() != r.accessVersion()))
+                throw new RequestValidationException("员工状态已变化，请编辑用户重新核验授权");
+            policy.checkRoles(next, "ACTIVE".equals(r.status()), employee);
         }
+        return policy;
     }
 
     private static List<Assignment> merge(
@@ -692,15 +693,15 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 status -> {
                     settings.lock(a);
                     settings.requirePermission(a, "supply:user:assign-role");
-                    validateBatch(a, c, true);
+                    var policy = validateBatch(a, c, true);
                     for (var member :
                             c.members().stream()
                                     .sorted(Comparator.comparing(x -> x.id().toString()))
                                     .toList()) {
-                        persistAssignments(
-                                a,
-                                member.id(),
-                                merge(assignments(a, member.id()), c.roles(), c.mode()));
+                        var previous = assignments(a, member.id());
+                        var next = merge(previous, c.roles(), c.mode());
+                        persistAssignments(a, member.id(), next);
+                        auditRoles(a, member.id(), policy, previous, next);
                         jdbc.update(
                                 "UPDATE iam_app_member SET"
                                     + " version=version+1,security_version=security_version+1,updated_at=UTC_TIMESTAMP(6)"
@@ -728,6 +729,7 @@ public class JdbcAppMemberStore implements AppMemberStore {
                 status -> {
                     settings.lock(a);
                     settings.requirePermission(a, "supply:user:reset-password");
+                    checkTarget(a, roles.assignmentPolicy(a), id, assignments(a, id));
                     editable(raw(a, id), c.version());
                     int changed =
                             jdbc.update(

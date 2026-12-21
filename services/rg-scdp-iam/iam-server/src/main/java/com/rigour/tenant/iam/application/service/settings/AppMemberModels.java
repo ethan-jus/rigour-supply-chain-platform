@@ -27,7 +27,8 @@ public final class AppMemberModels {
             String createdByName,
             java.time.Instant createdTime,
             String updatedByName,
-            java.time.Instant updatedTime) {}
+            java.time.Instant updatedTime,
+            boolean managementLocked) {}
 
     public record Page(List<Member> items, long total, int page, int pageSize) {}
 
