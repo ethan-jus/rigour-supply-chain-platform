@@ -14,10 +14,14 @@ public class WecomStaffQuery implements com.rigour.hr.application.port.WecomStaf
     private final JdbcTemplate db;
     public WecomStaffQuery(JdbcTemplate db) { this.db = db; }
 
+    // An assignment is evidence about one employee, never a source of extra cursor rows.
+    private static final String ASSIGNED = """
+            EXISTS (SELECT 1 FROM hr_employee_assignment a
+                WHERE a.tenant_id=e.tenant_id AND a.employee_code=e.employee_code
+                  AND a.department_id=d.id AND a.effective_to IS NULL AND a.effective_from<=UTC_TIMESTAMP(6))
+            """;
     private static final String ACTIVE = """
             FROM hr_employee e JOIN hr_department d ON d.tenant_id=e.tenant_id AND d.id=e.department_id
-            LEFT JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id AND a.employee_code=e.employee_code
-                AND a.department_id=d.id AND a.effective_to IS NULL AND a.effective_from<=UTC_TIMESTAMP(6)
             WHERE e.tenant_id=? AND d.id=? AND e.deleted=0 AND e.employment_status='ACTIVE'
               AND d.deleted=0 AND d.status_code='ACTIVE'
               AND (e.entry_date IS NULL OR e.entry_date<=UTC_TIMESTAMP(6))
@@ -39,8 +43,8 @@ public class WecomStaffQuery implements com.rigour.hr.application.port.WecomStaf
         if (after<0 || after>0 && expected==null) throw conflict();
         long version=check(tenant,department,expected);
         var rows=db.query("""
-                SELECT e.id,e.employee_code,e.employee_name,d.id,d.department_name,e.revision,a.id IS NOT NULL
-                """+ACTIVE+" AND e.id>? ORDER BY e.id LIMIT 101",
+                SELECT e.id,e.employee_code,e.employee_name,d.id,d.department_name,e.revision,
+                """+ASSIGNED+ACTIVE+" AND e.id>? ORDER BY e.id LIMIT 101",
                 (r,n)->new Staff(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getLong(6),r.getBoolean(7)),
                 tenant,department,after);
         boolean end=rows.size()<=100;
@@ -59,7 +63,7 @@ public class WecomStaffQuery implements com.rigour.hr.application.port.WecomStaf
             args.add(id);
         }
         Map<String,String> numbers=new HashMap<>();
-        db.query("SELECT e.id,e.revision,e.mobile "+ACTIVE+" AND a.id IS NOT NULL AND e.id IN ("+
+        db.query("SELECT e.id,e.revision,e.mobile "+ACTIVE+" AND "+ASSIGNED+" AND e.id IN ("+
                 String.join(",",Collections.nCopies(args.size()-2,"?"))+")",r->{
             if (!Objects.equals(request.revisions().get(r.getString(1)),r.getLong(2))) throw conflict();
             numbers.put(r.getString(1),Objects.toString(r.getString(3),""));

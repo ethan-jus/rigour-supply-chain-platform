@@ -81,9 +81,7 @@ public final class HttpWecomSources implements ScopeSources {
                     var response=HTTP.send(req.build(),HttpResponse.BodyHandlers.ofByteArray());
                     if (response.statusCode()==200) {
                         var json=JSON.readTree(response.body());
-                        int code=json.path("errcode").asInt(-1);
-                        if (code==0 || code==60111 && path.equals("user/getuserid")) return json;
-                        if (code!=45009 && code!=45011) throw new Failure("WECOM_REJECTED");
+                        if (!retry(path,json)) return json;
                     }
                     if (attempt<2) Thread.sleep(300L << attempt);
                 } catch (InterruptedException ex) {
@@ -93,22 +91,56 @@ public final class HttpWecomSources implements ScopeSources {
             }
             throw new Failure("RETRY_EXHAUSTED");
         }
+        static boolean retry(String path,JsonNode json) {
+            var code=json.path("errcode");
+            if (!code.isIntegralNumber()) throw new Failure("WECOM_REJECTED");
+            return switch(code.toString()) {
+                case "0" -> false;
+                case "60111" -> {
+                    if (!"user/getuserid".equals(path)) throw new Failure("WECOM_REJECTED");
+                    yield false;
+                }
+                case "45009","45011" -> true;
+                default -> throw new Failure("WECOM_REJECTED");
+            };
+        }
+        private static String numberId(JsonNode node) {
+            String value=node.isIntegralNumber()?node.toString():node.isString()?node.asString():"";
+            if (!value.matches("0|[1-9][0-9]{0,18}")) throw new Failure("INVALID_DIRECTORY");
+            return value;
+        }
+        private static String account(JsonNode node) {
+            if (!node.isString() || !ScopeConfig.identifier(node.asString())) throw new Failure("INVALID_DIRECTORY");
+            return node.asString();
+        }
         private static Set<String> ids(JsonNode array,String field) {
             if (!array.isArray()) throw new Failure("INCOMPLETE_DIRECTORY");
             Set<String> values=new TreeSet<>();
             for (var item:array) {
-                String id=(field==null ? item : item.path(field)).asString("");
-                if (!ScopeConfig.identifier(id) || !values.add(id)) throw new Failure("INVALID_DIRECTORY");
+                String id=field==null ? numberId(item) : account(field.isEmpty()?item:item.path(field));
+                if (!values.add(id)) throw new Failure("INVALID_DIRECTORY");
             }
             return values;
         }
+        private static void checkApp(Domain domain,JsonNode app) {
+            if (!domain.agentId().equals(numberId(app.path("agentid"))) || app.path("close").asInt(-1)!=0)
+                throw new Failure("APP_DISABLED");
+        }
         @Override public Roster roster() {
             var app=call("agent/get",Map.of("agentid",domain.agentId()),null);
-            if (!domain.agentId().equals(app.path("agentid").asString("")) || app.path("close").asInt(-1)!=0)
-                throw new Failure("APP_DISABLED");
-            var departments=call("department/list",Map.of(),null).path("department");
+            checkApp(domain,app);
+            return parseRoster(domain,app,call("department/list",Map.of(),null).path("department"),
+                    call("user/simplelist",Map.of("department_id",domain.partyId(),"fetch_child","0"),null).path("userlist"),
+                    call("externalcontact/get_follow_user_list",Map.of(),null).path("follow_user"));
+        }
+        static Roster parseRoster(Domain domain,JsonNode app,JsonNode departments,JsonNode users,JsonNode contacts) {
+            checkApp(domain,app);
+            if (!departments.isArray()) throw new Failure("INCOMPLETE_DIRECTORY");
             var parents=new HashMap<String,String>();
-            for (var item:departments) parents.put(item.path("id").asString(),item.path("parentid").asString());
+            for (var item:departments) {
+                if (parents.put(numberId(item.path("id")),numberId(item.path("parentid")))!=null)
+                    throw new Failure("INVALID_DIRECTORY");
+            }
             var permitted=app.path("allow_partys").path("partyid");
             var allowed=permitted.isArray()?ids(permitted,null):Set.<String>of();
             var direct=app.path("allow_userinfos").path("user");
@@ -119,25 +151,25 @@ public final class HttpWecomSources implements ScopeSources {
                 if (!parents.containsKey(id) || !seen.add(id)) throw new Failure("DEPARTMENT_UNKNOWN");
                 if (allowed.contains(id)) { inherited=true; break; }
             }
-            var members=ids(call("user/simplelist",Map.of("department_id",domain.partyId(),"fetch_child","0"),null)
-                    .path("userlist"),"userid");
+            var members=ids(users,"userid");
             if (inherited) visible.addAll(members);
             visible.retainAll(members);
-            var followers=ids(call("externalcontact/get_follow_user_list",Map.of(),null).path("follow_user"),null);
+            var followers=ids(contacts,"");
             followers.retainAll(members);
             if (members.isEmpty() || followers.isEmpty()) throw new Failure("EMPTY_DIRECTORY");
             return new Roster(true,members,visible,followers);
         }
         @Override public String lookup(String phone) {
-            var result=call("user/getuserid",Map.of(),phone);
-            if (result.path("errcode").asInt(-1)==60111) return null;
-            String id=result.path("userid").asString("");
-            if (!ScopeConfig.identifier(id)) throw new Failure("INVALID_DIRECTORY");
-            return id;
+            return parseLookup(call("user/getuserid",Map.of(),phone));
+        }
+        static String parseLookup(JsonNode result) {
+            return result.path("errcode").asInt(-1)==60111 ? null : account(result.path("userid"));
         }
         @Override public User user(String id) {
-            var u=call("user/get",Map.of("userid",id),null);
-            if (!id.equals(u.path("userid").asString(""))) throw new Failure("ACCOUNT_MISMATCH");
+            return parseUser(domain,id,call("user/get",Map.of("userid",id),null));
+        }
+        static User parseUser(Domain domain,String id,JsonNode u) {
+            if (!id.equals(account(u.path("userid")))) throw new Failure("ACCOUNT_MISMATCH");
             return new User(id,u.path("name").asString(""),u.path("status").asInt(-1)==1,
                     ids(u.path("department"),null).contains(domain.partyId()));
         }

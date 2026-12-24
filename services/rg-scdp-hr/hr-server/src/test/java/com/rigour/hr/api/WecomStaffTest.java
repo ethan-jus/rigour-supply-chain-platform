@@ -31,7 +31,7 @@ class WecomStaffTest {
         }
     }
 
-    @Test void verifiesOnlyRequestedActiveAssignments() {
+    @Test void verifiesOnlyRequestedActiveAssignments() throws Exception {
 
         String url=System.getenv("WECOM_TEST_HR");
         if (url!=null && !url.matches("jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/wecom_scope_test_[a-f0-9]+"))
@@ -63,6 +63,26 @@ class WecomStaffTest {
             assertThat(q.numbers("t",cmd).toString()).doesNotContain("13800000000");
             assertThatThrownBy(()->q.numbers("other",cmd)).isInstanceOf(RuntimeException.class);
             assertThatThrownBy(()->q.staff("t","10",0,2L)).isInstanceOf(RuntimeException.class);
+            // The actual schema rejects two open assignments. Shadow only this connection with
+            // unconstrained synthetic data to verify paging even if an upstream import duplicates rows.
+            String copy="INSERT INTO hr_employee_assignment(tenant_id,employee_code,department_id,"
+                    +"department_name_snapshot,position_code,position_name_snapshot,effective_from,actor_id) "
+                    +"VALUES('t','E',10,'销售部','P','销售',UTC_TIMESTAMP(6),'admin')";
+            assertThatThrownBy(()->db.update(copy)).isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+            try (var isolated=new org.springframework.jdbc.datasource.SingleConnectionDataSource(ds.getConnection(),true)) {
+                var fixture=new JdbcTemplate(isolated);
+                fixture.execute("CREATE TEMPORARY TABLE hr_employee_assignment AS "
+                        +"SELECT tenant_id,employee_code,department_id,department_name_snapshot,position_code,"
+                        +"position_name_snapshot,effective_from,effective_to,actor_id FROM hr_employee_assignment");
+                fixture.update(copy);
+                assertThat(fixture.queryForObject("SELECT COUNT(*) FROM hr_employee_assignment",Integer.class)).isEqualTo(2);
+                var reader=new WecomStaffQuery(fixture);
+                var once=reader.staff("t","10",0,null);
+                assertThat(once.complete()).isTrue();
+                assertThat(once.items()).containsExactly(page.items().getFirst());
+                assertThat(once.items().getFirst().assigned()).isTrue();
+                assertThat(reader.numbers("t",cmd).values()).containsOnlyKeys("101");
+            }
             db.update("UPDATE hr_employee SET leave_date=UTC_TIMESTAMP(6) WHERE id=101");
             assertThat(q.staff("t","10",0,null).items()).isEmpty();
             assertThatThrownBy(()->q.numbers("t",cmd)).isInstanceOf(RuntimeException.class);
