@@ -14,8 +14,14 @@ import org.springframework.stereotype.Service;
 @Service
 public class EventDispatcher {
     public interface NoticeClient {boolean send(Notice notice);}
-    public interface Consumer {Receipt deliver(Message message,String external);}
-    public record Receipt(UUID eventId,boolean committed,int retryAfterSeconds){}
+    public interface Consumer {
+        boolean enabled(Domain domain);
+        boolean refresh(Domain domain);
+        Receipt deliver(Domain domain,Message message,String external,UUID lease);
+    }
+    public record Receipt(UUID eventId,boolean committed,int retryAfterSeconds,String error){
+        public Receipt(UUID id,boolean committed,int delay){this(id,committed,delay,null);}
+    }
     private final EventConfig config;
     private final ScopeConfig scopes;
     private final EmployeeScopeService access;
@@ -30,10 +36,12 @@ public class EventDispatcher {
         this.envelope=envelope;this.notices=notices;this.consumer=consumer;
     }
     private int offset;
+    private boolean refreshFirst;
     @Scheduled(fixedDelay=1000)
     public void dispatch(){
         if(!config.isNotifyCrm())return;
         var budget=new HashSet<List<String>>();
+        refreshFirst=!refreshFirst;
         var reviews=new HashSet<List<String>>();
         var domains=new ArrayList<>(scopes.getDomains());
         if(domains.isEmpty())return;
@@ -47,12 +55,13 @@ public class EventDispatcher {
                     store.notified(n,ok);
                     if(!ok)LOG.warn("企微授权通知待重试");
                 }
-                if(!config.isConsume() || consumer.isEmpty() || !scopes.isDownstreamEnabled()
+                if(!config.isConsume() || consumer.isEmpty() || !consumer.get().enabled(d) || !scopes.isDownstreamEnabled()
                         || !budget.add(List.of(d.tenant(),d.corpId(),d.agentId())))continue;
                 if(reviews.add(List.of(d.tenant(),d.corpId(),d.agentId())))review(d);
+                if(refreshFirst && consumer.get().refresh(d))continue;
                 var l=store.claim(d,true);
                 if(l!=null)deliver(d,l);
-                else budget.remove(List.of(d.tenant(),d.corpId(),d.agentId()));
+                else if(refreshFirst || !consumer.get().refresh(d))budget.remove(List.of(d.tenant(),d.corpId(),d.agentId()));
             }catch(RuntimeException failed){LOG.warn("企微任务待恢复");}
         }
     }
@@ -97,8 +106,9 @@ public class EventDispatcher {
                     if(!store.owns(d,l))return;
                     var message=new Message(q,fenceKey(d.corpId(),d.agentId(),d.scopeId(),d.identityScope()),
                             l.id(),l.sequence(),Instant.ofEpochSecond(l.occurredAt()),l.change(),1,l.digest(),l.uncertain());
-                    var ack=consumer.get().deliver(message,data.externalId());
+                    var ack=consumer.get().deliver(d,message,data.externalId(),l.token());
                     if(!l.id().equals(ack.eventId()))result="INVALID_RECEIPT";
+                    else if(ack.error()!=null)result=ack.error();
                     else if(ack.committed())result="APPLIED";
                     else if(ack.retryAfterSeconds()>0){result="THROTTLED";delay=backoff(l.attempt(),ack.retryAfterSeconds());}
                 }else result="WAITING_CONSUMER";

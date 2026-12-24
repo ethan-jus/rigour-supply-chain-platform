@@ -11,6 +11,10 @@ import org.flywaydb.core.Flyway;
 import com.rigour.integration.infrastructure.persistence.migration.IntegrationV34MigrationResources;
 
 import java.util.*;
+import com.rigour.integration.api.v1.model.WecomDelta.*;
+import com.rigour.integration.api.v1.model.WecomDelivery.Message;
+import com.rigour.integration.api.v1.model.WecomScope.Request;
+import java.time.Instant;
 import static com.rigour.integration.application.service.wecom.ScopeModels.*;
 import com.rigour.integration.infrastructure.persistence.repository.*;
 import com.rigour.shared.core.exception.StateConflictException;
@@ -37,7 +41,7 @@ class WecomInboxTest {
             IntegrationV34MigrationResources.configure(upgrade);
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("40");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("41");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             var tenant=UUID.randomUUID();var actor=UUID.randomUUID();
@@ -135,15 +139,75 @@ class WecomInboxTest {
             for(int i=0;i<2;i++)tx.executeWithoutResult(t->store.associate(List.of(d),d,pending,b));
             assertThat(db.queryForObject("SELECT COUNT(*) FROM wecom_refresh_request",Long.class)).isOne();
             assertThat(store.claim(d,true)).isNull();
+            var journal=new JdbcDeltaStore(db,cipher);
+            var job=tx.execute(t->journal.claim(d));
+            assertThat(job.origin()).isEqualTo(pending.id());
+            assertThat(journal.claim(d)).isNull();
+            var subject=new Request(d.tenant(),d.corpId(),d.agentId(),d.scopeId(),d.identityScope(),"1","007A",b.generation(),b.revision());
+            var msg=new Message(subject,d.key(),job.id(),job.sequence(),Instant.ofEpochSecond(1),job.change(),1,job.evidence(),true);
+            var ticket=new DeltaStore.Ticket(msg,job.origin(),job.lease());
+            var fact=new CustomerFactV2("newext","名字",null,Instant.ofEpochSecond(1),new Notes("测试",null,null,null));
+            var before=journal.before(d,"newext");
+            assertThat(journal.owns(d,ticket)).isTrue();
+            var frozen=tx.execute(t->journal.freeze(d,ticket,before,fact,"K"));
+            assertThat(frozen).isNotNull();
+            assertThat(journal.pending(d,ticket)).isEqualTo(frozen);
+            assertThat(tx.execute(t->(Object)journal.freeze(d,ticket,before,fact,"K"))==null).isTrue();
+            assertThat(journal.before(d,"newext").version()).isOne();
+            journal.acknowledge(d,ticket);
+            tx.executeWithoutResult(t->journal.finish(d,job,"APPLIED",0));
+            assertThat(journal.owns(d,ticket)).isFalse();
+            assertThat(db.queryForObject("SELECT state FROM wecom_event_inbox WHERE event_id=?",String.class,job.origin().toString())).isEqualTo("BLOCKED");
+            // Two authorized employees read the same customer before either request completes.
+            db.update("""
+                    INSERT INTO wecom_scope_member(tenant_id,run_id,member_no,employee_id,employee_name,userid,
+                    binding_revision,visible,activated,follow_enabled,reason) VALUES(?,?,42,'2','乙','007B',1,1,1,1,'ALIGNED')
+                    """,d.tenant(),run2.toString());
+            db.update("""
+                    INSERT INTO wecom_employee_binding(tenant_id,binding_id,corp_id,userid,employee_id,revision,effective_from,
+                    actor_id,request_id,command_hash,run_id,evidence_type,evidence)
+                    VALUES(?,UUID(),'Corp','007B','2',1,UTC_TIMESTAMP(6),?,UUID(),'fixture',?,'TEST','fixture')
+                    """,d.tenant(),actor.toString(),run2.toString());
+            ingest.accept(event("parallel1","both"));
+            ingest.accept(new WecomCallback.Event("change_external_contact","edit_external_contact","007B","both",1,
+                    ScopeConfig.hash("parallel2"),ScopeConfig.hash("other"),true));
+            var aa=tx.execute(t->store.claim(d,true));
+            var bb=tx.execute(t->store.claim(d,true));
+            var user2=new Request(d.tenant(),d.corpId(),d.agentId(),d.scopeId(),d.identityScope(),"2","007B",b.generation(),1);
+            var slow=ticket(aa,subject,d,cipher);
+            var fast=ticket(bb,user2,d,cipher);
+            var oldRead=journal.before(d,"both");
+            var newRead=journal.before(d,"both");
+            var fresh=new CustomerFactV2("both","new","https://wx.qlogo.cn/current",Instant.ofEpochSecond(1),fact.notes());
+            var outdated=new CustomerFactV2("both","old","https://wx.qlogo.cn/old",Instant.ofEpochSecond(1),fact.notes());
+            var accepted=tx.execute(t->journal.freeze(d,fast,newRead,fresh,"K"));
+            var refused=tx.execute(t->journal.freeze(d,slow,oldRead,outdated,"K"));
+            assertThat(accepted.observationVersion()).isOne();
+            assertThat(refused).isNull();
+            assertThat(journal.pending(d,slow)).isNull();
+            assertThat(journal.pending(d,fast).fact().avatarUrl()).isEqualTo(fresh.avatarUrl());
+            tx.executeWithoutResult(t->store.finish(d,bb,"APPLIED",0,b.generation()));
+            tx.executeWithoutResult(t->store.finish(d,aa,"REFRESH_REQUIRED",0,b.generation()));
+            var recheck=tx.execute(t->journal.claim(d));
+            assertThat(recheck.origin()).isEqualTo(aa.id());
+            assertThat(recheck.id()).isNotEqualTo(aa.id());
+            tx.executeWithoutResult(t->journal.finish(d,recheck,"TEMPORARY",60));
+            assertThat(journal.claim(d)).isNull();
             ingest.accept(event("d","xyz"));
             var late=tx.execute(t->store.claim(d,true));
             assertThat(store.owns(d,late)).isTrue();
             ingest.accept(new WecomCallback.Event("change_contact","delete_user","007A",null,1,"delete","e",false));
             tx.executeWithoutResult(t->store.finish(d,late,"APPLIED",0,b.generation()));
-            assertThat(store.report(d,1,20,true,false,false).blocked()).isOne();
+            assertThat(store.report(d,1,20,true,false,false).blocked()).isEqualTo(2);
             assertThat(store.current(d,"007A").paused()).isTrue();
             assertThat(store.report(d,1,20,true,false,false).unresolved()).isEqualTo(2);
         }
+    }
+    private DeltaStore.Ticket ticket(EventStore.Lease lease,Request q,ScopeConfig.Domain d,EventEnvelope cipher){
+        var who=cipher.open(lease.keyVersion(),d.tenant()+lease.id()+lease.digest(),lease.ciphertext());
+        assertThat(who.userid()).isEqualTo(q.userid());
+        var m=new Message(q,d.key(),lease.id(),lease.sequence(),Instant.ofEpochSecond(1),lease.change(),1,lease.digest(),true);
+        return new DeltaStore.Ticket(m,lease.id(),lease.token());
     }
     private WecomCallback.Event event(String source,String external){
         return new WecomCallback.Event("change_external_contact","edit_external_contact","007A",external,1,

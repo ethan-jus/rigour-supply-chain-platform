@@ -54,13 +54,6 @@ public class JdbcWecomFence implements WecomFence {
         if(!expires.isAfter(Instant.now()) || db.queryForList("""
                 SELECT generation FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=? AND generation=? AND paused=0 FOR UPDATE
                 """,q.tenantId(),m.scopeKey(),q.generation()).size()!=1)throw rejected();
-        var prior=db.queryForList("""
-                SELECT command_hash FROM crm_wecom_delivery WHERE tenant_id=? AND scope_key=? AND event_id=? FOR UPDATE
-                """,String.class,q.tenantId(),m.scopeKey(),m.eventId().toString());
-        if(!prior.isEmpty()){
-            if(!prior.getFirst().equals(digest))throw rejected();
-            return;
-        }
         String key;
         try {
             key=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
@@ -75,6 +68,13 @@ public class JdbcWecomFence implements WecomFence {
                 INSERT INTO crm_wecom_grant VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at)
                 """,q.tenantId(),m.scopeKey(),key,q.generation(),q.bindingRevision(),LocalDateTime.ofInstant(expires,ZoneOffset.UTC));
         if(!expires.isAfter(Instant.now()))throw rejected();
+        var prior=db.queryForList("""
+                SELECT command_hash FROM crm_wecom_delivery WHERE tenant_id=? AND scope_key=? AND event_id=? FOR UPDATE
+                """,String.class,q.tenantId(),m.scopeKey(),m.eventId().toString());
+        if(!prior.isEmpty()){
+            if(!prior.getFirst().equals(digest))throw rejected();
+            return;
+        }
         operation.run();
         if(!expires.isAfter(Instant.now()))throw rejected();
         db.update("INSERT INTO crm_wecom_delivery VALUES(?,?,?,?,UTC_TIMESTAMP(6))",

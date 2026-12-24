@@ -114,6 +114,10 @@ public class JdbcEventStore implements EventStore {
                 """,tenant,key,id,hash(route.ref()),target==null?null:target.key(),e.source(),e.digest(),e.kind(),e.change(),e.time(),
                 emp,external,subject==null?0:subject.generation(),subject==null?0:subject.revision(),seq,sealed,route.wrappingVersion(),
                 e.uncertain(),error==null?"WAITING_CONSUMER":"BLOCKED",error);
+        if(e.external()!=null)db.update("""
+                INSERT INTO wecom_observation(tenant_id,identity_key,external_key,arrivals) VALUES(?,?,?,1)
+                ON DUPLICATE KEY UPDATE arrivals=arrivals+1
+                """,tenant,key,external);
         db.update("UPDATE wecom_event_stream SET high_seq=? WHERE tenant_id=? AND identity_key=? AND employee_key=?",seq,tenant,key,emp);
         if(System.currentTimeMillis()>=deadline)throw conflict();
     }
@@ -151,8 +155,8 @@ public class JdbcEventStore implements EventStore {
     }
     private void refresh(Domain d,UUID id,long generation,long revision){
         db.update("""
-                INSERT INTO wecom_refresh_request(tenant_id,event_id,generation,scope_key,binding_revision,job_id,state,created_at)
-                VALUES(?,?,?,?,?,?,'WAITING_CONSUMER',UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE job_id=job_id
+                INSERT INTO wecom_refresh_request(tenant_id,event_id,generation,scope_key,binding_revision,job_id,state,created_at,next_attempt_at)
+                VALUES(?,?,?,?,?,?,'WAITING_CONSUMER',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE job_id=job_id
                 """,d.tenant(),id.toString(),generation,d.key(),revision,UUID.randomUUID().toString());
     }
     @Override public Lease claim(Domain d,boolean ready){

@@ -11,6 +11,8 @@ import org.flywaydb.core.Flyway;
 import com.rigour.integration.api.v1.model.WecomScope.Request;
 import static com.rigour.integration.api.v1.model.WecomDelivery.*;
 import java.time.Instant;
+import com.rigour.integration.api.v1.model.WecomDelta.*;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.*;
 
@@ -39,7 +41,7 @@ class WecomFenceTest {
 
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("56");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("57");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             String tenant=UUID.randomUUID().toString();
@@ -69,6 +71,68 @@ class WecomFenceTest {
             tx.executeWithoutResult(t->store.pause(new Notice(tenant,key,5,true)));
             assertThat(db.queryForObject("SELECT paused FROM crm_wecom_fence",Boolean.class)).isFalse();
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delivery",Long.class)).isOne();
+            delta(db,tx,tenant,key,store);
         }
+    }
+
+    private static Command command(String tenant,String key,String employee,String ext,long version,long start,String avatar,Notes notes){
+        var q=new Request(tenant,"Corp","1","xa","scope",employee,"user"+employee,7,1);
+        var m=new Message(q,key,UUID.randomUUID(),version,Instant.now(),"edit_external_contact",1,"a".repeat(64),false);
+        var fact=new CustomerFactV2(ext,"昵称"+version,avatar,Instant.ofEpochSecond(start),notes);
+        return new Command(m,m.eventId(),UUID.randomUUID(),"销售"+employee,version,version,Instant.now(),fact.presence(),"FOLLOW_USER",fact);
+    }
+    private void delta(JdbcTemplate db,TransactionTemplate tx,String tenant,String key,JdbcWecomFence fence){
+        var json=new ObjectMapper();
+        var env=new MockEnvironment().withProperty("WECOM_DETAIL_KEK_A",Base64.getEncoder().encodeToString(new byte[32]))
+                .withProperty("WECOM_DETAIL_KEK_B",Base64.getEncoder().encodeToString(new byte[32]));
+        var store=new JdbcWecomDeltaStore(db,fence,env,"A",Optional.empty());
+        var rotated=new JdbcWecomDeltaStore(db,fence,env,"B",Optional.empty());
+        var expires=Instant.now().plusSeconds(29);
+        String identity=JdbcWecomDeltaStore.hash(json.writeValueAsString(List.of("scope","00Ab")));
+        db.update("INSERT INTO crm_wecom_identity(id,tenant_id,identity_key,display_name,created_at) VALUES(11,?,?,'旧昵称',UTC_TIMESTAMP(6))",
+                tenant,identity);
+        var notes=new Notes("甲店 000000","说明",List.of("000000"),List.of(new Tag("id","组","名称",1)));
+        var empty=new Notes(null,null,null,null);
+        String url="https://wx.qlogo.cn/test";
+        var first=command(tenant,key,"1","00Ab",1,100,url,notes);
+        assertThatThrownBy(()->tx.executeWithoutResult(t->{store.apply(first,expires,"one");throw new IllegalStateException("rollback");}))
+                .hasMessage("rollback");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delta_receipt",Long.class)).isZero();
+        for(int i=0;i<2;i++){
+            var ack=tx.execute(t->store.apply(first,expires,"one"));
+            assertThat(ack.refreshId()).isEqualTo(first.refreshId());
+        }
+        assertThatThrownBy(()->tx.execute(t->store.apply(first,expires,"other"))).isInstanceOf(StateConflictException.class);
+        var second=command(tenant,key,"2","00Ab",2,120,null,new Notes("乙店",null,null,null));
+        tx.executeWithoutResult(t->store.apply(second,expires,"two"));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_identity",Long.class)).isOne();
+        assertThat(db.queryForObject("SELECT avatar_url FROM crm_wecom_identity WHERE id=11",String.class)).isEqualTo(url);
+        assertThat(db.queryForObject("SELECT avatar_version FROM crm_wecom_identity WHERE id=11",Long.class)).isOne();
+        assertThat(db.queryForObject("SELECT external_userid FROM crm_wecom_identity WHERE id=11",String.class)).isEqualTo("00Ab");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE active=1",Integer.class)).isEqualTo(2);
+        var third=command(tenant,key,"1","00Ab",3,100,null,new Notes(null,null,null,List.of()));
+        tx.executeWithoutResult(t->rotated.apply(third,expires,"three"));
+        String aad=json.writeValueAsString(List.of(tenant,key,identity,"1",100));
+        var data=db.queryForObject("SELECT ciphertext FROM crm_wecom_relation_detail WHERE employee_id='1'",byte[].class);
+        assertThat(new String(data,java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("甲店","000000");
+        assertThat(rotated.open("B",aad,data)).isEqualTo(new Notes("甲店 000000","说明",List.of("000000"),List.of()));
+        assertThatThrownBy(()->rotated.open("B",aad+"different",data)).hasMessage("KEY_UNAVAILABLE");
+        var stale=command(tenant,key,"2","00Ab",2,120,"https://wx.qlogo.cn/late",empty);
+        assertThatThrownBy(()->tx.execute(t->store.apply(stale,expires,"late"))).isInstanceOf(StateConflictException.class);
+        var again=command(tenant,key,"1","00Ab",4,200,url+"2",empty);
+        tx.executeWithoutResult(t->store.apply(again,expires,"four"));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE active=0",Long.class)).isOne();
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE acquisition=1",Long.class)).isZero();
+        assertThat(db.queryForObject("SELECT avatar_url FROM crm_wecom_identity WHERE id=11",String.class)).isEqualTo(url+"2");
+        var other=command(tenant,key,"1","00ab",1,200,null,empty);
+        tx.executeWithoutResult(t->store.apply(other,expires,"five"));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_identity",Long.class)).isEqualTo(2);
+        var plan=db.queryForMap("EXPLAIN SELECT id FROM crm_wecom_identity WHERE tenant_id=? AND identity_scope_bytes=CAST(? AS BINARY) AND external_userid_bytes=CAST(? AS BINARY)",tenant,"scope","00Ab");
+        assertThat(plan.get("key")).isEqualTo("uk_wecom_original");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_contact_method",Long.class)).isZero();
+        db.update("UPDATE crm_wecom_identity SET external_userid='bad' WHERE id=11");
+        var mismatch=command(tenant,key,"1","00Ab",5,200,null,empty);
+        assertThatThrownBy(()->tx.execute(t->store.apply(mismatch,expires,"conflict"))).isInstanceOf(StateConflictException.class);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delta_receipt",Integer.class)).isEqualTo(5);
     }
 }

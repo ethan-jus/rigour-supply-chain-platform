@@ -50,7 +50,8 @@ public final class HttpWecomSources implements ScopeSources {
         throw new Failure("HR_VERIFY_UNAVAILABLE");
     }
 
-    @Override public Directory directory(Domain d) {
+    @Override public Directory directory(Domain d) {return official(d);}
+    Official official(Domain d) {
         String prefix=d.credentialRef()==null ? "WECOM_" : "WECOM_"+d.credentialRef()+"_";
         String secret=System.getenv(prefix+"APP_SECRET");
         if (!d.corpId().equals(System.getenv(prefix+"CORP_ID")) || !d.agentId().equals(System.getenv(prefix+"AGENT_ID"))
@@ -69,6 +70,12 @@ public final class HttpWecomSources implements ScopeSources {
             token=call("gettoken",Map.of("corpid",domain.corpId(),"corpsecret",secret),null).path("access_token").asString("");
             if (token.isBlank()) throw new Failure("TOKEN_UNAVAILABLE");
         }
+        JsonNode customer(String external,String cursor){
+            var params=new HashMap<String,String>();
+            params.put("external_userid",external);
+            if(!cursor.isEmpty())params.put("cursor",cursor);
+            return call("externalcontact/get",params,null);
+        }
         private JsonNode call(String path,Map<String,String> params,String phone){
             var uri=UriComponentsBuilder.fromUriString("https://qyapi.weixin.qq.com/cgi-bin/"+path);
             if (token!=null) uri.queryParam("access_token",token);
@@ -79,6 +86,13 @@ public final class HttpWecomSources implements ScopeSources {
                     if (phone!=null) req.header("Content-Type","application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("mobile",phone)),StandardCharsets.UTF_8));
                     var response=HTTP.send(req.build(),HttpResponse.BodyHandlers.ofByteArray());
+                    if("externalcontact/get".equals(path)){
+                        if(response.statusCode()==429)throw new Failure("RATE_LIMIT");
+                        if(response.statusCode()!=200)throw new Failure("WECOM_UNAVAILABLE");
+                        var page=JSON.readTree(response.body());
+                        if(retry(path,page))throw new Failure("RATE_LIMIT");
+                        return page;
+                    }
                     if (response.statusCode()==200) {
                         var json=JSON.readTree(response.body());
                         if (!retry(path,json)) return json;

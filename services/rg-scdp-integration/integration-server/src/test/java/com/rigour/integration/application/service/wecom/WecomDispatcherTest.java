@@ -21,6 +21,7 @@ class WecomDispatcherTest {
     EventDispatcher worker(boolean ready){
         scopes.setDomains(List.of(d));scopes.setDownstreamEnabled(true);
         config.setNotifyCrm(true);config.setConsume(true);
+        if(ready)when(consumer.enabled(d)).thenReturn(true);
         when(keys.open(any(),any(),any())).thenReturn(new EventEnvelope.Content("1","007A","ext"));
         when(store.owns(d,lease)).thenReturn(true);
         when(store.claim(d,true)).thenReturn(lease);
@@ -42,18 +43,18 @@ class WecomDispatcherTest {
         when(store.current(d,"007A")).thenReturn(new EventStore.Binding("1",3,2,false));
         worker.dispatch();
         verify(store).finish(eq(d),eq(lease),eq("REFRESH_REQUIRED"),anyInt(),eq(3L));
-        verifyNoInteractions(consumer);
+        verify(consumer,never()).deliver(any(),any(),any(),any());
     }
     @Test void changedIdentityOrRevisionIsNotReassigned(){
         var worker=worker(true);
         when(store.current(d,"007A")).thenReturn(new EventStore.Binding("2",3,3,false));
         worker.dispatch();
         verify(store).finish(eq(d),eq(lease),eq("REVOKED"),anyInt(),anyLong());
-        verifyNoInteractions(consumer);
+        verify(consumer,never()).deliver(any(),any(),any(),any());
     }
     @Test void onlyAcknowledgedCommitCompletesAndDelayIsHonored(){
         var worker=worker(true);
-        when(consumer.deliver(any(),eq("ext"))).thenReturn(new EventDispatcher.Receipt(lease.id(),false,120),
+        when(consumer.deliver(eq(d),any(),eq("ext"),eq(lease.token()))).thenReturn(new EventDispatcher.Receipt(lease.id(),false,120),
                 new EventDispatcher.Receipt(lease.id(),true,0));
         worker.dispatch();
         verify(store).finish(d,lease,"THROTTLED",120,1);
@@ -64,7 +65,7 @@ class WecomDispatcherTest {
         var worker=worker(true);
         when(store.owns(d,lease)).thenReturn(false);
         worker.dispatch();
-        verifyNoInteractions(consumer);
+        verify(consumer,never()).deliver(any(),any(),any(),any());
         verify(store,never()).finish(any(),any(),any(),anyInt(),anyLong());
     }
     @Test void untrustedOperationsDenied(){
