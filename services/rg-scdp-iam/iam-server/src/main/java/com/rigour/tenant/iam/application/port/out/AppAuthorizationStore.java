@@ -8,6 +8,10 @@ public interface AppAuthorizationStore {
             customerAssignmentTarget(
                     CallerIdentity caller, String employeeCode, java.util.UUID userId);
 
+    default java.util.List<AppAuthorizationSnapshot> reviewSeat(java.util.UUID tenant,String code,java.util.List<String> actions){
+        return java.util.List.of();
+    }
+
     AppAuthorizationSnapshot authorization(CallerIdentity caller, String action);
 
     default java.util.List<AppAuthorizationSnapshot> authorizations(CallerIdentity caller, java.util.List<String> actions) {

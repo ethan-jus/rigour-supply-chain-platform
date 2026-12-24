@@ -120,6 +120,18 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
         return new Evidence(new Option(identity,selection,f.name(),source,f.added(),version,f.person()!=null,
                 "ACTIVE".equals(f.status())?f.person():null,chosen==null?null:chosen.visit().visit()),f,chosen);
     }
+    record ReviewOption(Option option,long expires){}
+    ReviewOption review(Rights rights,String identity,UUID selection,boolean replay){
+        var e=evidence(access(rights),identity,selection,replay);
+        return e==null?null:new ReviewOption(e.option(),e.friend().expires());
+    }
+    private boolean routed(Rights a,String identity,Friend f){
+        if(a.scopes().stream().anyMatch(s->"crm:match:case-decide".equals(s.access().action())))return false;
+        return db.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM crm_match_case WHERE tenant_id=? AND store_id=? AND identity_id=?
+                    AND from_ms=? AND (candidate_id<=>?) AND state IN ('OPEN','HELD','OPERATIONS','EXCLUDED','REPLACED'))
+                """,Boolean.class,a.tenant(),a.store(),identity,f.added(),f.person());
+    }
     private record Key(String identity,String selection){}
     public Options options(Rights a,String source,String cursor,String identity){
         var context=access(a);
@@ -147,7 +159,7 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
                 check(until>System.currentTimeMillis());
                 after=visits?k.selection():k.identity();
                 var result=evidence(context,k.identity(),visits?UUID.fromString(k.selection()):null,false);
-                if(result==null)continue;
+                if(result==null || routed(a,k.identity(),result.friend()))continue;
                 if(items.size()==20){
                     next=visits?items.getLast().selection().toString():items.getLast().identity();
                     break scan;
@@ -176,7 +188,7 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
         var evidence=evidence(context,c.identity(),c.selection(),previous!=null);
         check(evidence!=null);
         require(enabled(a.tenant(),context.shop(),evidence.option().source(),"confirm"));
-        if(previous==null)check(evidence.option().version().equals(c.version()));
+        if(previous==null)check(!routed(a,c.identity(),evidence.friend()) && evidence.option().version().equals(c.version()));
         else check(previous.equals(evidence.friend().person()) && "ACTIVE".equals(evidence.friend().status()));
         return new Proof(evidence,digest,previous);
     }

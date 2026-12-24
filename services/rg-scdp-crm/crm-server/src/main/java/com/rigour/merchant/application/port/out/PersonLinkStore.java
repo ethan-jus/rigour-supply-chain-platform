@@ -10,6 +10,7 @@ public interface PersonLinkStore {
         public String actor(){return writer.access().userId();}
         public boolean mine(){return "MINE".equals(view);}
     }
+    record Live(Check check,long until){}
     interface Verifier {Receipt send(Envelope body);}
     String receive(Selection selection,String digest);
     Options options(Rights rights,String source,String cursor,String identity);

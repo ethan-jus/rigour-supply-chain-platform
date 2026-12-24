@@ -42,7 +42,7 @@ class WecomFenceTest {
 
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("61");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("62");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             String tenant=UUID.randomUUID().toString();

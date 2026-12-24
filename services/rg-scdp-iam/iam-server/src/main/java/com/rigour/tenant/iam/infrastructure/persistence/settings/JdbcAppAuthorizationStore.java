@@ -148,6 +148,28 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                 });
     }
 
+    @Override
+    @org.springframework.transaction.annotation.Transactional(readOnly=true,
+            isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public List<AppAuthorizationSnapshot> reviewSeat(UUID tenant,String code,List<String> actions){
+        var users=jdbc.query("""
+                SELECT b.user_id FROM iam_app_employee_binding b JOIN iam_user u
+                ON u.id=b.user_id AND u.tenant_id=b.tenant_id
+                JOIN iam_app_member m ON m.tenant_id=b.tenant_id AND m.application_id=b.application_id AND m.user_id=b.user_id
+                WHERE b.tenant_id=? AND b.application_id=? AND CAST(b.employee_code AS BINARY)=CAST(? AS BINARY)
+                AND u.status='ACTIVE' AND u.deleted_at IS NULL AND m.status='ACTIVE' AND m.deleted_at IS NULL
+                AND m.member_kind<>'PROTECTED'
+                """,(r,n)->com.rigour.tenant.iam.infrastructure.persistence.UuidBinaryCodec.decode(r.getBytes(1)),
+                bin(tenant),bin(settings.applicationId()),code);
+        if(users.size()!=1)return List.of();
+        var actor=new Actor("TENANT",users.getFirst(),tenant);
+        return settings.authorizationRead(()->{
+            if(!settings.eligible(actor))return List.of();
+            var facts=prepare(actor,actions);
+            return actions.stream().map(k->evaluate(facts,k)).toList();
+        });
+    }
+
     private Actor requireCaller(CallerIdentity caller) {
         if (caller == null
                 || !"TENANT".equals(caller.principalScope())

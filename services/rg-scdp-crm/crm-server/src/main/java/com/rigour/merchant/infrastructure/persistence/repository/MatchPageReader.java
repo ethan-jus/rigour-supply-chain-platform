@@ -9,7 +9,9 @@ import org.springframework.jdbc.core.RowCallbackHandler;
 /** Compute the visible state before filtering, counting or paging. Never return a partial candidate set. */
 final class MatchPageReader {
     private final JdbcTemplate db;
-    MatchPageReader(JdbcTemplate db){this.db=db;}
+    private final List<StoreScope> extra;
+    MatchPageReader(JdbcTemplate db){this(db,List.of());}
+    MatchPageReader(JdbcTemplate db,List<StoreScope> extra){this.db=db;this.extra=extra;}
     private record Visibility(boolean hidden,boolean changed){}
     private Map<String,Visibility> permissions(StoreScope match,StoreScope library,String run){
         var first=StoreScopeSql.compile(match);
@@ -18,6 +20,12 @@ final class MatchPageReader {
         args.add(match.catalog().version());
         args.addAll(first.args());
         args.addAll(second.args());
+        var clauses=new StringBuilder(second.sql());
+        for(var scope:extra){
+            var rule=StoreScopeSql.compile(scope);
+            clauses.append(" AND (").append(rule.sql()).append(")");
+            args.addAll(rule.args());
+        }
         args.add(match.access().tenantId());
         args.add(run);
         var result=new HashMap<String,Visibility>();
@@ -30,7 +38,7 @@ final class MatchPageReader {
                 LEFT JOIN crm_store_master s ON s.tenant_id=c.tenant_id AND s.id=c.store_id
                 LEFT JOIN crm_store_summary q ON q.tenant_id=c.tenant_id AND q.store_id=c.store_id
                 WHERE x.tenant_id=? AND x.run_id=? GROUP BY c.source_id
-                """.formatted(first.sql(),second.sql()),(RowCallbackHandler)r->
+                """.formatted(first.sql(),clauses.toString()),(RowCallbackHandler)r->
                 result.put(r.getString(1),new Visibility(r.getBoolean(2),r.getBoolean(3))),args.toArray());
         var revisions=new HashMap<Long,List<String>>();
         var expected=new HashMap<Long,String>();
@@ -76,9 +84,10 @@ final class MatchPageReader {
                 WHERE x.tenant_id=? AND x.run_id=? ORDER BY x.id
                 """.formatted(JdbcStoreMatchStore.CURRENT),(RowCallbackHandler)r->{
             String area=r.getString("area_code"),id=r.getString("id");
-            if(!match.permitsArea(area) || !library.permitsArea(area))return;
+            if(!match.permitsArea(area) || !library.permitsArea(area) || extra.stream().anyMatch(s->!s.permitsArea(area)))return;
             var rights=visibility.getOrDefault(id,new Visibility(false,false));
             Row row;
+            if(!extra.isEmpty() && (rights.hidden() || rights.changed() || !r.getBoolean("current_source")))return;
             if(rights.hidden())row=new Row(id,"REVIEW","RESTRICTED",null,null,null,null,List.of());
             else if(!r.getBoolean("current_source") || rights.changed())
                 row=new Row(id,"STALE","RECALCULATE",null,null,null,null,List.of());

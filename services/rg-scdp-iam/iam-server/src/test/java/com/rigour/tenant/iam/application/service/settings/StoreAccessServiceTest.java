@@ -13,8 +13,27 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class StoreAccessServiceTest {
+    @org.junit.jupiter.api.Test void reviewSeatRequiresEveryPermissionAndRespectsPersonalCityLimit(){
+        var authorization=mock(AppAuthorizationService.class);
+        var employees=mock(AppEmployeeClient.class);
+        var territories=mock(StoreTerritoryStore.class);
+        var service=new StoreAccessService(authorization,employees,territories,mock(AppReferenceClient.class));
+        UUID t=UUID.randomUUID(),u=UUID.randomUUID();
+        var all=new Limit("ALL",List.of());
+        var clause=new Clause(UUID.randomUUID(),"CUSTOMER","ALL",all,all,all,false);
+        when(authorization.reviewSeat(eq(t),eq("E"),anyList())).thenAnswer(call->
+                call.<List<String>>getArgument(2).stream().map(k->new AppAuthorizationSnapshot("ACTIVE",t,u,"E",
+                    2,1,1,1,Set.of(k),k,true,List.of(clause),all,all)).toList());
+        when(employees.employee(t,"E")).thenReturn(new AppEmployeeClient.Employee(2,"E","测试","ACTIVE",2L,"部门",
+                "P","职位",List.of(),1,1,1,true,null));
+        when(territories.personal(t.toString(),u.toString())).thenReturn(new StoreTerritoryStore.Ceiling(true,List.of(new Area("V","610100"))));
+        assertThat(service.reviewSeat(new StoreAccessService.SeatQuery(t,"E","E","V",List.of("610100"),true))).isEqualTo("2");
+        assertThat(service.reviewSeat(new StoreAccessService.SeatQuery(t,"E","E","V",List.of("330100"),true))).isEmpty();
+        when(authorization.reviewSeat(eq(t),eq("E"),anyList())).thenReturn(List.of());
+        assertThat(service.reviewSeat(new StoreAccessService.SeatQuery(t,"E","E","V",List.of("610100"),true))).isEmpty();
+    }
     @ParameterizedTest
-    @ValueSource(strings={"crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
+    @ValueSource(strings={"crm:match:case-read","crm:match:case-decide","crm:match:batch-preview","crm:match:batch-decide","crm:match:case-export","crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
     void includesChildDepartmentTerritoriesOnlyWhenExplicitlyAuthorized(String action) {
         var authorization = mock(AppAuthorizationService.class);
         var employees = mock(AppEmployeeClient.class);

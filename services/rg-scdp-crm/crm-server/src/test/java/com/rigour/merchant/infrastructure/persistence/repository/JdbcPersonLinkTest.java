@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.application.port.out.PersonLinkStore.Rights;
 import com.rigour.merchant.api.v1.model.StoreContactModels.*;
 import com.rigour.merchant.api.v1.model.WecomScene;
+import com.rigour.merchant.api.v1.model.ReviewCase;
 import com.rigour.integration.api.v1.model.WecomRead.Batch;
 import com.rigour.integration.api.v1.model.WecomDelivery.Notice;
 import com.rigour.shared.core.exception.StateConflictException;
@@ -195,5 +196,190 @@ class JdbcPersonLinkTest {
         var delayed=new Selection(UUID.randomUUID(),1,s.visit(),s.scope(),1,1,s.accountHash(),id,s.source(),null,s.added(),s.evidence());
         assertThat(receive(delayed,"d")).isEqualTo("QUARANTINED");
         assertThat(count("crm_contact_person")).isZero();
+    }
+    private final com.rigour.merchant.application.port.out.ReviewDispatch.Route seat=
+            new com.rigour.merchant.application.port.out.ReviewDispatch.Route("2","OWNER_ADDER");
+    private JdbcReviewDispatch dispatch;
+    private JdbcReviewCaseStore cards;
+    private Rights admin(String employee){
+        var writer=f.national("crm:store:manage",employee);
+        return new Rights(null,"ALL",writer,List.of(writer,f.national(ReviewCase.READ,employee),f.national(ReviewCase.DECIDE,employee)));
+    }
+    private Selection openCase(){
+        dispatch=new JdbcReviewDispatch(jdbc);
+        for(String act:List.of("dispatch","read","decide","export"))flags.add(f.tenant+"/330100/FRIENDS/"+act);
+        cards=new JdbcReviewCaseStore(jdbc,dao,dispatch,flags);
+        var s=selection();
+        assertThat(receive(s,"a")).isEqualTo("RECEIVED");
+        route(s,seat);
+        return s;
+    }
+    private void route(Selection s,com.rigour.merchant.application.port.out.ReviewDispatch.Route r){
+        var seed=f.inTx(()->dispatch.load(f.tenant,s.id()));
+        assertThat(seed).isNotNull();
+        f.inTx(()->{dispatch.assign(seed,r,System.currentTimeMillis()+12000);return null;});
+    }
+    private ReviewCase.Page page(Rights a){
+        return f.inTx(()->cards.list(a,null,null,"ALL",1,20,false));
+    }
+    private ReviewCase.Command decide(ReviewCase.Card row,ReviewCase.Action action,String... targets){
+        boolean create=action==ReviewCase.Action.CONFIRM;
+        var item=new ReviewCase.Item(row.id(),row.version(),action,List.of(targets),null,null,null,create?"店长":null,create?"经理":null);
+        return new ReviewCase.Command("ALL",UUID.randomUUID().toString(),"当面已核实",List.of(item),null);
+    }
+    private List<ReviewCase.Result> apply(Rights a,ReviewCase.Command cmd){
+        var plan=f.inTx(()->cards.plan(a,cmd));
+        var checks=new HashMap<UUID,com.rigour.merchant.application.port.out.PersonLinkStore.Live>();
+        for(var step:plan.steps())if(step.link()!=null){
+            var check=f.inTx(()->dao.prepare(ReviewCaseReader.at(a,step.link().storeId()),step.link()));
+            checks.put(step.item().id(),new com.rigour.merchant.application.port.out.PersonLinkStore.Live(check,check.deadline()));
+        }
+        return f.inTx(()->cards.commit(a,cmd,plan,checks));
+    }
+    @Test void duplicateVisitsDoNotRepeatNegativeAndAnotherStoreRemainsAvailable(){
+        var s=openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        var cmd=decide(row,ReviewCase.Action.NOT_PERSON);
+        var response=apply(a,cmd);
+        assertThat(cards.replay(a,cmd)).isEqualTo(response);
+        var other=new Selection(UUID.randomUUID(),1,s.visit(),s.scope(),1,1,s.accountHash(),id,s.source(),null,s.added(),s.evidence());
+        assertThat(receive(other,"d")).isEqualTo("RECEIVED");
+        route(other,seat);
+        assertThat(count("crm_match_case")).isOne();
+        assertThat(count("crm_match_case_assignment")).isOne();
+        assertThat(count("crm_match_case_evidence")).isEqualTo(2);
+        assertThat(count("crm_match_case_negative")).isOne();
+        assertThat(page(a).items().getFirst().state()).isEqualTo("EXCLUDED");
+        assertThat(dao.options(rights,"VISITS",null,null).items()).isEmpty();
+        var second=f.create("330105","未排除分店");
+        f.claim(second,f.national("crm:pool:claim","2"));
+        assertThat(friend(rights(second,"2")).identity()).isEqualTo(id);
+        jdbc.update("UPDATE crm_wecom_identity SET display_name='新的有效称呼' WHERE tenant_id=?",f.tenant);
+        route(other,seat);
+        assertThat(page(a).items().getFirst().state()).isEqualTo("OPEN");
+        assertThat(jdbc.queryForObject("SELECT release_reason FROM crm_match_case_negative WHERE tenant_id=?",String.class,f.tenant))
+                .isEqualTo("EVIDENCE_CHANGED");
+    }
+    @Test void previewBoundToReasonSingleUseAndReassignmentRevokesOldView(){
+        var s=openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        assertThat(page(admin("3")).items()).isEmpty();
+        var cmd=decide(row,ReviewCase.Action.DEFER);
+        var preview=f.inTx(()->cards.preview(a,cmd));
+        var altered=new ReviewCase.Command("ALL",cmd.requestId(),"不同原因",cmd.items(),preview.key());
+        assertThatThrownBy(()->apply(a,altered)).isInstanceOf(StateConflictException.class);
+        assertThat(count("crm_match_case_decision")).isZero();
+        var batch=new ReviewCase.Command("ALL",cmd.requestId(),cmd.reason(),cmd.items(),preview.key());
+        assertThat(apply(a,batch).getFirst().state()).isEqualTo("HELD");
+        assertThat(cards.replay(a,batch)).hasSize(1);
+        assertThatThrownBy(()->cards.replay(a,altered)).isInstanceOf(StateConflictException.class);
+        assertThatThrownBy(()->apply(a,cmd)).isInstanceOf(StateConflictException.class);
+        route(s,new com.rigour.merchant.application.port.out.ReviewDispatch.Route("3","CITY"));
+        assertThat(page(a).items()).isEmpty();
+        assertThatThrownBy(()->cards.replay(a,batch)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThat(page(admin("3")).items()).hasSize(1);
+        assertThat(count("crm_match_case_assignment")).isEqualTo(2);
+    }
+    @Test void personConfirmationAndCaseDecisionCommitTogether(){
+        openCase();
+        var a=admin("2");
+        var card=page(a).items().getFirst();
+        var cmd=decide(card,ReviewCase.Action.CONFIRM);
+        assertThat(apply(a,cmd).getFirst().state()).isEqualTo("CONFIRMED");
+        assertThat(cards.replay(a,cmd)).hasSize(1);
+        assertThat(count("crm_match_person_decision")).isOne();
+        assertThat(count("crm_match_case_decision")).isOne();
+        assertThat(count("crm_contact_person")).isOne();
+        assertThat(page(a).metrics().completed()).isOne();
+    }
+    @Test void splitRecalculatesWithinScopeAndLeavesHistory(){
+        openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        var second=f.create("330105","拆分测试分店");
+        f.claim(second,f.national("crm:pool:claim","2"));
+        var result=apply(a,decide(row,ReviewCase.Action.SPLIT,row.storeId(),second));
+        assertThat(result.getFirst().children()).hasSize(1);
+        assertThat(page(a).items()).hasSize(2).anyMatch(item->row.id().toString().equals(item.parent()));
+        assertThat(count("crm_contact_person")).isZero();
+        assertThatThrownBy(()->apply(a,decide(row,ReviewCase.Action.NOT_PERSON))).isInstanceOf(StateConflictException.class);
+    }
+    private ReviewCase.Command batch(Rights a){
+        var items=page(a).items().stream().map(r->decide(r,ReviewCase.Action.DEFER).items().getFirst()).toList();
+        assertThat(items).hasSize(2);
+        var cmd=new ReviewCase.Command("ALL",UUID.randomUUID().toString(),"等待补证",items,null);
+        var preview=f.inTx(()->cards.preview(a,cmd));
+        return new ReviewCase.Command("ALL",cmd.requestId(),cmd.reason(),items,preview.key());
+    }
+    @Test void twoStoreBatchRollsBackOnChangeAndExpiredPreview(){
+        openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        var second=f.create("330105","批次测试分店");
+        f.claim(second,f.national("crm:pool:claim","2"));
+        apply(a,decide(row,ReviewCase.Action.SPLIT,row.storeId(),second));
+        var cmd=batch(a);
+        var plan=f.inTx(()->cards.plan(a,cmd));
+        apply(a,decide(page(a).items().getLast(),ReviewCase.Action.DEFER));
+        assertThatThrownBy(()->f.inTx(()->cards.commit(a,cmd,plan,Map.of()))).isInstanceOf(StateConflictException.class);
+        assertThat(page(a).items().getFirst().state()).isEqualTo("OPEN");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_match_case_request WHERE tenant_id=? AND request_id=?",
+                Integer.class,f.tenant,cmd.requestId())).isZero();
+        var expired=batch(a);
+        jdbc.update("UPDATE crm_match_case_preview SET expires_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND id=?",f.tenant,expired.preview().toString());
+        assertThatThrownBy(()->apply(a,expired)).isInstanceOf(StateConflictException.class);
+        assertThat(page(a).items().getFirst().state()).isEqualTo("OPEN");
+        var valid=batch(a);
+        assertThat(apply(a,valid)).hasSize(2);
+        assertThat(cards.replay(a,valid)).hasSize(2);
+        assertThat(page(a).items()).allMatch(card->"HELD".equals(card.state()));
+    }
+    @Test void caseScopeAndSwitchesApplyIndependentlyToListExportAndAction(){
+        openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        assertThat(f.inTx(()->cards.list(a,null,"610100","ALL",1,20,false)).total()).isZero();
+        flags.remove(f.tenant+"/330100/FRIENDS/export");
+        assertThat(f.inTx(()->cards.list(a,null,null,"ALL",1,20,true)).total()).isZero();
+        flags.remove(f.tenant+"/330100/FRIENDS/decide");
+        assertThatThrownBy(()->apply(a,decide(row,ReviewCase.Action.DEFER))).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThat(page(a).items()).hasSize(1);
+        flags.remove(f.tenant+"/330100/FRIENDS/read");
+        assertThat(page(a).items()).isEmpty();
+    }
+    @Test void childWithoutVisitIsEscalatedAfterDeadline(){
+        openCase();
+        var a=admin("2");
+        var row=page(a).items().getFirst();
+        var second=f.create("330105","改店测试");
+        f.claim(second,f.national("crm:pool:claim","2"));
+        var id=apply(a,decide(row,ReviewCase.Action.CHANGE_STORE,second)).getFirst().children().getFirst();
+        assertThat(dispatch.children(f.tenant,"")).containsExactly(id);
+        assertThat(f.inTx(()->dispatch.child(f.tenant,id)).expired()).isFalse();
+        jdbc.update("UPDATE crm_match_case_assignment SET started_at=UTC_TIMESTAMP(6)-INTERVAL 49 HOUR WHERE tenant_id=? AND current_case=?",
+                f.tenant,id.toString());
+        var seed=f.inTx(()->dispatch.child(f.tenant,id));
+        assertThat(seed.expired()).isTrue();
+        var route=new com.rigour.merchant.application.port.out.ReviewDispatch.Route(null,"OPERATIONS");
+        f.inTx(()->{dispatch.assignChild(id,seed,route,System.currentTimeMillis()+12000);return null;});
+        assertThat(page(a).items()).anyMatch(c->"OPERATIONS".equals(c.state()) && c.id().equals(id));
+    }
+    @Test void concurrentOperationsClaimSingleWinner() throws Exception {
+        var s=openCase();
+        route(s,new com.rigour.merchant.application.port.out.ReviewDispatch.Route(null,"OPERATIONS"));
+        var gate=new java.util.concurrent.CyclicBarrier(2);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var jobs=List.of(admin("2"),admin("3")).stream().map(a->pool.submit(()->{
+                var cmd=decide(page(a).items().getFirst(),ReviewCase.Action.CLAIM);
+                var plan=f.inTx(()->cards.plan(a,cmd));
+                gate.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                try{f.inTx(()->cards.commit(a,cmd,plan,Map.of()));return true;}
+                catch(com.rigour.shared.context.AuthorizationDeniedException | StateConflictException conflict){return false;}
+            })).toList();
+            assertThat(List.of(jobs.getFirst().get(),jobs.getLast().get())).containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(count("crm_match_case_decision")).isOne();
     }
 }

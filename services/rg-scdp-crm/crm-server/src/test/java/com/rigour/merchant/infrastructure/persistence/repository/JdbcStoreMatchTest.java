@@ -48,6 +48,26 @@ class JdbcStoreMatchTest {
     private Page page(String state,int p){
         return f.inTx(()->dao.read(f.national(READ,"2"),f.national(LIBRARY,"2"),"330100",state,p,20));
     }
+    @Test void sourceReviewAlwaysUsesLatestCompleteBatchAndNeverExposesRawValues(){
+        var binding=source("海蓝测试 13000000000");
+        var cases=new JdbcReviewCaseStore(jdbc,null,null,Set.of(f.tenant+"/330100/DINGHUOBAO/read",f.tenant+"/330100/DINGHUOBAO/export"));
+        var scopes=List.of(f.national(READ,"2"),f.national(LIBRARY,"2"),f.national("crm:match:case-read","2"));
+        UUID prior=null;
+        for(int mark:List.of(1,2)){
+            var b=batch(binding,1,mark);
+            step(b,dao.index(b,CATALOG));
+            var page=cases.sources(scopes,"330100",1,20,true);
+            assertThat(page.items()).hasSize(1);
+            var row=page.items().getFirst();
+            assertThat(row.state()).isEqualTo("OPERATIONS");
+            assertThat(row.version()).isNull();
+            assertThat(row.orders()).isEqualTo(2);
+            assertThat(row.toString()).doesNotContain("CaseSensitive","13000000000","海蓝测试");
+            if(prior!=null)assertThat(row.id()).isEqualTo(prior);
+            prior=row.id();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_match_case_decision WHERE tenant_id=?",Integer.class,f.tenant)).isZero();
+    }
     @Test void crossPoolRestrictionsPrecedeFiltersAndClearStaleDetails(){
         var id=f.create("330105","银河之光台球厅");
         var binding=source("银河之光台球厅");

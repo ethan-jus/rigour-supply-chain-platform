@@ -17,9 +17,45 @@ public class StoreAccessService {
     }
 
     public StoreAccessSnapshot access(CallerIdentity caller, String action) {
-        if (action == null || (!"crm:match:read".equals(action) && !"crm:match:person-confirm".equals(action) && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
+        if (action == null || (!action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
             throw new AuthorizationDeniedException("store-action");
-        var p = authorization.authorization(caller, action);
+        return project(authorization.authorization(caller, action),action);
+    }
+
+    public record SeatQuery(UUID tenant,String employee,String owner,String version,List<String> area,boolean mine){}
+    public String reviewSeat(SeatQuery q){
+        var actions=List.of("crm:match:case-read","crm:match:case-decide","crm:match:person-confirm",
+                "crm:store:wecom-identity","crm:store:wecom-status",
+                q.mine()?"crm:pool:private-read":"crm:store:library-read",q.mine()?"crm:store:visit-write":"crm:store:manage");
+        if(q.mine() && !q.employee().equals(q.owner()))return "";
+        var facts=authorization.reviewSeat(q.tenant(),q.employee(),actions);
+        if(facts.size()!=actions.size())return "";
+        var owner=employees.employee(q.tenant(),q.owner());
+        if(owner==null || !owner.usable())return "";
+        String id=null;
+        for(int i=0;i<actions.size();i++){
+            var fact=facts.get(i);
+            if(!fact.functionAllowed() || !"ACTIVE".equals(fact.mode()) || !q.employee().equals(fact.employeeCode())
+                    || !actions.get(i).equals(fact.action()) || !q.tenant().equals(fact.tenantId()))return "";
+            var scope=project(fact,fact.action());
+            if(scope.employeeId()==null || id!=null && !id.equals(scope.employeeId()))return "";
+            id=scope.employeeId();
+            boolean self=id.equals(Long.toString(owner.id()));
+            if(scope.personalLimitEnabled() && scope.personalAreas().stream().noneMatch(a->
+                    a.version().equals(q.version()) && q.area().contains(a.code())))return "";
+            if(scope.grants().stream().noneMatch(g->(g.national() || g.areas().stream().anyMatch(a->
+                    a.version().equals(q.version()) && q.area().contains(a.code()))) && switch(g.ownerScope()){
+                case "SELF" -> self;
+                case "ALL" -> self || g.national();
+                case "DEPARTMENT" -> g.departmentIds().contains(String.valueOf(owner.departmentId()))
+                        || g.descendants() && owner.departmentAncestorIds().stream().anyMatch(d->g.departmentIds().contains(d.toString()));
+                default -> false;
+            }))return "";
+        }
+        return id;
+    }
+
+    private StoreAccessSnapshot project(com.rigour.tenant.iam.application.model.settings.AppAuthorizationSnapshot p,String action){
         if (!p.functionAllowed() || !"ACTIVE".equals(p.mode())) throw new AuthorizationDeniedException(action);
         var employee = p.employeeCode() == null ? null : employees.employee(p.tenantId(), p.employeeCode());
         String tenant = p.tenantId().toString();

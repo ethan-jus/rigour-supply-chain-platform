@@ -21,6 +21,10 @@ public final class AppAuthorizationService {
         return store.customerAssignmentTarget(caller, employeeCode, userId);
     }
 
+    java.util.List<AppAuthorizationSnapshot> reviewSeat(java.util.UUID tenant,String code,java.util.List<String> actions){
+        return store.reviewSeat(tenant,code,actions);
+    }
+
     public AppAuthorizationSnapshot authorization(CallerIdentity caller, String action) {
         return store.authorization(caller, action);
     }

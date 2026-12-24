@@ -61,9 +61,9 @@ public class PersonLinkService {
             return receipt(PATH,e,store.receive(s,StoreMatch.digest(e.body())),0,key);
         });
     }
-    private Rights rights(String store,String view){
+    Rights rights(String store,String view,String... extra){
         var a=AuthorizationContext.requireCurrent();
-        require(id(store) && "TENANT".equals(a.principalScope()) && a.userId()!=null && AuthorizationContext.hasPermission(CONFIRM));
+        require((id(store) || store==null && List.of(extra).contains("crm:match:case-read")) && "TENANT".equals(a.principalScope()) && a.userId()!=null && AuthorizationContext.hasPermission(CONFIRM));
         var read=switch(Objects.toString(view,"")){
             case "MINE"->"crm:pool:private-read";
             case "TEAM"->"crm:pool:team-read";
@@ -71,8 +71,10 @@ public class PersonLinkService {
             default->throw new AuthorizationDeniedException(CONFIRM);
         };
         var scopes=new ArrayList<StoreScope>();
-        for(String action:List.of("MINE".equals(view)?"crm:store:visit-write":"crm:store:manage",CONFIRM,
-                read,"crm:store:wecom-status","crm:store:wecom-identity")){
+        var actions=new ArrayList<>(List.of("MINE".equals(view)?"crm:store:visit-write":"crm:store:manage",CONFIRM,
+                read,"crm:store:wecom-status","crm:store:wecom-identity"));
+        actions.addAll(List.of(extra));
+        for(String action:actions){
             var s=pools.scope(action);
             var p=s.access();
             require(action.equals(p.action()) && a.tenantId().toString().equals(p.tenantId())
@@ -95,20 +97,24 @@ public class PersonLinkService {
     }
     public Confirmed confirm(Command c){
         return audit(CONFIRM,c==null?null:c.selection(),()->{
+            var live=authorize(c,null);
+            return store.confirm(rights(c.storeId(),c.view()),c,live.check(),live.until());
+        });
+    }
+    PersonLinkStore.Live authorize(Command c,Rights review){
             require(c!=null && id(c.identity()) && c.requestId()!=null && c.requestId().matches("[A-Za-z0-9_-]{16,64}")
                     && c.version()!=null && c.version().matches("[a-f0-9]{64}") && text(c.reason(),500) && text(c.role(),50)
                     && (c.name()==null || c.name().length()<=100) && (c.contactId()==null?
                     c.personRevision()==null && c.relationRevision()==null:
                     id(c.contactId()) && c.personRevision()!=null && c.relationRevision()!=null
                     && c.personRevision()>0 && c.relationRevision()>0));
-            var check=store.prepare(rights(c.storeId(),c.view()),c);
+            var check=store.prepare(review==null?rights(c.storeId(),c.view()):review,c);
             String key=env.getRequiredProperty(KEY);
             var signed=sign(CHECK,check.tenant(),json.writeValueAsBytes(check),key);
             // No transaction across either the HR recheck or the second IAM scope resolution.
             var ack=verifier.send(signed);
             require(valid(CHECK,signed,ack,key) && "VERIFIED".equals(ack.result())
                     && ack.until()<=check.deadline() && ack.until()>System.currentTimeMillis());
-            return store.confirm(rights(c.storeId(),c.view()),c,check,ack.until());
-        });
+            return new PersonLinkStore.Live(check,ack.until());
     }
 }
