@@ -94,7 +94,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                     && e.high()==e.watermark() && e.uncertain().isEmpty());
         }
     }
-    private Map<String,Lease> leases(String tenant,String self,long now){
+    private Map<String,Lease> leases(String tenant,long now){
         var leases=new LinkedHashMap<String,Lease>();
         db.query("""
                 SELECT f.scope_key FROM crm_wecom_fence f WHERE f.tenant_id=? AND f.paused=0 ORDER BY f.scope_key FOR SHARE
@@ -116,7 +116,6 @@ public class JdbcWecomReadStore implements WecomReadStore {
                     var employee=JSON.readValue(rs.getString(6),Employee.class);
                     lease.staff().put(employee.id(),employee);
                 },tenant,now);
-        leases.values().removeIf(l->!l.staff().containsKey(self));
         return leases;
     }
     // Keep owner and geography on the same grant, even when an action has multiple grants.
@@ -149,7 +148,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
     }
     private static boolean managed(StoreScope s,Employee e){
         if(s==null || e==null)return false;
-        if(s.access().employeeId().equals(e.id()))return true;
+        if(Objects.equals(s.access().employeeId(),e.id()))return true;
         return s.access().grants().stream().anyMatch(g->"ALL".equals(g.ownerScope()) && g.national()
                 || "DEPARTMENT".equals(g.ownerScope()) && e.code()!=null && g.departmentIds().stream().anyMatch(id->
                 s.departmentMembers().getOrDefault(id+":"+g.descendants(),List.of()).contains(e.code())));
@@ -233,16 +232,20 @@ public class JdbcWecomReadStore implements WecomReadStore {
         var follows=new ArrayList<Follow>();boolean uncertain=false,ended=false,own=false;
         Lease chosen=null;Fact current=null;
         for(var f:facts){
-            boolean mine=a.self().equals(f.employee());
+            boolean mine=a.self()!=null && a.self().equals(f.employee());
             var l=f.auth()==null?null:a.leases().get(f.auth());
             if(l==null || !JdbcWecomDeltaStore.hash(l.identityScope()).equals(f.scope())
                     || f.identityScope()!=null && !l.identityScope().equals(f.identityScope())){
-                if(mine && f.active())return new Identity(null,WAIT,null,null,null,List.of());
+                if(a.mine() && mine && f.active())return new Identity(null,WAIT,null,null,null,List.of());
                 uncertain=true;continue;
             }
             var e=l.staff().get(f.employee());
-            if(blocked(l.staff().get(a.self()),f.key()) || blocked(e,f.key()) || f.binding()!=e.binding()){
-                if(mine && f.active())return new Identity(null,WAIT,null,null,null,List.of());
+            var viewer=l.staff().get(a.self());
+            // Only a personal view requires the viewer to belong to this sales roster.
+            // A management view must authorize the actual follower, including for status-only reads.
+            if((a.mine() || viewer!=null) && blocked(viewer,f.key()) || blocked(e,f.key()) || f.binding()!=e.binding()
+                    || !a.mine() && (!managed(a.base(),e) || !managed(rights.get("status"),e))){
+                if(mine && (a.mine() || viewer!=null) && f.active())return new Identity(null,WAIT,null,null,null,List.of());
                 uncertain=true;continue;
             }
             if(!f.active()){
@@ -253,7 +256,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
             if(!mine && (a.query().storeId()==null && a.mine() || !linked && a.mine()))continue;
             if(mine)own=true;
             if(chosen==null || mine){chosen=l;current=f;}
-            boolean named=mine || !a.mine() && managed(a.base(),e) && managed(rights.get("status"),e);
+            boolean named=mine || !a.mine();
             if(!a.query().statusOnly() && named && profile.contains(l.domain()) && managed(rights.get("identity"),e)){
                 if(a.detail()){
                     var row=follow(l,e,f,mine,rights);
@@ -265,7 +268,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         String state=!linked?UNLINKED:own?SELF:OTHER;
         var target=chosen.staff().get(current.employee());
         boolean show=!a.query().statusOnly() && profile.contains(chosen.domain()) && managed(rights.get("identity"),target)
-                && (own || !a.mine() && managed(a.base(),target) && managed(rights.get("status"),target));
+                && (own || !a.mine());
         Profile info=null;
         if(show){
             String id=first.external();
@@ -305,11 +308,17 @@ public class JdbcWecomReadStore implements WecomReadStore {
         }
         if(!allowed.containsKey("status"))return empty();
         long now=System.currentTimeMillis();
-        var leases=leases(t,self,now);
+        var leases=leases(t,now);
+        var reader=base;
+        var status=allowed.get("status");
+        leases.values().removeIf(l->mine?!l.staff().containsKey(self):
+                l.staff().values().stream().noneMatch(e->managed(reader,e) && managed(status,e)));
         long expiry=leases.values().stream().mapToLong(Lease::expires).min().orElse(now+5000);
         boolean fresh=!leases.isEmpty() && enabled.stream().filter(d->d.startsWith(t+"/")).allMatch(d->
                 leases.containsKey(d.substring(t.length()+1))) && leases.values().stream().allMatch(l->l.fresh(now));
-        var synced=leases.values().stream().map(l->l.staff().get(self).lastFull()).filter(v->v>0).min(Long::compare).orElse(null);
+        var synced=leases.values().stream().flatMap(l->l.staff().values().stream())
+                .filter(e->mine?Objects.equals(self,e.id()):managed(reader,e) && managed(status,e))
+                .map(Employee::lastFull).filter(v->v>0).min(Long::compare).orElse(null);
         var a=new Access(base,allowed,q,detail,leases,fresh,synced);
         var data=facts(t,q,detail && allowed.containsKey("notes") && allowed.containsKey("identity"));
         Set<String> linked=new HashSet<>();
@@ -323,7 +332,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         var result=new ArrayList<Row>();var audit=new ArrayList<Object[]>();
         for(var key:q.contacts().isEmpty()?q.identities():q.contacts()){
             var list=data.get(key);
-            boolean visible=list!=null && (q.storeId()!=null || list.stream().anyMatch(f->f.active() && (!mine || self.equals(f.employee()))));
+            boolean visible=list!=null && (q.storeId()!=null || list.stream().anyMatch(f->f.active() && (!mine || Objects.equals(self,f.employee()))));
             Row row=visible?row(a,key,list,q.storeId()!=null || linked.contains(key)):null;
             if(row!=null)result.add(row);
             String action=detail?"PROFILE":q.statusOnly()?"STATUS":"SUMMARY";

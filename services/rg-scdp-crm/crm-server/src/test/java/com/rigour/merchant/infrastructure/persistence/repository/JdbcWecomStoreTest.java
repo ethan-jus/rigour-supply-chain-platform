@@ -13,6 +13,7 @@ import com.rigour.merchant.api.v1.model.WecomStatus.Query;
 import org.junit.jupiter.api.*;
 import com.rigour.integration.api.v1.model.WecomDelta;
 import com.rigour.integration.api.v1.model.WecomRead;
+import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import com.rigour.shared.core.sync.RecordEnvelope;
 import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
 
@@ -121,6 +122,60 @@ class JdbcWecomStoreTest {
         long issued=System.currentTimeMillis();
         return new Batch(f.tenant,"corp","1","xa","corp:app",1,UUID.randomUUID(),issued-2000,id,
                 sequence,issued,issued+30000,true,1,2,List.of(new Part(1,List.of(self,other))));
+    }
+    @Test void nonSalesAdministratorsAndCrossCityManagersStillRequireTheTargetGrant(){
+        var db=JdbcStorePoolStoreTest.jdbc;
+        var b=grant(1,false);
+        var fence=new JdbcWecomFence(db);
+        var domains=Set.of(b.domain());
+        var env=new org.springframework.mock.env.MockEnvironment().withProperty("WECOM_DETAIL_KEK_TEST",KEY);
+        var delta=new JdbcWecomDeltaStore(db,fence,env,"TEST",Optional.empty());
+        var read=new JdbcWecomReadStore(db,delta,env,true,domains,domains,domains,domains);
+        sync("2",1,customer("first","BASELINE"));
+        var local=rows("2").items().getFirst().id();
+        var writer=f.hangzhou("crm:store:visit-write","2");
+        f.inTx(()->wecom.bind(writer,local,new Bind(UUID.randomUUID().toString(),store,null,"店长","老板","核实"),now));
+        fence.receive(new Notice(f.tenant,b.scope(),1,false));
+        db.update("UPDATE crm_wecom_relation SET auth_scope=?,binding_revision=1 WHERE tenant_id=?",b.scope(),f.tenant);
+        db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
+        var json=new tools.jackson.databind.ObjectMapper();
+        var context=json.writeValueAsString(List.of(f.tenant,b.scope(),hash(List.of("corp:app","first")),"2",now.minusSeconds(10).getEpochSecond()));
+        var note=new WecomDelta.Notes("下属备注",null,null,null);
+        db.update("""
+                INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
+                FROM crm_wecom_relation WHERE tenant_id=?
+                """,RecordEnvelope.seal(KEY,context,json.writeValueAsBytes(note)),f.tenant);
+        read.renew(b);
+        var admin=f.national("crm:store:manage",null);
+        var dept=new StoreAccessView.Grant("DEPARTMENT",List.of("10"),false,false,
+                List.of(new StoreAccessView.Area(JdbcStorePoolStoreTest.VERSION,"330100")));
+        var boss=f.scope("crm:pool:team-read","99",List.of(dept),false,List.of(),Map.of("10:false",List.of("E2")));
+        var team=new Query("TEAM",store,List.of(),List.of(local),false);
+        var company=new Query("ALL",null,List.of(),List.of(local),false);
+        for(var viewer:List.of(admin,boss)){
+            var rights=Map.of("status",viewer,"identity",viewer,"copy",viewer,"notes",viewer);
+            var item=read.read(viewer,rights,viewer==admin?company:team,true).items().getFirst();
+            assertThat(item.status()).isEqualTo("COLLEAGUE");
+            assertThat(item.syncedAt()).isPositive();
+            var identity=item.identities().getFirst();
+            assertThat(identity.profile().externalUserId()).isEqualTo("first");
+            assertThat(identity.profile().avatarUrl()).isEqualTo("https://wx.qlogo.cn/x");
+            assertThat(identity.followRows().getFirst().remark()).isEqualTo("下属备注");
+            assertThat(identity.followRows().getFirst().mine()).isFalse();
+        }
+        var outside=f.scope("crm:pool:team-read","99",List.of(dept),false,List.of(),Map.of("10:false",List.of("E3")));
+        assertThat(read.read(outside,Map.of("status",outside,"identity",outside),team,true).items()).isEmpty();
+        var limited=read.read(boss,Map.of("status",boss,"identity",boss,"notes",outside),team,true);
+        assertThat(limited.items().getFirst().identities().getFirst().followRows()).isEmpty();
+        var personal=new Query("MINE",null,List.of(),List.of(local),false);
+        assertThat(read.read(boss,Map.of("status",boss),personal,true).items()).isEmpty();
+        var other=b.parts().getFirst().rows().getLast();
+        read.renew(new Batch(b.tenant(),b.corp(),b.agent(),b.scopeId(),b.identityScope(),b.generation(),b.verification(),
+                b.observed(),UUID.randomUUID(),2,b.issued(),b.expires(),false,1,1,List.of(new Part(1,List.of(other)))));
+        var revoked=read.read(admin,Map.of("status",admin,"identity",admin,"notes",admin,"copy",admin),company,true);
+        assertThat(revoked.items().getFirst().status()).isEqualTo("STALE");
+        assertThat(revoked.items().getFirst().identities()).isEmpty();
+        assertThat(read.read(boss,Map.of("status",boss,"identity",boss),team,true).items().getFirst().identities()).isEmpty();
     }
     @Test void shortLeaseScopesAndStickyRedaction(){
         var db=JdbcStorePoolStoreTest.jdbc;

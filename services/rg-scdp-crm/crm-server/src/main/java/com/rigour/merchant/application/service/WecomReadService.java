@@ -81,7 +81,7 @@ public class WecomReadService {
                 }catch(AuthorizationDeniedException denied){/* Optional capabilities fail closed. */}
             }
         }
-        if(!rights.containsKey("status") || base.access().employeeId()==null)
+        if(!rights.containsKey("status") || "MINE".equals(q.view()) && base.access().employeeId()==null)
             throw new AuthorizationDeniedException("crm:store:wecom-status");
         return store.read(base,Map.copyOf(rights),q,detail);
     }
