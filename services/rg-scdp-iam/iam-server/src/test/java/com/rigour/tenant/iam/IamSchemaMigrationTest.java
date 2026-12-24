@@ -80,9 +80,9 @@ class IamSchemaMigrationTest {
             statement.execute("INSERT INTO migration_sentinel VALUES(42)");
         }
         Flyway upgraded = migration(true, "latest");
-        assertEquals(46, upgraded.migrate().migrationsExecuted);
+        assertEquals(47, upgraded.migrate().migrationsExecuted);
         upgraded.validate();
-        assertEquals(historyCount + 46, scalar("SELECT COUNT(*) FROM flyway_schema_history"));
+        assertEquals(historyCount + 47, scalar("SELECT COUNT(*) FROM flyway_schema_history"));
         assertEquals("179", upgraded.info().current().getVersion().getVersion());
         assertEquals(checksum, scalar("SELECT checksum FROM flyway_schema_history WHERE version='120'"));
         assertEquals(0, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE type='SQL_BASELINE'"));
