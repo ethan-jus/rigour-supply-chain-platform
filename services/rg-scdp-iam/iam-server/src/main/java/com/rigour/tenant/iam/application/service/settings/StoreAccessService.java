@@ -17,7 +17,7 @@ public class StoreAccessService {
     }
 
     public StoreAccessSnapshot access(CallerIdentity caller, String action) {
-        if (action == null || (!action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
+        if (action == null || (!action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export|correct-preview|correct|correct-replay)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
             throw new AuthorizationDeniedException("store-action");
         return project(authorization.authorization(caller, action),action);
     }

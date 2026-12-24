@@ -55,6 +55,7 @@ final class ReviewCaseReader {
         String address=(String)r.get("address"),display=(String)r.get("display_name"),fp=(String)r.get("fingerprint");
         String person=Objects.toString(r.get("candidate_id"),null);
         long rev=((Number)r.get("revision")).longValue(),from=((Number)r.get("from_ms")).longValue();
+        if(CorrectionGuard.blocked(db,a.tenant(),identity,store,person,from))return null;
         if(!closed && !fp.equals(JdbcReviewDispatch.evidence(domain,key,display,Objects.toString(r.get("contact_id"),null),
                 store,name,address,from)))return null;
         var option=people.review(at(a,store),identity,selection,closed);

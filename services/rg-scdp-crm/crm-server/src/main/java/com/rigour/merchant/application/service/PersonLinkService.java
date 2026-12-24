@@ -109,6 +109,9 @@ public class PersonLinkService {
                     id(c.contactId()) && c.personRevision()!=null && c.relationRevision()!=null
                     && c.personRevision()>0 && c.relationRevision()>0));
             var check=store.prepare(review==null?rights(c.storeId(),c.view()):review,c);
+            return verify(check);
+    }
+    PersonLinkStore.Live verify(Check check){
             String key=env.getRequiredProperty(KEY);
             var signed=sign(CHECK,check.tenant(),json.writeValueAsBytes(check),key);
             // No transaction across either the HR recheck or the second IAM scope resolution.

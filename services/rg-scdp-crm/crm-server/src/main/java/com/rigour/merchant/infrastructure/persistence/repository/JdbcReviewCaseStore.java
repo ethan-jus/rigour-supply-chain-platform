@@ -151,6 +151,9 @@ public class JdbcReviewCaseStore implements ReviewCaseStore {
                 """,a.tenant(),c.requestId(),a.actor(),body(a,c));
         var prior=replay(a,c);
         if(prior!=null)return prior;
+        for(var identity:c.items().stream().map(i->db.queryForObject(
+                "SELECT identity_id FROM crm_match_case WHERE tenant_id=? AND id=?",String.class,a.tenant(),i.id().toString())).distinct().sorted().toList())
+            CorrectionGuard.checkFree(db,a.tenant(),identity);
         var ids=c.items().stream().map(Item::id).sorted().toList();
         for(var id:ids)check(db.queryForList("SELECT id FROM crm_match_case WHERE tenant_id=? AND id=? FOR UPDATE",
                 a.tenant(),id.toString()).size()==1);

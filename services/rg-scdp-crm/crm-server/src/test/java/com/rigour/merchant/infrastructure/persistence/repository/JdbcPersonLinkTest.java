@@ -12,6 +12,9 @@ import com.rigour.integration.api.v1.model.WecomDelivery.Notice;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.util.*;
 import java.time.Instant;
+import com.rigour.merchant.api.v1.model.MatchCorrection.*;
+import com.rigour.merchant.api.v1.model.MatchCorrection.Change;
+import com.rigour.merchant.application.port.out.PersonLinkStore.Live;
 import org.junit.jupiter.api.*;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -381,5 +384,206 @@ class JdbcPersonLinkTest {
             assertThat(List.of(jobs.getFirst().get(),jobs.getLast().get())).containsExactlyInAnyOrder(true,false);
         }
         assertThat(count("crm_match_case_decision")).isOne();
+    }
+
+    private JdbcCorrectionStore corrections;
+    private JdbcMatchEffects effects;
+    private Rights operator(String store,String employee){
+        return ReviewCaseReader.at(admin(employee),store);
+    }
+    private Subject subject(String store){
+        return f.inTx(()->corrections.list(operator(store,"2"))).getFirst();
+    }
+    private Subject initial(){
+        confirm(rights,command(rights,friend(rights)));
+        for(var op:List.of("preview","write","replay"))flags.add(f.tenant+"/330100/FRIENDS/"+op);
+        corrections=new JdbcCorrectionStore(jdbc,dao,JdbcWecomStoreTest.contacts,flags);
+        effects=new JdbcMatchEffects(jdbc);
+        return subject(rights.store());
+    }
+    private Change change(Subject s,Kind k,String target,String person){
+        return new Change(UUID.randomUUID(),s.decision(),s.store(),s.version(),k,target,person,s.started()-1000,null,null,"现场核对");
+    }
+    private Commit preview(Change c){
+        var p=f.inTx(()->corrections.preview(operator(c.store(),"2"),c));
+        assertThat(p.documents()).isZero();
+        assertThat(p.token()).isNotNull();
+        return new Commit(c,p.token());
+    }
+    private Result save(Commit cmd){
+        var a=operator(cmd.change().store(),"2");
+        var q=f.inTx(()->corrections.prepare(a,cmd));
+        return f.inTx(()->corrections.commit(a,cmd,new Live(q,q.deadline())));
+    }
+    private void finish(){
+        var jobs=f.inTx(()->effects.claim(f.tenant));
+        assertThat(jobs).hasSize(2);
+        for(var d:jobs)f.inTx(()->{
+            if("CRM".equals(d.effect().target())){effects.local(d.effect());effects.local(d.effect());}
+            effects.complete(d,"a".repeat(64));
+            return null;
+        });
+    }
+    private Commit inverse(Subject s){
+        assertThat(s.reversible()).isTrue();
+        return preview(new Change(UUID.randomUUID(),s.decision(),s.store(),s.version(),s.kind(),null,null,s.fromMs(),s.untilMs(),s.latest(),"撤销误操作"));
+    }
+    @Test void correctionBranchAndInverseKeepOriginalAndBlockReassignment(){
+        var s=initial();
+        var second=f.create("330105","同主体二分店");
+        f.claim(second,f.national("crm:pool:claim","2"));
+        var cmd=preview(change(s,Kind.BRANCH,second,null));
+        var saved=save(cmd);
+        assertThat(f.inTx(()->corrections.replay(operator(s.store(),"2"),cmd))).isEqualTo(saved);
+        assertThatThrownBy(()->corrections.replay(operator(s.store(),"3"),cmd)).isInstanceOf(StateConflictException.class);
+        assertThatThrownBy(()->save(cmd)).isInstanceOf(RuntimeException.class);
+        assertThat(dao.options(rights,"FRIENDS",null,null).items()).isEmpty();
+        assertThat(subject(second).state()).isEqualTo("PENDING");
+        finish();
+        assertThat(dao.options(rights,"FRIENDS",null,null).items()).isEmpty();
+        assertThat(subject(second).person()).isEqualTo(s.person());
+        save(inverse(subject(second)));finish();
+        assertThat(subject(s.store()).person()).isEqualTo(s.person());
+        assertThat(subject(s.store()).started()).isEqualTo(s.started());
+        assertThat(count("crm_match_correction")).isEqualTo(2);
+        assertThat(count("crm_match_person_decision")).isOne();
+        assertThat(count("crm_match_effect_inbox")).isEqualTo(2);
+    }
+    @Test void correctionRejectsExpiredCrossActorChangedPayloadAndRevokedScope(){
+        var s=initial();var c=change(s,Kind.TIME,null,null);var cmd=preview(c);
+        assertThatThrownBy(()->corrections.prepare(operator(s.store(),"3"),cmd)).isInstanceOf(StateConflictException.class);
+        var other=change(s,Kind.TIME,null,null);
+        assertThatThrownBy(()->save(new Commit(other,cmd.token()))).isInstanceOf(StateConflictException.class);
+        jdbc.update("UPDATE crm_match_correction_preview SET expires_at=UTC_TIMESTAMP(6) WHERE tenant_id=?",f.tenant);
+        assertThatThrownBy(()->save(cmd)).isInstanceOf(StateConflictException.class);
+        var fresh=preview(c);
+        flags.remove(f.tenant+"/330100/FRIENDS/write");
+        assertThatThrownBy(()->save(fresh)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThat(count("crm_match_correction")).isZero();
+    }
+    @Test void correctionDeadLetterRemainsLockedUntilAuthorizedVersionedReplay(){
+        var s=initial();var cmd=preview(change(s,Kind.TIME,null,null));save(cmd);
+        for(int i=0;i<5;i++){
+            jdbc.update("UPDATE crm_match_effect_outbox SET next_at=UTC_TIMESTAMP(6) WHERE tenant_id=?",f.tenant);
+            for(var d:f.inTx(()->effects.claim(f.tenant)))f.inTx(()->{
+                if("CRM".equals(d.effect().target())){effects.local(d.effect());effects.complete(d,"a".repeat(64));}
+                else effects.fail(d);
+                return null;
+            });
+            assertThat(subject(s.store()).state()).isEqualTo(i<4?"PARTIAL":"DEAD");
+        }
+        var dead=subject(s.store());
+        assertThatThrownBy(()->preview(change(dead,Kind.TIME,null,null))).isInstanceOf(StateConflictException.class);
+        var a=operator(s.store(),"2");
+        var retry=new Replay(s.store(),s.decision(),dead.latest(),dead.statusVersion(),"已恢复");
+        f.inTx(()->corrections.retry(a,retry));
+        assertThatThrownBy(()->corrections.retry(a,retry)).isInstanceOf(StateConflictException.class);
+        var jobs=f.inTx(()->effects.claim(f.tenant));
+        assertThat(jobs).hasSize(1);
+        f.inTx(()->{effects.complete(jobs.getFirst(),"b".repeat(64));return null;});
+        assertThat(subject(s.store()).state()).isEqualTo("CLOSED");
+        assertThat(subject(s.store()).started()).isEqualTo(cmd.change().fromMs());
+    }
+    @Test void correctionWrongPersonCanBeReversedWithoutDeletingEitherContact(){
+        var s=initial();
+        var other=f.inTx(()->JdbcWecomStoreTest.contacts.create(rights.writer(),s.store(),
+                new Create(UUID.randomUUID().toString(),"张经理","经理",false,null,null),Instant.now()));
+        save(preview(change(subject(s.store()),Kind.PERSON,null,other.id())));finish();
+        assertThat(subject(s.store()).person()).isEqualTo(other.id());
+        save(inverse(subject(s.store())));finish();
+        assertThat(subject(s.store()).person()).isEqualTo(s.person());
+        assertThat(count("crm_match_identity_history")).isEqualTo(3);
+        assertThat(count("crm_contact_person")).isEqualTo(2);
+    }
+    @Test void correctionClosedPeriodLeavesCurrentAndSuccessorBlocksUndo(){
+        var s=initial();
+        var c=new Change(UUID.randomUUID(),s.decision(),s.store(),s.version(),Kind.TIME,null,null,
+                s.started()-86400000,s.started(),null,"任职起点补正");
+        save(preview(c));finish();
+        assertThat(subject(s.store()).started()).isEqualTo(s.started());
+        jdbc.update("UPDATE crm_store_contact SET revision=revision+1 WHERE tenant_id=? AND store_id=?",f.tenant,s.store());
+        assertThat(subject(s.store()).successor()).isTrue();
+        assertThat(subject(s.store()).reversible()).isFalse();
+    }
+    @Test void correctionInvalidScopeAndMissingStoreRevealNothing(){
+        var s=initial();
+        var wrong=change(s,Kind.STORE,"9999",null);
+        for(int i=0;i<2;i++){
+            var referral=f.inTx(()->corrections.preview(operator(s.store(),"2"),wrong));
+            assertThat(referral.referred()).isTrue();
+            assertThat(referral.targetLabel()).isNull();
+            assertThat(referral.token()).isNull();
+        }
+        assertThat(count("crm_match_correction_referral")).isOne();
+        assertThat(subject(s.store()).referral()).isTrue();
+        var foreign=operator(s.store(),"2");
+        String original=f.tenant;
+        try{
+            f.tenant=UUID.randomUUID().toString();
+            var other=operator(s.store(),"2");
+            assertThat(corrections.list(other)).isEmpty();
+            assertThatThrownBy(()->corrections.preview(other,change(s,Kind.TIME,null,null)))
+                    .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        }finally{f.tenant=original;}
+        assertThat(corrections.list(foreign)).hasSize(1);
+        assertThat(count("crm_match_correction_preview")).isZero();
+    }
+    @Test void correctionStaleLeaseAndWrongReceiptCannotClose(){
+        var subject=initial();
+        var cmd=preview(change(subject,Kind.TIME,null,null));
+        var a=operator(subject.store(),"2");
+        var proof=f.inTx(()->corrections.prepare(a,cmd));
+        assertThatThrownBy(()->f.inTx(()->corrections.commit(a,cmd,new Live(proof,1)))).isInstanceOf(StateConflictException.class);
+        save(cmd);
+        var job=f.inTx(()->effects.claim(f.tenant)).getFirst();
+        effects.complete(new Delivery(job.effect(),UUID.randomUUID(),job.deadline()),"a".repeat(64));
+        assertThatThrownBy(()->effects.complete(new Delivery(job.effect(),job.lease(),1),"a".repeat(64)))
+                .isInstanceOf(StateConflictException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_match_effect_outbox WHERE tenant_id=? AND state='ACK'",
+                Integer.class,f.tenant)).isZero();
+        assertThatThrownBy(()->f.inTx(()->CorrectionGuard.lock(jdbc,f.tenant,CorrectionGuard.stream(id))))
+                .isInstanceOf(StateConflictException.class);
+    }
+    @Test void correctionCrossCityReferralRequiresNamedOperatorAndBothCityScopes(){
+        var s=initial();
+        var city=f.create("330203","外市分店");
+        f.claim(city,f.national("crm:pool:claim","2"));
+        for(String op:List.of("preview","write","read","confirm"))flags.add(f.tenant+"/330200/FRIENDS/"+op);
+        var c=change(s,Kind.STORE,city,null);
+        var a=operator(s.store(),"2");
+        assertThat(f.inTx(()->corrections.preview(a,c)).referred()).isTrue();
+        flags.add(f.tenant+"/330100/FRIENDS/operator/2");
+        assertThat(f.inTx(()->corrections.preview(a,c)).referred()).isTrue();
+        flags.add(f.tenant+"/330200/FRIENDS/operator/2");
+        save(preview(c));finish();
+        assertThat(subject(city).referral()).isFalse();
+        flags.remove(f.tenant+"/330100/FRIENDS/operator/2");
+        assertThat(corrections.list(operator(city,"2"))).isEmpty();
+    }
+    @Test void correctionIdentifiesOriginalCasePermissionsFromActualConfirmation(){
+        openCase();
+        var a=admin("2");
+        apply(a,decide(page(a).items().getFirst(),ReviewCase.Action.CONFIRM));
+        var store=new JdbcCorrectionStore(jdbc,dao,JdbcWecomStoreTest.contacts,flags);
+        var decision=jdbc.queryForObject("SELECT request_id FROM crm_match_person_decision WHERE tenant_id=?",String.class,f.tenant);
+        assertThat(store.fromCase(f.tenant,decision)).isTrue();
+        assertThat(store.fromCase(UUID.randomUUID().toString(),decision)).isFalse();
+    }
+    @Test void correctionConcurrentInverseHasOneWinner() throws Exception{
+        var s=initial();save(preview(change(s,Kind.TIME,null,null)));finish();
+        var first=inverse(subject(s.store()));var second=inverse(subject(s.store()));
+        var gate=new java.util.concurrent.CyclicBarrier(2);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var jobs=List.of(first,second).stream().map(c->pool.submit(()->{
+                var a=operator(s.store(),"2");
+                var q=f.inTx(()->corrections.prepare(a,c));
+                gate.await(5,java.util.concurrent.TimeUnit.SECONDS);
+                try{f.inTx(()->corrections.commit(a,c,new Live(q,q.deadline())));return true;}
+                catch(StateConflictException | org.springframework.dao.ConcurrencyFailureException conflict){return false;}
+            })).toList();
+            assertThat(List.of(jobs.getFirst().get(),jobs.getLast().get())).containsExactlyInAnyOrder(true,false);
+        }
+        assertThat(count("crm_match_correction")).isEqualTo(2);
+        finish();
     }
 }

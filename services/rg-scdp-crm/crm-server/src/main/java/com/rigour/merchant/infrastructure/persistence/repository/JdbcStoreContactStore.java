@@ -165,6 +165,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
     }
     @Override @Transactional public Contact update(StoreScope s,String store,String person,Update c,Instant now){
         lock(s,store);
+        CorrectionGuard.requireAvailable(jdbc,tenant(s),person);
         long lockedRevision = lockPerson(s,person);
         lockRelation(s,store,person);
         String key=hash("UPDATE",store,person,c);var replay=replay(s,store,c.requestId(),key);
@@ -189,6 +190,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
         var result=contact(s,store,person);audit(s,store,person,"UPDATE",c.requestId(),key,c.reason(),before,result,now);return result;
     }
     @Override @Transactional public Contact link(StoreScope s,String store,Link c,Instant now){
+        CorrectionGuard.requireAvailable(jdbc,tenant(s),c.contactId());
         // Lock both stores in stable order; linking never grants access to another store.
         new TreeSet<>(List.of(store,c.sourceStoreId())).forEach(id->lock(s,id));lockPerson(s,c.contactId());
         String key=hash("LINK",store,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));

@@ -117,13 +117,15 @@ public class JdbcReviewDispatch implements ReviewDispatch {
     }
     public void assignChild(UUID id,Seed s,Route route,long deadline){
         if(!s.equals(child(s.tenant(),id)) || System.currentTimeMillis()>=deadline)return;
-        persist(s,route,null);
+        if(!CorrectionGuard.blocked(db,s.tenant(),s.identity(),s.store(),s.contact(),s.added()))persist(s,route,null);
     }
     public void assign(Seed s,Route route,long deadline){
         if(!s.equals(load(s.tenant(),s.selection())) || System.currentTimeMillis()>=deadline)return;
         persist(s,route,null);
     }
     UUID persist(Seed s,Route route,UUID parent){
+        CorrectionGuard.checkFree(db,s.tenant(),s.identity());
+        CorrectionGuard.check(!CorrectionGuard.blocked(db,s.tenant(),s.identity(),s.store(),s.contact(),s.added()));
         String t=s.tenant(),group=group(s.domain(),s.key(),s.store(),s.added());
         db.update("""
                 INSERT INTO crm_match_case(tenant_id,id,group_key,kind,city,source_code,store_id,identity_id,candidate_id,

@@ -29,13 +29,14 @@ class WecomVisitSceneTest {
                     :new DriverManagerDataSource(url,"root","");
             Flyway.configure().dataSource(source).locations("classpath:db/migration").target("59").load().migrate();
             var migrations=Flyway.configure().dataSource(source).locations("classpath:db/migration").load();
-            assertThat(migrations.migrate().migrationsExecuted).isEqualTo(2);
+            assertThat(migrations.migrate().migrationsExecuted).isEqualTo(3);
             migrations.validate();
             assertThat(migrations.migrate().migrationsExecuted).isZero();
             try(var session=new SingleConnectionDataSource(source.getConnection(),true)){
                 var db=new JdbcTemplate(session);
                 var tx=new TransactionTemplate(new DataSourceTransactionManager(session));
                 var store=new JdbcVisitSceneStore(db,Clock.systemUTC());
+                checkEffects(db,tx);
                 UUID tenant=UUID.randomUUID(),capture=UUID.randomUUID(),profile=UUID.randomUUID();
                 var staff=new Staff(tenant.toString(),UUID.randomUUID().toString(),"2",profile,"E");
                 db.update("""
@@ -89,5 +90,20 @@ class WecomVisitSceneTest {
                 assertThat(store.ended()).isEmpty();
             }catch(java.sql.SQLException ex){throw new IllegalStateException(ex);}
         }
+    }
+
+    private void checkEffects(JdbcTemplate db,TransactionTemplate tx){
+        var store=new com.rigour.sales.infrastructure.persistence.JdbcMatchEffectInbox(db);
+        var t=UUID.randomUUID().toString();
+        var stream="a".repeat(64);
+        java.util.function.LongFunction<com.rigour.merchant.api.v1.model.MatchCorrection.Effect> make=version->
+                new com.rigour.merchant.api.v1.model.MatchCorrection.Effect(t,stream,UUID.randomUUID(),version,
+                    "SALES","FRIENDS","1","2","3","3",1000,2000,"b".repeat(64),0,0,0);
+        var first=make.apply(1);var next=make.apply(2);
+        assertThatThrownBy(()->tx.executeWithoutResult(s->store.apply(next))).isInstanceOf(IllegalStateException.class);
+        tx.executeWithoutResult(s->{store.apply(first);store.apply(first);});
+        assertThatThrownBy(()->tx.executeWithoutResult(s->store.apply(make.apply(1)))).isInstanceOf(IllegalStateException.class);
+        tx.executeWithoutResult(s->store.apply(next));
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM sales_match_effect_inbox WHERE tenant_id=?",Integer.class,t)).isEqualTo(2);
     }
 }

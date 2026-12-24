@@ -80,12 +80,15 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
             long personRevision,long relationRevision,String status){}
     private record Evidence(Option option,Friend friend,Selection selection){}
     private Evidence evidence(Context context,String identity,UUID selection,boolean replay){
+        return evidence(context,identity,selection,replay,null,null);
+    }
+    private Evidence evidence(Context context,String identity,UUID selection,boolean replay,String originalEmployee,String originalSource){
         var a=context.rights();
         var chosen=selection==null?null:inbox.find(a.tenant(),selection.toString(),replay);
         if(selection!=null && (chosen==null || !chosen.visit().store().equals(a.store()) || !identity.equals(chosen.identity())
                 || !inbox.eligible(chosen)))return null;
-        String employee=chosen==null?a.writer().access().employeeId():chosen.visit().employee();
-        String source=chosen==null?"FRIENDS":chosen.source();
+        String employee=chosen==null?Objects.requireNonNullElse(originalEmployee,a.writer().access().employeeId()):chosen.visit().employee();
+        String source=chosen==null?Objects.requireNonNullElse(originalSource,"FRIENDS"):chosen.source();
         if(!enabled(a.tenant(),context.shop(),source,"read") || a.mine() && !employee.equals(a.writer().access().employeeId()))return null;
         var rows=db.query("""
                 SELECT i.identity_key,i.display_name,i.identity_scope,r.auth_scope,i.contact_id,r.employee_id,
@@ -125,7 +128,20 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
         var e=evidence(access(rights),identity,selection,replay);
         return e==null?null:new ReviewOption(e.option(),e.friend().expires());
     }
+    Check correction(Rights rights,String identity,String employee,String source,long added,String digest){
+        var context=access(rights);
+        require(enabled(rights.tenant(),context.shop(),source,"read"));
+        var current=evidence(context,identity,null,true,employee,source);
+        require(current!=null);
+        var f=current.friend();
+        require(f.added()==added);
+        if(rights.scopes().stream().anyMatch(s->"crm:match:correct".equals(s.access().action())))
+            require(enabled(rights.tenant(),context.shop(),source,"confirm"));
+        return new Check(rights.tenant(),f.scope(),f.domain(),f.generation(),employee,f.grant().accountHash(),
+                f.binding(),digest,UUID.randomUUID(),Math.min(f.expires(),System.currentTimeMillis()+20000));
+    }
     private boolean routed(Rights a,String identity,Friend f){
+        if(CorrectionGuard.blocked(db,a.tenant(),identity,a.store(),f.person(),f.added()))return true;
         if(a.scopes().stream().anyMatch(s->"crm:match:case-decide".equals(s.access().action())))return false;
         return db.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM crm_match_case WHERE tenant_id=? AND store_id=? AND identity_id=?
@@ -208,10 +224,12 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
         lock("SELECT generation FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=? AND paused=0 FOR SHARE",t,live.scope());
         if(c.selection()!=null)lock("SELECT revision FROM crm_match_selection_head WHERE tenant_id=? AND selection_id=? AND blocked=0 FOR UPDATE",
                 t,c.selection().toString());
+        CorrectionGuard.checkFree(db,t,c.identity());
         var ids=db.queryForList("SELECT contact_id FROM crm_wecom_identity WHERE tenant_id=? AND id=? FOR UPDATE",String.class,t,c.identity());
         check(ids.size()==1);
         String person=ids.getFirst();
         if(person==null)person=c.contactId();
+        if(person!=null)CorrectionGuard.requireAvailable(db,t,person);
         if(person!=null)lock("SELECT revision FROM crm_contact_person WHERE tenant_id=? AND id=? FOR UPDATE",t,person);
         lock("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? AND record_status='ACTIVE' AND business_status<>'CLOSED' FOR UPDATE",t,a.store());
         var proof=resolve(a,c);

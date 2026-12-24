@@ -34,7 +34,7 @@ class WecomScopePermissionTest {
             var init=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").target("171").load();
             init.migrate();
             var migration=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").load();
-            assertThat(migration.migrate().migrationsExecuted).isEqualTo(7);
+            assertThat(migration.migrate().migrationsExecuted).isEqualTo(8);
             migration.validate();
             assertThat(migration.migrate().migrationsExecuted).isZero();
             var actions=db.queryForList("SELECT permission_code FROM iam_resource WHERE permission_code LIKE 'integration:wecom-scope:%'",String.class);
@@ -46,7 +46,7 @@ class WecomScopePermissionTest {
                     Integer.class)).isOne();
             assertThat(AppScopeRules.objectType("crm:match:read")).isEqualTo("CUSTOMER");
             assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_resource WHERE permission_code='crm:match:person-confirm'",Integer.class)).isOne();
-            for(String k:java.util.List.of("case-read","case-decide","batch-preview","batch-decide","case-export")){
+            for(String k:java.util.List.of("correct-preview","correct","correct-replay","case-read","case-decide","batch-preview","batch-decide","case-export")){
                 assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_resource WHERE permission_code=?",Integer.class,"crm:match:"+k)).isOne();
                 assertThat(AppScopeRules.objectType("crm:match:"+k)).isEqualTo("CUSTOMER");
             }
