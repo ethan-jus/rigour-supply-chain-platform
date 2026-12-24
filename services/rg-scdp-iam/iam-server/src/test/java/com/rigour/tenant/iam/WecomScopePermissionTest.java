@@ -29,13 +29,15 @@ class WecomScopePermissionTest {
             migration.validate();
             assertThat(migration.migrate().migrationsExecuted).isZero();
             var actions=db.queryForList("SELECT permission_code FROM iam_resource WHERE permission_code LIKE 'integration:wecom-scope:%'",String.class);
+            var events=db.queryForList("SELECT permission_code FROM iam_resource WHERE permission_code LIKE 'integration:wecom-events:%'",String.class);
+            assertThat(events).hasSize(3).allMatch(p->"EMPLOYEE".equals(AppScopeRules.objectType(p)));
             assertThat(actions).hasSize(4).allMatch(p->"EMPLOYEE".equals(AppScopeRules.objectType(p)));
             assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_resource_ui WHERE route_key='supply.integration.wecom-scope'",Integer.class)).isOne();
             assertThat(db.queryForObject("""
                     SELECT COUNT(*) FROM iam_app_role_grant g JOIN iam_app_role r ON r.tenant_id=g.tenant_id AND r.id=g.role_id
                     JOIN iam_app_menu_node n ON n.tenant_id=g.tenant_id AND n.id=g.menu_node_id
                     JOIN iam_resource a ON a.id=n.resource_id
-                    WHERE a.permission_code LIKE 'integration:wecom-scope:%' AND NOT r.protected_role
+                    WHERE (a.permission_code LIKE 'integration:wecom-scope:%' OR a.permission_code LIKE 'integration:wecom-events:%') AND NOT r.protected_role
                     """,Integer.class)).isZero();
         }
     }

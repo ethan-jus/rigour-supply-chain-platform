@@ -17,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 @Transactional
 public class JdbcWecomScopeStore implements ScopeStore {
+    @org.springframework.beans.factory.annotation.Value("${rigour.wecom.downstream-enabled:false}")
+    private boolean requireAcknowledgement;
     private final JdbcTemplate db;
     public JdbcWecomScopeStore(JdbcTemplate db){this.db=db;}
 
@@ -141,6 +143,7 @@ public class JdbcWecomScopeStore implements ScopeStore {
                 UPDATE wecom_scope_head SET generation=generation+1,paused=?,last_success_run=IF(?,last_success_run,?)
                 WHERE tenant_id=? AND scope_key=?
                 """,pause,pause,id.toString(),d.tenant(),d.key());
+        JdbcEventStore.enqueue(db,d.tenant(),d.key());
     }
 
     @Override public void fail(Domain d,UUID id,String reason){
@@ -149,6 +152,7 @@ public class JdbcWecomScopeStore implements ScopeStore {
         finish(d,id,"FAILED",reason);
         db.update("UPDATE wecom_scope_head SET generation=generation+1,paused=1 WHERE tenant_id=? AND scope_key=?",
                 d.tenant(),d.key());
+        JdbcEventStore.enqueue(db,d.tenant(),d.key());
     }
 
     @Override public boolean replay(Domain d,UUID actor,Confirm c){
@@ -178,6 +182,7 @@ public class JdbcWecomScopeStore implements ScopeStore {
                 UPDATE wecom_scope_head SET paused=1,generation=generation+1
                 WHERE tenant_id=? AND scope_key=? AND last_success_run=? AND paused=0
                 """,d.tenant(),d.key(),run.toString());
+        JdbcEventStore.enqueue(db,d.tenant(),d.key());
     }
 
     @Override @Transactional(readOnly=true)
@@ -199,7 +204,7 @@ public class JdbcWecomScopeStore implements ScopeStore {
 
     @Override public void bind(Domain d,UUID actor,Confirm c){
         // All applications of the same enterprise share the two unique binding keys.
-        db.queryForList("SELECT scope_key FROM wecom_scope_head WHERE tenant_id=? AND corp_key=CAST(? AS BINARY) ORDER BY scope_key FOR UPDATE",
+        var affected=db.queryForList("SELECT scope_key FROM wecom_scope_head WHERE tenant_id=? AND corp_key=CAST(? AS BINARY) ORDER BY scope_key FOR UPDATE",
                 d.tenant(),d.corpId());
         if (replay(d,actor,c)) return;
         validateCandidate(d,c);
@@ -218,6 +223,7 @@ public class JdbcWecomScopeStore implements ScopeStore {
                 actor.toString(),c.requestId().toString(),hash(c),c.runId().toString(),old==null?"CONFIRM":"CORRECT",c.evidence());
         db.update("UPDATE wecom_scope_head SET generation=generation+1,paused=1 WHERE tenant_id=? AND corp_key=CAST(? AS BINARY)",
                 d.tenant(),d.corpId());
+        for(var row:affected)JdbcEventStore.enqueue(db,d.tenant(),(String)row.get("scope_key"));
     }
 
     @Override @Transactional(readOnly=true)
@@ -260,7 +266,11 @@ public class JdbcWecomScopeStore implements ScopeStore {
         var evidence=run(d,h.last());
         var now=Instant.now();
         boolean fresh=evidence.started()!=null && evidence.started().isAfter(now.minusSeconds(900));
-        boolean match=!h.paused() && fresh && h.generation()==q.generation()
+        boolean acknowledged=!requireAcknowledgement || db.queryForObject("""
+                SELECT COUNT(*) FROM wecom_scope_notice WHERE tenant_id=? AND scope_key=? AND generation=?
+                AND paused=0 AND acknowledged_at IS NOT NULL
+                """,Integer.class,d.tenant(),d.key(),h.generation())==1;
+        boolean match=acknowledged && !h.paused() && fresh && h.generation()==q.generation()
                 && Objects.equals(h.last(),h.latest()) && d.identityScope().equals(q.identityScope())
                 && d.tenant().equals(q.tenantId()) && d.corpId().equals(q.corpId()) && d.agentId().equals(q.agentId())
                 && d.scopeId().equals(q.scopeId()) && db.queryForObject("""

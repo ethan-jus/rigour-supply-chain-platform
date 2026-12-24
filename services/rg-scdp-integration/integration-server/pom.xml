@@ -8,6 +8,12 @@
     <name>integration-server</name>
     <description>Integration Migration业务实现和启动应用</description>
     <dependencies>
+        <dependency>
+            <groupId>com.github.binarywang</groupId><artifactId>weixin-java-common</artifactId><version>4.7.5.B</version>
+            <exclusions><exclusion><groupId>*</groupId><artifactId>*</artifactId></exclusion></exclusions>
+        </dependency>
+        <dependency><groupId>commons-codec</groupId><artifactId>commons-codec</artifactId></dependency>
+        <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId></dependency>
         <dependency><groupId>com.rigour</groupId><artifactId>iam-client</artifactId></dependency>
         <dependency><groupId>com.rigour</groupId><artifactId>integration-api</artifactId></dependency>
         <dependency><groupId>com.rigour</groupId><artifactId>erp-api</artifactId></dependency>

@@ -109,7 +109,7 @@ public class EmployeeScopeService {
     }
 
     // Recheck employment outside the transaction, then read the fence again before issuing a lease.
-    private Decision resolveCurrent(Domain d,Request q) {
+    Decision resolveCurrent(Domain d,Request q) {
         var prior=store.resolve(d,q);
         if (!prior.allowed()) return prior;
         try {

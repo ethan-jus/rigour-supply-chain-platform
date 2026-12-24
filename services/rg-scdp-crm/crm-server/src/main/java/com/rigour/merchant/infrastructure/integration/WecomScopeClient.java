@@ -12,7 +12,7 @@ import org.springframework.web.client.RestClient;
 
 /** Used by the versioned S3-2 writer only. Never called from store list/detail queries. */
 @Component
-public final class WecomScopeClient {
+public final class WecomScopeClient implements com.rigour.merchant.application.port.out.WecomFence.Resolver {
     private final boolean enabled;
     private final URI uri;
     private final RestClient client;
@@ -23,14 +23,15 @@ public final class WecomScopeClient {
             @Value("${crm.wecom.scope-enabled:false}") boolean enabled) {
         this.client=builder.build();this.signer=signer;this.uri=URI.create(base+RESOLVE);this.enabled=enabled;
     }
-    public boolean allows(Request q) {
-        if (!enabled || q==null || q.generation()<=0 || q.bindingRevision()<=0) return false;
+    public boolean allows(Request q) {return resolve(q)!=null;}
+    @Override public Decision resolve(Request q) {
+        if (!enabled || q==null || q.generation()<=0 || q.bindingRevision()<=0) return null;
         try {
             var response=client.post().uri(uri).headers(h->OutboundContextHeaders.service(signer,"POST",uri,CRM,
                     q.tenantId(),PERMISSION).forEach(h::set)).body(q)
                     .retrieve().body(new ParameterizedTypeReference<ApiResponse<Decision>>(){});
-            return response!=null && "OK".equals(response.code()) && valid(q,response.data(),Instant.now());
-        } catch (RuntimeException unavailable) {return false;}
+            return response!=null && "OK".equals(response.code()) && valid(q,response.data(),Instant.now())?response.data():null;
+        } catch (RuntimeException unavailable) {return null;}
     }
     static boolean valid(Request q,Decision d,Instant now){
         return d!=null && d.allowed() && !d.paused() && q.equals(d.subject()) && d.lastSuccessRun()!=null
