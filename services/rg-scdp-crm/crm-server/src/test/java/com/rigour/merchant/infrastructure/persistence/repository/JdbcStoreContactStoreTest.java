@@ -6,6 +6,12 @@ import com.rigour.merchant.api.v1.model.StoreModels.Release;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.time.Instant;
+import com.rigour.merchant.application.port.out.StoreReferenceClient;
+import com.rigour.settings.api.v1.model.DictItemView;
+import com.rigour.settings.api.v1.model.DictView;
+import com.rigour.settings.api.v1.model.EffectiveDictView;
+import com.rigour.shared.core.exception.RequestValidationException;
+import static org.mockito.Mockito.*;
 import java.util.concurrent.*;
 import static com.rigour.merchant.application.service.ContactRoles.text;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
@@ -28,12 +34,49 @@ class JdbcStoreContactStoreTest {
     @AfterEach void resetOptions() {
         setField(contacts,"readRoles",false);
         setField(contacts,"writeRoles",false);
+        setField(contacts,"reference",null);
     }
     private Contact update(Contact p,String head,List<Role> roles,String status) {
         var s = fixture.hangzhou("crm:store:visit-write","2");
         var cmd = new Update(UUID.randomUUID().toString(),p.revision(),p.personRevision(),p.name(),head,
                 p.primary() && "ACTIVE".equals(status),status,"核实",roles);
         return fixture.inTx(() -> contacts.update(s,store,p.id(),cmd,Instant.now()));
+    }
+
+    @Test void dictionaryWritesUseTenantCatalogAndRollBackRejectedChanges() {
+        var reference = mock(StoreReferenceClient.class);
+        setField(contacts,"reference",reference);
+        String code = "STORE_CONTACT_ROLE";
+        var dict = new DictView(1L,code,"角色","CRM",null,1);
+        var owner = new Role("D_OWNER","老板");
+        var manager = new Role("D_MANAGER","店长");
+        var blocked = new Role("D_OLD","停用项");
+        when(reference.dictionaries(fixture.tenant,List.of(code))).thenReturn(List.of(new EffectiveDictView(dict,List.of(
+                new DictItemView(1L,code,1,null,"OWNER","老板",null,1,1),
+                new DictItemView(2L,code,1,null,"MANAGER","店长",null,2,1),
+                new DictItemView(3L,code,1,null,"OLD","停用项",null,3,1,false)))));
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var create = new Create(UUID.randomUUID().toString(),"小王","老板",true,null,null,List.of(owner));
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.create(s,store,create,Instant.now())))
+                .isInstanceOf(StateConflictException.class);
+        enableRoles();
+        var first = fixture.inTx(() -> contacts.create(s,store,create,Instant.now()));
+        assertThat(first.roles()).containsExactly(owner);
+        var changed = update(first,"店长",List.of(manager,owner),"ACTIVE");
+        for (var bad : List.of(blocked,new Role("D_UNKNOWN","伪造"))) {
+            assertThatThrownBy(() -> update(changed,bad.name(),List.of(bad),"ACTIVE"))
+                    .isInstanceOf(RequestValidationException.class);
+        }
+        assertThat(fixture.jdbc.queryForList("""
+                SELECT role_code FROM crm_store_contact_role
+                WHERE tenant_id=? AND store_id=? AND contact_id=? ORDER BY sort_order
+                """,String.class,fixture.tenant,store,first.id())).containsExactly("D_MANAGER","D_OWNER");
+        assertThat(contacts.list(s,store)).containsExactly(changed);
+        assertThat(contacts.changes(s,store,first.id())).hasSize(2);
+        clearInvocations(reference);
+        assertThat(fixture.inTx(() -> contacts.create(s,store,create,Instant.now()))).isEqualTo(first);
+        assertThat(update(changed,"店长",changed.roles(),"ACTIVE").roles()).containsExactly(manager,owner);
+        verifyNoInteractions(reference);
     }
 
     @Test void legacyReplayReadsTheOriginalJsonAndDoesNotReplaceOtherRoles() {

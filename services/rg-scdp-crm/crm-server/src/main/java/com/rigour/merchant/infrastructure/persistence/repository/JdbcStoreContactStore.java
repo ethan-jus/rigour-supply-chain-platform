@@ -92,11 +92,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
         var people = jdbc.query("SELECT p.id,p.name,p.revision person_revision,r.role_name,r.is_primary,r.status_code,r.revision FROM crm_store_contact r JOIN crm_contact_person p ON p.tenant_id=r.tenant_id AND p.id=r.contact_id WHERE r.tenant_id=? AND r.store_id=? ORDER BY r.status_code,r.is_primary DESC,p.id",
             (r,n)->new Contact(r.getString("id"),r.getString("name"),r.getLong("person_revision"),r.getString("role_name"),r.getBoolean("is_primary"),r.getString("status_code"),r.getLong("revision"),methods(s,r.getString("id")),wecom(s,r.getString("id"))),tenant(s),store);
         var batch = new JdbcContactRoles(jdbc, tenant(s), people.stream().map(c -> new JdbcContactRoles.Key(store,c.id())).toList());
-        return people.stream().map(c -> {
-            var roles = batch.get(store, c.id(), c.role());
-            // Until all readers are upgraded continue emitting the legacy single-role snapshot.
-            return readRoles || roles.size() > 1 || roles.getFirst().code().startsWith("D_") ? withRoles(c, roles) : c;
-        }).toList();
+        return people.stream().map(c -> withRoles(c, batch.project(readRoles,store,c.id(),c.role()))).toList();
     }
     private List<WecomRelation> wecom(StoreScope s,String person){
         return jdbc.query("SELECT DISTINCT r.employee_id,r.employee_name,r.added_at FROM crm_wecom_identity i JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id WHERE i.tenant_id=? AND i.contact_id=? AND r.active=1 ORDER BY r.added_at",(r,n)->new WecomRelation(r.getString("employee_id"),r.getString("employee_name"),"ACTIVE",r.getTimestamp("added_at").toInstant()),tenant(s),person);

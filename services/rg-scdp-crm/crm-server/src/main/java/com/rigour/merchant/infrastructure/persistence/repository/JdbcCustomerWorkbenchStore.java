@@ -17,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 @Transactional(readOnly=true)
 public class JdbcCustomerWorkbenchStore implements CustomerWorkbenchStore {
+    @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.read-enabled:false}")
+    private boolean readRoles;
     private final JdbcTemplate jdbc;
     public JdbcCustomerWorkbenchStore(JdbcTemplate jdbc){this.jdbc=jdbc;}
     private static final String BASE=" FROM crm_store_summary q JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id ";
@@ -108,8 +110,8 @@ public class JdbcCustomerWorkbenchStore implements CustomerWorkbenchStore {
                 entry.getValue().stream().map(store -> new JdbcContactRoles.Key(store.id(), entry.getKey()))).toList());
         var result = items.stream().map(item -> new ContactItem(item.id(),item.name(),item.role(),item.storeId(),
                 item.storeName(),item.createdAt(),stores.getOrDefault(item.id(),List.of()).stream()
-                .map(store -> new ContactStore(store.id(),store.name(),store.role(),batch.get(store.id(),item.id(),store.role())))
-                .toList(),batch.get(item.storeId(),item.id(),item.role()))).toList();
+                .map(store -> new ContactStore(store.id(),store.name(),store.role(),batch.project(readRoles,store.id(),item.id(),store.role())))
+                .toList(),batch.project(readRoles,item.storeId(),item.id(),item.role()))).toList();
         return new Contacts(total,result,more?items.getLast().id():null);
     }
     @Override public Orders orders(StoreScope scope,String storeId,String cursor,int size) {

@@ -21,6 +21,8 @@ import tools.jackson.databind.ObjectMapper;
 public class JdbcWecomStore implements WecomStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.rigour.shared.cache.QueryCache queryCache=com.rigour.shared.cache.QueryCache.disabled();
+    @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.read-enabled:false}")
+    private boolean readRoles;
     private final JdbcTemplate jdbc; private final JdbcStoreContactStore contacts;
     private final ObjectMapper json=new ObjectMapper();
     public JdbcWecomStore(JdbcTemplate jdbc,JdbcStoreContactStore contacts){this.jdbc=jdbc;this.contacts=contacts;}
@@ -60,7 +62,7 @@ public class JdbcWecomStore implements WecomStore {
                 person.stores().stream().map(store -> new JdbcContactRoles.Key(store.id(), person.contactId()))).toList());
         var result = items.stream().map(person -> new Person(person.id(),person.contactId(),person.name(),person.linked(),
                 person.stores().stream().map(store -> new Store(store.id(),store.name(),store.role(),
-                        batch.get(store.id(),person.contactId(),store.role()))).toList(),person.relations())).toList();
+                        batch.project(readRoles,store.id(),person.contactId(),store.role()))).toList(),person.relations())).toList();
         return new Page(total,result,more?ids.getLast():null);
     }
     private Person person(StoreScope s,String id,boolean mine){

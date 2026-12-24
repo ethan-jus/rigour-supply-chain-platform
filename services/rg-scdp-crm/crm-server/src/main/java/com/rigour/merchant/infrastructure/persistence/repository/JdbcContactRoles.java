@@ -30,7 +30,14 @@ final class JdbcContactRoles {
         }
     }
 
-    List<Role> get(String store, String person, String legacy) {
+    // All contact projections must serialize the same shape during rolling upgrades.
+    // Never hide already-written multi-role or dictionary values on rollback.
+    List<Role> project(boolean readEnabled, String store, String person, String legacy) {
+        var roles = get(store, person, legacy);
+        return readEnabled || roles.size() > 1 || roles.getFirst().code().startsWith("D_") ? roles : null;
+    }
+
+    private List<Role> get(String store, String person, String legacy) {
         var roles = byKey.get(new Key(store, person));
         if (roles == null) return List.of(ContactRoles.text(legacy));
         if (!roles.getFirst().name().equals(legacy.strip()))

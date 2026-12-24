@@ -57,7 +57,15 @@ class JdbcCustomerWorkbenchStoreTest {
   org.springframework.test.util.ReflectionTestUtils.setField(writer,"readRoles",true);
   org.springframework.test.util.ReflectionTestUtils.setField(writer,"writeRoles",true);
   fixture.inTx(()->writer.link(edit,b,new Link(UUID.randomUUID().toString(),a,person.id(),"采购",true,"确认两家店",roles),from.plusSeconds(70)));
-  var list=workbench.contacts(scope(),true,from,to,null,null,20);
+  var reader = new JdbcCustomerWorkbenchStore(fixture.jdbc);
+  var legacy = reader.contacts(scope(),true,from,to,null,null,20).items().getFirst();
+  var textStore = legacy.stores().stream().filter(row -> row.id().equals(a)).findFirst().orElseThrow();
+  assertThat(textStore.roles()).isNull();
+  assertThat(new tools.jackson.databind.ObjectMapper().writeValueAsString(textStore)).doesNotContain("roles");
+  assertThat(legacy.roles()).isNull();
+  assertThat(legacy.stores().stream().filter(row -> row.id().equals(b)).findFirst().orElseThrow().roles()).isEqualTo(roles);
+  org.springframework.test.util.ReflectionTestUtils.setField(reader,"readRoles",true);
+  var list=reader.contacts(scope(),true,from,to,null,null,20);
   assertThat(list.total()).isEqualTo(1);assertThat(workbench.newContactCount(scope(),from,to)).isEqualTo(list.total());assertThat(list.items()).hasSize(1);
   var item = list.items().getFirst();
   assertThat(item.stores().stream().filter(row -> row.id().equals(b)).findFirst().orElseThrow().roles()).isEqualTo(roles);

@@ -59,6 +59,13 @@ class JdbcWecomStoreTest {
         var before=f.store.detail(s,store);
         var list=rows("2");for(var identity:list.items())f.inTx(()->wecom.bind(s,identity.id(),new Bind(UUID.randomUUID().toString(),store,p.id(),null,"老板","已现场核实同一人"),now));
         assertThat(rows("2").total()).isEqualTo(1);assertThat(rows("2").items().getFirst().stores()).extracting(Store::name).containsExactly("星河门店");
+        var projected = rows("2").items().getFirst().stores().getFirst();
+        assertThat(projected.roles()).isNull();
+        assertThat(new tools.jackson.databind.ObjectMapper().writeValueAsString(projected)).doesNotContain("roles");
+        var reader = new JdbcWecomStore(f.jdbc,contacts);
+        org.springframework.test.util.ReflectionTestUtils.setField(reader,"readRoles",true);
+        assertThat(reader.list(f.hangzhou("crm:pool:private-read","2"),true,false,null,20)
+                .items().getFirst().stores().getFirst().roles()).extracting(role -> role.name()).containsExactly("老板");
         assertThat(contacts.list(s,store)).hasSize(1);assertThat(contacts.list(s,store).getFirst().wecomRelations()).hasSize(2);
         var all=f.national("crm:store:manage","1");assertThat(wecom.summary(all,false,now.minusSeconds(100),now).activeContacts()).isEqualTo(1);
         assertThat(f.store.detail(s,store).deadlineAt()).isEqualTo(before.deadlineAt());
