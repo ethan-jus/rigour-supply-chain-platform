@@ -34,7 +34,7 @@ class WecomScopePermissionTest {
             var init=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").target("171").load();
             init.migrate();
             var migration=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").load();
-            assertThat(migration.migrate().migrationsExecuted).isEqualTo(8);
+            assertThat(migration.migrate().migrationsExecuted).isEqualTo(9);
             migration.validate();
             assertThat(migration.migrate().migrationsExecuted).isZero();
             var actions=db.queryForList("SELECT permission_code FROM iam_resource WHERE permission_code LIKE 'integration:wecom-scope:%'",String.class);
