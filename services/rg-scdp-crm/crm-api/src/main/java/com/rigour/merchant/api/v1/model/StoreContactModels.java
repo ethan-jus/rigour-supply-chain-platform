@@ -20,9 +20,20 @@ public final class StoreContactModels {
             this(id, name, personRevision, role, primary, status, revision, methods, wecomRelations, null);
         }
     }
+    public static Contact project(Contact c, boolean email) {
+        if (c == null || c.methods() == null || (email && "ACTIVE".equals(c.status()))) return c;
+        return new Contact(c.id(), c.name(), c.personRevision(), c.role(), c.primary(), c.status(), c.revision(),
+                c.methods().stream().filter(m -> !"EMAIL".equals(m.type())).toList(), c.wecomRelations(), c.roles());
+    }
+
     public record Create(String requestId,String name,String role,boolean primary,String phone,String wechatHint,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            List<Role> roles) {
+            List<Role> roles,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String email) {
+        public Create(String requestId,String name,String role,boolean primary,String phone,String wechatHint,List<Role> roles) {
+            this(requestId,name,role,primary,phone,wechatHint,roles,null);
+        }
         public Create(String requestId,String name,String role,boolean primary,String phone,String wechatHint) {
             this(requestId, name, role, primary, phone, wechatHint, null);
         }

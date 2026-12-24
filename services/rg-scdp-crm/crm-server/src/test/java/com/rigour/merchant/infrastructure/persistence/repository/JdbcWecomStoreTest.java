@@ -18,6 +18,16 @@ class JdbcWecomStoreTest {
     CustomerFact customer(String id,String origin){return new CustomerFact(id,"王店长",now.minusSeconds(10),origin);}
     void sync(String employee,long sequence,CustomerFact... people){f.inTx(()->{wecom.accept(new Snapshot(f.tenant,"corp:app",employee,"销售"+employee,sequence,now,true,List.of(people)),now);return null;});}
     Page rows(String employee){return wecom.list(f.hangzhou("crm:pool:private-read",employee),true,false,null,20);}
+    @Test void emailOnlyIsNeitherPhoneNorOfficialRelation() {
+        sync("2",1);
+        var s = f.hangzhou("crm:store:visit-write","2");
+        var cmd = new Create(UUID.randomUUID().toString(),"甲","店长",false,null,null,null,"person@example.com");
+        f.inTx(() -> contacts.create(s,store,cmd,now));
+        var counts = wecom.storeSummary(f.hangzhou("crm:pool:private-read","2"),store);
+        assertThat(counts.contacts()).isOne();
+        assertThat(counts.phoneContacts()).isZero();
+        assertThat(counts.wecomContacts()).isZero();
+    }
     @Test void dailySourceUsesShanghaiDayAndActualNewRelationships(){
         var query=new FieldworkSourceQuery(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(JdbcStorePoolStoreTest.jdbc));
         var before=now;now=Instant.parse("2026-11-16T15:00:00Z");

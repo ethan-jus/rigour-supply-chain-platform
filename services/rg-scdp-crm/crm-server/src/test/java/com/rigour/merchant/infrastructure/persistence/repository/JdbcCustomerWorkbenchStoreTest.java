@@ -73,6 +73,10 @@ class JdbcCustomerWorkbenchStoreTest {
   assertThat(item.roles()).isEqualTo(item.stores().getFirst().roles());
   assertThat(list.items().getFirst().stores()).extracting(s->s.id()).containsExactlyInAnyOrder(a,b);
   assertThat(workbench.contactPending(scope())).isEqualTo(2);assertThat(count("CONTACT_PENDING")).isEqualTo(2);
+  var mail = new AddMethod(UUID.randomUUID().toString(),"EMAIL","person@example.com","补录");
+  fixture.inTx(() -> contacts.addMethod(edit,a,person.id(),mail,Instant.now()));
+  assertThat(workbench.contactPending(scope())).isEqualTo(2);
+  assertThat(workbench.contacts(scope(),false,from,to,"example.com",null,20).total()).isZero();
   var method=person.methods().getFirst();fixture.inTx(()->contacts.verifyMethod(edit,a,person.id(),method.id(),new VerifyMethod(UUID.randomUUID().toString(),method.revision(),"VERIFIED","ON_SITE","本人确认"),Instant.now()));
   assertThat(workbench.contactPending(scope())).isZero();assertThat(count("CONTACT_PENDING")).isZero();
   assertThat(workbench.contacts(fixture.hangzhou("crm:pool:private-read","3"),false,from,to,null,null,20).total()).isZero();

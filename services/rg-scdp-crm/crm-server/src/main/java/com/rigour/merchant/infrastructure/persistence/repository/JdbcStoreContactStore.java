@@ -47,6 +47,16 @@ public class JdbcStoreContactStore implements StoreContactStore {
         return c.roles() == null && readRoles ? withRoles(c, List.of(ContactRoles.text(c.role()))) : c;
     }
 
+    private Contact replaySnapshot(StoreScope s, String store, Contact row) {
+        var saved = snapshot(row);
+        if (saved.methods() == null || saved.methods().stream().noneMatch(m -> "EMAIL".equals(m.type()))) return saved;
+        boolean active = !jdbc.queryForList("""
+                SELECT contact_id FROM crm_store_contact
+                WHERE tenant_id=? AND store_id=? AND contact_id=? AND status_code='ACTIVE'
+                """,tenant(s),store,row.id()).isEmpty();
+        return com.rigour.merchant.api.v1.model.StoreContactModels.project(saved,active);
+    }
+
     private List<Role> resolve(StoreScope scope, String first, List<Role> explicit, Contact old, String status) {
         var current = old == null ? List.<Role>of() :
                 old.roles() == null ? List.of(ContactRoles.text(old.role())) : old.roles();
@@ -126,11 +136,12 @@ public class JdbcStoreContactStore implements StoreContactStore {
     }
     @Override @Transactional public Contact create(StoreScope s,String store,Create c,Instant now){
         lock(s,store);String key=hash("CREATE",store,c);var replay=replay(s,store,c.requestId(),key);
-        if(replay!=null)return snapshot(json.readValue(replay,Contact.class));
+        if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));
         var roles = resolve(s,c.role(),c.roles(),null,"ACTIVE");
         var before=rows(s,store);String id=Long.toString(IdWorker.getId());
         jdbc.update("INSERT INTO crm_contact_person(id,tenant_id,name,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?)",id,tenant(s),c.name(),Timestamp.from(now),Timestamp.from(now),s.access().userId(),s.access().userId());
         relation(s,store,id,roles,c.primary(),now);if(c.phone()!=null)method(s,id,"PHONE",c.phone(),now);
+        if (c.email()!=null) method(s,id,"EMAIL",c.email(),now);
         if(c.wechatHint()!=null&&!c.wechatHint().isBlank())method(s,id,"WECHAT_HINT",c.wechatHint(),now);
         var result=contact(s,store,id);audit(s,store,id,"CREATE",c.requestId(),key,"手工采集，联系方式待核实",before,result,now);return result;
     }
@@ -139,7 +150,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
         long lockedRevision = lockPerson(s,person);
         lockRelation(s,store,person);
         String key=hash("UPDATE",store,person,c);var replay=replay(s,store,c.requestId(),key);
-        if(replay!=null)return snapshot(json.readValue(replay,Contact.class));
+        if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));
         var before=rows(s,store);
         var old=before.stream().filter(row -> row.id().equals(person)).findFirst()
                 .orElseThrow(() -> new StateConflictException("该联系人未关联当前门店"));
@@ -155,26 +166,64 @@ public class JdbcStoreContactStore implements StoreContactStore {
     @Override @Transactional public Contact link(StoreScope s,String store,Link c,Instant now){
         // Lock both stores in stable order; linking never grants access to another store.
         new TreeSet<>(List.of(store,c.sourceStoreId())).forEach(id->lock(s,id));lockPerson(s,c.contactId());
-        String key=hash("LINK",store,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return snapshot(json.readValue(replay,Contact.class));
+        String key=hash("LINK",store,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));
         active(contact(s,c.sourceStoreId(),c.contactId()));
         if(rows(s,store).stream().anyMatch(p->p.id().equals(c.contactId())))throw new StateConflictException("该联系人已关联当前门店，请直接维护现有关系");
         var before=rows(s,store);relation(s,store,c.contactId(),resolve(s,c.role(),c.roles(),null,"ACTIVE"),c.primary(),now);
         var result=contact(s,store,c.contactId());audit(s,store,c.contactId(),"LINK",c.requestId(),key,c.reason(),before,result,now);return result;
     }
-    @Override @Transactional public Contact addMethod(StoreScope s,String store,String person,AddMethod c,Instant now){
-        lock(s,store);lockPerson(s,person);String key=hash("ADD_METHOD",store,person,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return snapshot(json.readValue(replay,Contact.class));
+    private void addOrRestoreEmail(StoreScope s,String person,String value,Instant now) {
+        // Use the same collation as the unique key, including across different stores of this person.
+        var found = jdbc.queryForList("""
+                SELECT id,status_code FROM crm_contact_method
+                WHERE tenant_id=? AND contact_id=? AND method_type='EMAIL' AND method_value=? FOR UPDATE
+                """,tenant(s),person,value);
+        if (found.isEmpty()) {
+            method(s,person,"EMAIL",value,now);
+            return;
+        }
+        if (!"INVALID".equals(found.getFirst().get("status_code")))
+            throw new StateConflictException("该邮箱已存在，请检查其状态");
+        jdbc.update("""
+                UPDATE crm_contact_method SET status_code='PENDING',verification_method=NULL,verified_at=NULL,
+                    verified_by=NULL,revision=revision+1,updated_at=?,updated_by=?
+                WHERE tenant_id=? AND contact_id=? AND id=? AND status_code='INVALID'
+                """,Timestamp.from(now),s.access().userId(),tenant(s),person,found.getFirst().get("id"));
+    }
+
+    @Override @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Contact addMethod(StoreScope s,String store,String person,AddMethod c,Instant now){
+        lock(s,store);lockPerson(s,person);
         var before=contact(s,store,person);active(before);
-        if(before.methods().stream().anyMatch(m->m.type().equals(c.type())&&m.value().equals(c.value())))throw new StateConflictException("该联系方式已存在，请核验或更新其状态");
-        method(s,person,c.type(),c.value(),now);
+        String key=hash("ADD_METHOD",store,person,c);
+        var replay=replay(s,store,c.requestId(),key);
+        if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));
+        if ("EMAIL".equals(c.type())) addOrRestoreEmail(s,person,c.value(),now);
+        else {
+            if(before.methods().stream().anyMatch(m->m.type().equals(c.type())&&m.value().equals(c.value())))throw new StateConflictException("该联系方式已存在，请核验或更新其状态");
+            method(s,person,c.type(),c.value(),now);
+        }
         var result=contact(s,store,person);audit(s,store,person,"ADD_METHOD",c.requestId(),key,c.reason(),before,result,now);return result;
     }
-    @Override @Transactional public Contact verifyMethod(StoreScope s,String store,String person,String method,VerifyMethod c,Instant now){
-        lock(s,store);lockPerson(s,person);String key=hash("VERIFY_METHOD",store,person,method,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return snapshot(json.readValue(replay,Contact.class));
+    @Transactional
+    public Contact verifyMethod(StoreScope s,String store,String person,String method,VerifyMethod c,Instant now) {
+        return verifyMethod(s,store,person,method,c,now,false);
+    }
+
+    @Override @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Contact verifyMethod(StoreScope s,String store,String person,String method,VerifyMethod c,Instant now,boolean allowEmail){
+        lock(s,store);lockPerson(s,person);
         var before=contact(s,store,person);active(before);
         var old=before.methods().stream().filter(m->m.id().equals(method)).findFirst().orElseThrow(()->new StateConflictException("联系方式不存在"));
+        if ("EMAIL".equals(old.type())) {
+            if ("VERIFIED".equals(c.status())) throw new StateConflictException("邮箱不支持电话核验或标记已核验");
+            if (!allowEmail) throw new StateConflictException("邮箱编辑暂未开放");
+        }
+        String key=hash("VERIFY_METHOD",store,person,method,c);var replay=replay(s,store,c.requestId(),key);if(replay!=null)return replaySnapshot(s,store,json.readValue(replay,Contact.class));
         if(old.revision()!=c.revision())throw new StateConflictException("联系方式已变化，请刷新后再核验");
         if(!"PHONE".equals(old.type())&&"VERIFIED".equals(c.status()))throw new StateConflictException("手填微信线索不能标记为已建联，须由官方同步确认");
-        jdbc.update("UPDATE crm_contact_method SET status_code=?,verification_method=?,verified_at=?,verified_by=?,revision=revision+1,updated_at=?,updated_by=? WHERE tenant_id=? AND contact_id=? AND id=?",c.status(),"VERIFIED".equals(c.status())?c.verificationMethod():null,"VERIFIED".equals(c.status())?Timestamp.from(now):null,"VERIFIED".equals(c.status())?s.access().userId():null,Timestamp.from(now),s.access().userId(),tenant(s),person,method);
+        if (jdbc.update("UPDATE crm_contact_method SET status_code=?,verification_method=?,verified_at=?,verified_by=?,revision=revision+1,updated_at=?,updated_by=? WHERE tenant_id=? AND contact_id=? AND id=? AND revision=?",c.status(),"VERIFIED".equals(c.status())?c.verificationMethod():null,"VERIFIED".equals(c.status())?Timestamp.from(now):null,"VERIFIED".equals(c.status())?s.access().userId():null,Timestamp.from(now),s.access().userId(),tenant(s),person,method,c.revision()) != 1)
+            throw new StateConflictException("联系方式已变化，请刷新后再核验");
         var result=contact(s,store,person);audit(s,store,person,"VERIFY_METHOD",c.requestId(),key,c.reason(),before,result,now);return result;
     }
     @Override public List<Change> changes(StoreScope s,String store,String person){
@@ -185,7 +234,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
         var rows=jdbc.queryForList("SELECT salesperson_id,status_code FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=?",tenant(s),store,visit);
         if(rows.isEmpty())throw new StateConflictException("拜访不存在");return rows.getFirst();
     }
-    @Override public List<Contact> reception(StoreScope s,String store,String visit){access(s,store,false);visit(s,store,visit);return receptionRows(s,visit);}
+    @Override public List<Contact> reception(StoreScope s,String store,String visit){access(s,store,false);visit(s,store,visit);return receptionRows(s,visit).stream().map(c -> replaySnapshot(s,store,c)).toList();}
     private List<Contact> receptionRows(StoreScope s,String visit){
         return jdbc.query("SELECT contact_snapshot FROM crm_visit_contact WHERE tenant_id=? AND visit_id=? ORDER BY contact_id",(r,n)->snapshot(json.readValue(r.getString(1),Contact.class)),tenant(s),visit);
     }
@@ -195,7 +244,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
         var v=visit(s,store,visit);
         if(s.access().employeeId()==null||!s.access().employeeId().equals(v.get("salesperson_id").toString()))throw new AuthorizationDeniedException("visit-owner");
         String key=hash("RECEPTION",store,visit,c);var replay=replay(s,store,c.requestId(),key);
-        if(replay!=null)return json.readValue(replay,new TypeReference<List<Contact>>(){}).stream().map(this::snapshot).toList();
+        if(replay!=null)return json.readValue(replay,new TypeReference<List<Contact>>(){}).stream().map(row -> replaySnapshot(s,store,row)).toList();
         if(!"IN_PROGRESS".equals(v.get("status_code")))throw new StateConflictException("拜访已提交，不能修改接待人快照");
         var selected=c.contactIds().stream().sorted().map(id->{lockPerson(s,id);var p=contact(s,store,id);active(p);return p;}).toList();
         var before=receptionRows(s,visit);

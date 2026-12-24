@@ -21,7 +21,12 @@ public final class StoreVisitFieldworkModels {
         public Draft { contactIds=contactIds==null?List.of():List.copyOf(contactIds); businesses=businesses==null?List.of():List.copyOf(businesses); }
     }
     public record Accepted(Draft draft,String actorUserId,String employeeId,Map<String,String> labels,
-                           List<StoreContactModels.Contact> contacts) {}
+                           List<StoreContactModels.Contact> contacts) {
+        public Accepted project(boolean email) {
+            return contacts == null ? this : new Accepted(draft,actorUserId,employeeId,labels,
+                    contacts.stream().map(c -> StoreContactModels.project(c,email)).toList());
+        }
+    }
     public record Option(String code,String name) {}
     public record Form(long storeRevision,String businessStatus,String businessTypeCode,
                        List<Progress> businesses,Map<String,List<Option>> dictionaries,String syncStatus,Draft submitted,String visitStatus) {}

@@ -38,6 +38,7 @@ class StoreContactRoleMigrationTest {
             flyway.validate();
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             if (bootstrap) seed(db);
+            emailUpgrade(ds,db,locations,bootstrap);
             var before = db.queryForMap("SELECT * FROM crm_store_contact");
             assertThat(db.queryForList("SELECT * FROM crm_store_contact_role")).isEmpty();
             try (var conn = ds.getConnection()) {
@@ -65,6 +66,47 @@ class StoreContactRoleMigrationTest {
                         .isInstanceOf(org.springframework.dao.DataAccessException.class);
             }
         }
+    }
+
+    private static void emailUpgrade(DriverManagerDataSource ds,JdbcTemplate db,String[] locations,boolean bootstrap) throws Exception {
+        var script = new ClassPathResource("db/migration/V55__contact_email.sql");
+        String type = " CHECK (method_type IN ('PHONE','WECHAT_HINT'))";
+        String alter = "ALTER TABLE crm_contact_method ";
+        if (bootstrap) {
+            db.execute(alter+"ADD CONSTRAINT extra_type"+type);
+            try (var conn = ds.getConnection()) {
+                assertThatThrownBy(() -> ScriptUtils.executeSqlScript(conn,script)).hasMessageContaining("PREPARE");
+            }
+            db.execute(alter+"DROP CHECK crm_contact_method_chk_1, DROP CHECK extra_type");
+            try (var conn = ds.getConnection()) {
+                assertThatThrownBy(() -> ScriptUtils.executeSqlScript(conn,script)).hasMessageContaining("PREPARE");
+            }
+            db.execute(alter+"ADD CONSTRAINT legacy_method_type"+type);
+        } else {
+            try (var blocker = ds.getConnection(); var migration = ds.getConnection()) {
+                blocker.setAutoCommit(false);
+                blocker.createStatement().execute("SELECT id FROM crm_contact_method LIMIT 1");
+                migration.createStatement().execute("SET SESSION lock_wait_timeout=1");
+                assertThatThrownBy(() -> ScriptUtils.executeSqlScript(migration,script)).hasMessageContaining("EXECUTE");
+                blocker.rollback();
+            }
+        }
+        String insert = """
+                INSERT INTO crm_contact_method(id,tenant_id,contact_id,method_type,method_value,created_at,updated_at,created_by,updated_by)
+                VALUES(?,'t',?,'EMAIL','Test@example.com',NOW(),NOW(),'a','a')
+                """;
+        assertThatThrownBy(() -> db.update(insert,3,2)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        var upgrade = Flyway.configure().dataSource(ds).locations(locations).target("55").load();
+        upgrade.migrate();
+        upgrade.validate();
+        assertThat(upgrade.migrate().migrationsExecuted).isZero();
+        assertThat(db.update(insert,3,2)).isOne();
+        assertThatThrownBy(() -> db.update(insert,4,2)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(() -> db.update(insert,5,99)).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        for (String change : List.of("status_code='VERIFIED'","status_code='OTHER'","method_type='OTHER'"))
+            assertThatThrownBy(() -> db.update("UPDATE crm_contact_method SET "+change))
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThat(db.queryForObject("SELECT status_code FROM crm_contact_method",String.class)).isEqualTo("PENDING");
     }
 
     private static void batch(Connection conn, boolean repair) throws Exception {

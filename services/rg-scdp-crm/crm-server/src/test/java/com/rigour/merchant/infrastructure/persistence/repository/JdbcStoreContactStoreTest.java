@@ -184,6 +184,70 @@ class JdbcStoreContactStoreTest {
         assertThatThrownBy(() -> update(row,row.role(),null,"ACTIVE")).isInstanceOf(StateConflictException.class);
     }
 
+    private String key() { return UUID.randomUUID().toString(); }
+
+    @Test void emailReplayRestoreStatusAndActiveAccess() {
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var create = new Create(key(),"甲","老板",false,null,null,null,"A@example.com");
+        var p = fixture.inTx(() -> contacts.create(s,store,create,Instant.now()));
+        assertThat(p.methods()).hasSize(1);
+        var m = p.methods().getFirst();
+        assertThat(m.status()).isEqualTo("PENDING");
+        var different = new Create(create.requestId(),"甲","老板",false,null,null,null,"B@example.com");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.create(s,store,different,Instant.now()))).isInstanceOf(StateConflictException.class);
+        var same = new AddMethod(key(),"EMAIL","a@example.com","采集");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.addMethod(s,store,p.id(),same,Instant.now()))).hasMessageContaining("已存在");
+        var verify = new VerifyMethod(key(),1,"VERIFIED","PHONE_CALL","电话");
+        var invalid = new VerifyMethod(key(),1,"INVALID","PHONE_CALL","失效");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.verifyMethod(s,store,p.id(),m.id(),verify,Instant.now(),true))).hasMessageContaining("邮箱不支持");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.verifyMethod(s,store,p.id(),m.id(),invalid,Instant.now(),false))).hasMessageContaining("暂未开放");
+        var saved = fixture.inTx(() -> contacts.verifyMethod(s,store,p.id(),m.id(),invalid,Instant.now(),true));
+        assertThat(saved.methods().getFirst()).isEqualTo(new Method(m.id(),"EMAIL",m.value(),"INVALID",null,null,null,2));
+        var restored = fixture.inTx(() -> contacts.addMethod(s,store,p.id(),same,Instant.now()));
+        assertThat(restored.methods()).containsExactly(new Method(m.id(),"EMAIL",m.value(),"PENDING",null,null,null,3));
+        assertThat(fixture.inTx(() -> contacts.addMethod(s,store,p.id(),same,Instant.now()))).isEqualTo(restored);
+        assertThat(contacts.changes(s,store,p.id())).hasSize(3);
+        var stale = new VerifyMethod(key(),2,"INVALID",null,"旧版本");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.verifyMethod(s,store,p.id(),m.id(),stale,Instant.now(),true))).hasMessageContaining("已变化");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.addMethod(fixture.hangzhou("crm:store:visit-write","3"),
+                store,p.id(),same,Instant.now()))).isInstanceOf(AuthorizationDeniedException.class);
+        var other = add("乙",false);
+        assertThat(fixture.inTx(() -> contacts.addMethod(s,store,other.id(),new AddMethod(key(),"EMAIL",m.value(),"共享"),Instant.now())).id()).isNotEqualTo(p.id());
+        update(p,"老板",null,"LEFT");
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.addMethod(s,store,p.id(),same,Instant.now()))).hasMessageContaining("已离职");
+        assertThat(fixture.inTx(() -> contacts.create(s,store,create,Instant.now())).methods()).isEmpty();
+    }
+
+    @Test void concurrentCrossStoreEmailAndRollback() throws Exception {
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var p = add("甲",false);
+        String other=fixture.create("330105","第二门店");
+        fixture.claim(other,fixture.hangzhou("crm:pool:claim","2"));
+        fixture.inTx(() -> contacts.link(s,other,new Link(key(),store,p.id(),"老板",false,"核实"),Instant.now()));
+        var gate = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results = new ArrayList<Future<Boolean>>();
+            for (var id : List.of(store,other)) results.add(pool.submit(() -> {
+                gate.await(5,TimeUnit.SECONDS);
+                var cmd = new AddMethod(key(),"EMAIL",id.equals(store)?"A@example.com":"a@example.com","采集");
+                try { fixture.inTx(() -> contacts.addMethod(s,id,p.id(),cmd,Instant.now())); return true; }
+                catch (StateConflictException ex) { assertThat(ex.getMessage()).contains("已存在"); return false; }
+            }));
+            assertThat(List.of(results.getFirst().get(15,TimeUnit.SECONDS),results.getLast().get(15,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        var rollback = new Create(key(),"乙","老板",false,null,null,null,"other@example.com");
+        assertThatThrownBy(() -> fixture.inTx(() -> {
+            contacts.create(s,store,rollback,Instant.now());
+            throw new IllegalStateException("rollback");
+        })).hasMessageContaining("rollback");
+        for (String id : List.of(store,other)) {
+            var rows = contacts.list(s,id);
+            assertThat(rows).hasSize(1);
+            assertThat(rows.getFirst().methods()).filteredOn(m -> "EMAIL".equals(m.type())).hasSize(1);
+        }
+    }
+
     @Test void contactChangesAdvanceQueryVersionOnlyOnCommit() {
         var versions=new com.rigour.merchant.infrastructure.cache.JdbcCacheVersions(fixture.jdbc);
         var cache=new com.rigour.shared.cache.QueryCache(null,versions,()->null,()->true,null,"test",0,1);
@@ -239,13 +303,15 @@ class JdbcStoreContactStoreTest {
         fixture.tenant=UUID.randomUUID().toString();assertThatThrownBy(()->contacts.list(fixture.national("crm:store:manage","2"),store)).isInstanceOf(AuthorizationDeniedException.class);
     }
     @Test void releaseImmediatelyRevokesPrivateAccessIncludingIdempotentReplay(){
-        var s=fixture.hangzhou("crm:store:visit-write","2");var c=create("王店长",true);fixture.inTx(()->contacts.create(s,store,c,Instant.now()));
+        var s=fixture.hangzhou("crm:store:visit-write","2");var c=new Create(key(),"王店长","店长",true,null,null,null,"a@example.com");fixture.inTx(()->contacts.create(s,store,c,Instant.now()));
         var row=fixture.store.detail(s,store);fixture.inTx(()->{fixture.store.release(fixture.hangzhou("crm:pool:release","2"),store,new Release(UUID.randomUUID().toString(),row.revision(),"测试释放"));return null;});
         assertThatThrownBy(()->contacts.list(s,store)).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->fixture.inTx(()->contacts.create(s,store,c,Instant.now()))).isInstanceOf(AuthorizationDeniedException.class);
     }
     @Test void receptionCanBeEmptyAndSnapshotsPreserveIdentityAtVisitTime(){
         var s=fixture.hangzhou("crm:store:visit-write","2");var p=add("王店长",true);String visit="1";
+        var email = new AddMethod(key(),"EMAIL","person@example.com","采集");
+        fixture.inTx(() -> contacts.addMethod(s,store,p.id(),email,Instant.now()));
         var row=fixture.store.detail(s,store);
         fixture.jdbc.update("INSERT INTO crm_visit(id,tenant_id,store_id,ownership_id,salesperson_id,visited_at,accepted_at,checkin_accepted_at,checkin_longitude,checkin_latitude,checkin_coordinate_system,distance_meters,store_snapshot,validation_policy_version,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),120,30,'GCJ02',0,'{}','TEST',?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),'test','test')",visit,fixture.tenant,store,row.currentOwnershipId(),"2",UUID.randomUUID().toString());
         var empty=fixture.inTx(()->contacts.reception(s,store,visit,new Reception(UUID.randomUUID().toString(),List.of()),Instant.now()));assertThat(empty).isEmpty();
@@ -254,6 +320,11 @@ class JdbcStoreContactStoreTest {
         enableRoles();
         assertThat(contacts.reception(s,store,visit).getFirst().roles()).containsExactly(text("店长"));
         assertThat(contacts.reception(s,store,visit).getFirst().name()).isEqualTo("王店长");
+        assertThat(contacts.reception(s,store,visit).getFirst().methods()).anyMatch(m -> "EMAIL".equals(m.type()));
+        update(contacts.list(s,store).getFirst(),"老板",null,"LEFT");
+        assertThat(contacts.reception(s,store,visit).getFirst().methods()).noneMatch(m -> "EMAIL".equals(m.type()));
+        assertThat(fixture.jdbc.queryForObject("SELECT contact_snapshot FROM crm_visit_contact WHERE tenant_id=? AND visit_id=?",
+                String.class,fixture.tenant,visit)).contains("person@example.com");
         fixture.jdbc.update("UPDATE crm_visit SET status_code='SUBMITTED' WHERE tenant_id=? AND id=?",fixture.tenant,visit);
         assertThat(fixture.inTx(()->contacts.reception(s,store,visit,command,Instant.now()))).hasSize(1);
         assertThatThrownBy(()->fixture.inTx(()->contacts.reception(s,store,visit,new Reception(UUID.randomUUID().toString(),List.of()),Instant.now()))).isInstanceOf(StateConflictException.class);

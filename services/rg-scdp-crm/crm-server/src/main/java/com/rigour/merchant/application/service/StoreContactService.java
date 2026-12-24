@@ -26,9 +26,14 @@ public class StoreContactService {
     }
     public List<Contact> list(String store,String view){return contacts.list(scope(store,view,false),store);}
     public Contact create(String store,String view,Create c){
+        return create(store,view,c,false);
+    }
+    public Contact create(String store,String view,Create c,boolean allowEmail){
         if(c==null)bad("联系人参数不能为空");request(c.requestId());text(c.name(),100,"姓名或称呼");var roles=ContactRoles.normalize(c.role(),c.roles());
         String phone=trim(c.phone())==null?null:phone(c.phone());if(c.wechatHint()!=null&&c.wechatHint().length()>200)bad("微信线索不能超过200字");
-        return contacts.create(scope(store,view,true),store,new Create(c.requestId(),c.name().strip(),roles.first(),c.primary(),phone,trim(c.wechatHint()),roles.explicit()),clock.instant());
+        String email = ContactEmail.normalize(c.email());
+        if (email != null) ContactEmail.requireWrite(allowEmail);
+        return contacts.create(scope(store,view,true),store,new Create(c.requestId(),c.name().strip(),roles.first(),c.primary(),phone,trim(c.wechatHint()),roles.explicit(),email),clock.instant());
     }
     public Contact update(String store,String contact,String view,Update c){
         id(contact);if(c==null)bad("联系人参数不能为空");request(c.requestId());revision(c.revision());revision(c.personRevision());
@@ -45,16 +50,35 @@ public class StoreContactService {
         return contacts.link(access,store,command,clock.instant());
     }
     public Contact addMethod(String store,String contact,String view,AddMethod c){
+        return addMethod(store,contact,view,c,false);
+    }
+    public Contact addMethod(String store,String contact,String view,AddMethod c,boolean allowEmail){
         id(contact);if(c==null)bad("联系方式不能为空");request(c.requestId());text(c.reason(),500,"采集说明");
-        if(!Set.of("PHONE","WECHAT_HINT").contains(Objects.toString(c.type(),"")))bad("仅可手工录入电话或微信线索，企微建联须官方同步确认");
-        text(c.value(),200,"联系方式");String value="PHONE".equals(c.type())?phone(c.value()):c.value().strip();
+        if(!Set.of("PHONE","WECHAT_HINT","EMAIL").contains(Objects.toString(c.type(),"")))bad("仅可手工录入电话、邮箱或微信线索，企微建联须官方同步确认");
+        String value;
+        if ("EMAIL".equals(c.type())) {
+            ContactEmail.requireWrite(allowEmail);
+            value = ContactEmail.normalize(c.value());
+            if (value == null) bad("请填写邮箱");
+        } else {
+            text(c.value(),200,"联系方式");
+            value = "PHONE".equals(c.type()) ? phone(c.value()) : c.value().strip();
+        }
         return contacts.addMethod(scope(store,view,true),store,contact,new AddMethod(c.requestId(),c.type(),value,c.reason()),clock.instant());
     }
     public Contact verifyMethod(String store,String contact,String method,String view,VerifyMethod c){
+        return verifyMethod(store,contact,method,view,c,false);
+    }
+    public Contact verifyMethod(String store,String contact,String method,String view,VerifyMethod c,boolean allowEmail){
         id(contact);id(method);if(c==null)bad("核验参数不能为空");request(c.requestId());revision(c.revision());text(c.reason(),500,"核验依据");
         if(!Set.of("VERIFIED","INVALID","PENDING").contains(Objects.toString(c.status(),"")))bad("核验状态无效");
+        var access = scope(store,view,true);
+        if ("VERIFIED".equals(c.status()) && contacts.list(access,store).stream()
+                .filter(p -> p.id().equals(contact) && "ACTIVE".equals(p.status()))
+                .flatMap(p -> p.methods().stream()).anyMatch(m -> m.id().equals(method) && "EMAIL".equals(m.type())))
+            bad("邮箱不支持电话核验或标记已核验");
         if("VERIFIED".equals(c.status())&&!Set.of("ON_SITE","PHONE_CALL").contains(Objects.toString(c.verificationMethod(),"")))bad("请选择现场确认或拨通核验");
-        return contacts.verifyMethod(scope(store,view,true),store,contact,method,c,clock.instant());
+        return contacts.verifyMethod(access,store,contact,method,c,clock.instant(),allowEmail);
     }
     public List<Change> changes(String store,String contact,String view){id(contact);return contacts.changes(scope(store,view,false),store,contact);}
     public List<Contact> reception(String store,String visit,String view){id(visit);return contacts.reception(scope(store,view,false),store,visit);}

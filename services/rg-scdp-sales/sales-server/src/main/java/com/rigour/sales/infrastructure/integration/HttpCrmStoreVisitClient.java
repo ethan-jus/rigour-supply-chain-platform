@@ -43,7 +43,7 @@ public class HttpCrmStoreVisitClient implements CrmStoreVisitClient {
         return response.data();
     }
     public com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted validateFieldwork(String store,String visit,com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft draft){
-        var uri=URI.create(base+"/api/v1/crm/stores/"+store+"/visits/"+visit+"/fieldwork/validate");
+        var uri=URI.create(base+"/api/v1/crm/stores/"+store+"/visits/"+visit+"/fieldwork/validate?includeEmail=true");
         var r=client.post().uri(uri).headers(h->OutboundContextHeaders.caller(signer,"POST",uri,AuthorizationContext.requireCurrent()).forEach(h::set)).body(draft)
             .retrieve().onStatus(status->status.value()==400||status.value()==409,(request,response)->{
                 String message="拜访信息校验失败，请刷新后确认";

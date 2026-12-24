@@ -7,12 +7,18 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping("/api/v1/crm/stores/{store}")
 public class StoreWorkController {
+    @org.springframework.beans.factory.annotation.Value("${crm.contact-email.read-enabled:false}") private boolean readEmail;
     private final StoreWorkService service;
     public StoreWorkController(StoreWorkService service){this.service=service;}
     @org.springframework.beans.factory.annotation.Autowired private com.rigour.merchant.application.service.StoreVisitFieldworkService fieldwork;
     @GetMapping("/fieldwork-profile") public ApiResponse<com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Profile> profile(@PathVariable String store,@RequestParam(defaultValue="MINE") String view){return ApiResponse.success(fieldwork.profile(store,view));}
     @GetMapping("/visits/{visit}/fieldwork") public ApiResponse<com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Form> fieldwork(@PathVariable String store,@PathVariable String visit){return ApiResponse.success(fieldwork.form(store,visit));}
-    @PostMapping("/visits/{visit}/fieldwork/validate") public ApiResponse<com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted> validateFieldwork(@PathVariable String store,@PathVariable String visit,@RequestBody com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft draft){return ApiResponse.success(fieldwork.validate(store,visit,draft));}
+    @PostMapping("/visits/{visit}/fieldwork/validate")
+    public ApiResponse<com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted> validateFieldwork(@PathVariable String store,@PathVariable String visit,@RequestBody com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft draft,
+            @RequestParam(defaultValue="false") boolean includeEmail) {
+        boolean show = includeEmail && readEmail;
+        return ApiResponse.success(fieldwork.validate(store,visit,draft).project(show));
+    }
     @GetMapping("/visits/{visit}/capture") public ApiResponse<com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context> capture(@PathVariable String store,@PathVariable String visit){return ApiResponse.success(service.capture(store,visit));}
     @GetMapping("/visits/{visit}/evidence-access") public ApiResponse<String> evidenceAccess(@PathVariable String store,@PathVariable String visit){return ApiResponse.success(service.evidenceAccess(store,visit));}
     @PostMapping("/visits") public ApiResponse<Visit> checkIn(@PathVariable String store,@RequestBody CheckIn c){if(c==null || c.captureRef()==null)throw new com.rigour.shared.core.exception.RequestValidationException("请从销售工作台开始门店拜访");
