@@ -15,7 +15,8 @@ public final class AppScopeRules {
         if (Set.of("sales:visit-plan:read", "sales:visit-plan:write", "sales:dashboard:read", "sales:fieldwork:read", "sales:visit-record:read", "sales:visit-record:export", "sales:location:sensitive:read", "sales:recording:sensitive:play",
                 "sales:evidence:sensitive:read", "sales:visit:review", "sales:risk:read", "sales:risk:write").contains(action))
             return "EMPLOYEE";
-        if ((action.startsWith("integration:wecom-scope:") || action.startsWith("integration:wecom-events:"))) return "EMPLOYEE";
+        if (action.startsWith("integration:wecom-scene:") || action.startsWith("sales:wecom-scene:")
+                || action.startsWith("integration:wecom-scope:") || action.startsWith("integration:wecom-events:")) return "EMPLOYEE";
         if (action.startsWith("order:logistics-cost:")) return "INVENTORY";
         if (action.startsWith("erp:cost:marketing:")) return "EMPLOYEE";
         return action.startsWith("crm:")

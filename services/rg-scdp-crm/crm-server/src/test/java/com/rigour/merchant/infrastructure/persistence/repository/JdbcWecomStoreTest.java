@@ -13,6 +13,7 @@ import com.rigour.merchant.api.v1.model.WecomStatus.Query;
 import org.junit.jupiter.api.*;
 import com.rigour.integration.api.v1.model.WecomDelta;
 import com.rigour.integration.api.v1.model.WecomRead;
+import com.rigour.merchant.api.v1.model.WecomScene;
 import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import com.rigour.shared.core.sync.RecordEnvelope;
 import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
@@ -208,6 +209,29 @@ class JdbcWecomStoreTest {
         db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
         assertThat(read.read(user,rights,q,false).items().getFirst().identities().getFirst().profile().externalUserId()).isNull();
         var full=read.read(user,rights,detail,true).items().getFirst().identities().getFirst().profile();
+        var capture=UUID.randomUUID();
+        var ownership=db.queryForObject("SELECT current_ownership_id FROM crm_store_summary WHERE tenant_id=? AND store_id=?",String.class,f.tenant,store);
+        db.update("""
+                INSERT INTO crm_visit(id,tenant_id,store_id,ownership_id,salesperson_id,visited_at,accepted_at,checkin_accepted_at,
+                checkin_longitude,checkin_latitude,checkin_coordinate_system,distance_meters,store_snapshot,validation_policy_version,
+                request_id,created_at,updated_at,created_by,updated_by,capture_ref,status_code)
+                VALUES(?,?,?,?,'2',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),120,30,'GCJ02',0,'{}','TEST',?,
+                UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),'test','test',?,'IN_PROGRESS')
+                """,local,f.tenant,store,ownership,UUID.randomUUID().toString(),capture.toString());
+        var visit=new WecomScene.Visit(f.tenant,"actor","2",store,ownership,local,capture,b.expires());
+        var grant=new WecomScene.Grant(b.scope(),1,1,hash("employee-account"),b.expires());
+        var friend=new WecomScene.Lookup(new WecomScene.Call(visit,WecomScene.Action.FRIENDS,null,null,null,null,null,b.expires()),
+                new WecomScene.Answer(grant,null,"OK",0,null,List.of(),null));
+        assertThat(read.candidates(user,user,friend).rows().getFirst().identity()).isEqualTo(local);
+        assertThatThrownBy(()->read.candidates(user,restricted,friend)).isInstanceOf(StateConflictException.class);
+        var signal=new WecomScene.Signal(UUID.randomUUID(),hash(List.of("corp:app","first")),now.minusSeconds(10).getEpochSecond(),0,true);
+        var scan=new WecomScene.Lookup(new WecomScene.Call(visit,WecomScene.Action.SCANS,null,null,null,null,null,b.expires()),
+                new WecomScene.Answer(grant,null,"OK",0,null,List.of(signal),null));
+        assertThat(read.candidates(user,user,scan).rows().getFirst().identity()).isNull();
+        db.update("INSERT INTO crm_wecom_delta_receipt VALUES(?,?,?,?,0,?)",f.tenant,signal.event().toString(),b.scope(),UUID.randomUUID().toString(),"a".repeat(64));
+        assertThat(read.candidates(user,user,scan).rows().getFirst().identity()).isEqualTo(local);
+        db.update("DELETE FROM crm_visit WHERE tenant_id=? AND id=?",f.tenant,local);
+        assertThatThrownBy(()->read.candidates(user,user,friend)).isInstanceOf(StateConflictException.class);
         assertThat(full.externalUserId()).isEqualTo("first");
         assertThat(full.avatarUrl()).isEqualTo("https://wx.qlogo.cn/x");
         assertThat(read.read(user,Map.of("status",user),detail,true).items().getFirst().identities()).isEmpty();

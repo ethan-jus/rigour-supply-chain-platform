@@ -79,6 +79,10 @@ public final class HttpWecomSources implements ScopeSources {
         private JsonNode call(String path,Map<String,String> params,String phone){
             return exchange(path,params,phone==null?null:Map.of("mobile",phone));
         }
+        JsonNode contactWay(String operation,Object body){
+            if(!Set.of("add_contact_way","get_contact_way","del_contact_way").contains(operation))throw new Failure("INVALID_OPERATION");
+            return exchange("externalcontact/"+operation,Map.of(),body);
+        }
         JsonNode customers(String user,String cursor){
             var request=new HashMap<String,Object>();
             request.put("userid_list",List.of(user));request.put("limit",100);

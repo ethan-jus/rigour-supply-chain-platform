@@ -3,6 +3,7 @@ package com.rigour.merchant.application.service;
 import static com.rigour.integration.api.v1.model.WecomRead.*;
 import com.rigour.integration.api.v1.model.WecomDelivery;
 import com.rigour.merchant.api.v1.model.WecomStatus.*;
+import com.rigour.merchant.api.v1.model.WecomScene;
 import com.rigour.merchant.application.port.out.WecomReadStore;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
@@ -84,5 +85,25 @@ public class WecomReadService {
         if(!rights.containsKey("status") || "MINE".equals(q.view()) && base.access().employeeId()==null)
             throw new AuthorizationDeniedException("crm:store:wecom-status");
         return store.read(base,Map.copyOf(rights),q,detail);
+    }
+
+    public WecomScene.Page candidates(WecomScene.Encrypted body){
+        var actor=AuthorizationContext.requireCurrent();
+        AuthorizationContext.requirePermission(WecomScene.READ);
+        WecomScene.Lookup lookup;
+        try{
+            byte[] bytes=com.rigour.shared.core.sync.RecordEnvelope.open(env.getRequiredProperty("WECOM_SCENE_TRANSPORT_KEY"),
+                    WecomScene.CRM+actor.tenantId(),body.bytes());
+            lookup=new tools.jackson.databind.ObjectMapper().readValue(bytes,WecomScene.Lookup.class);
+        }catch(RuntimeException error){throw invalid();}
+        var call=lookup.call();
+        var v=call.visit();
+        if(!"TENANT".equals(actor.principalScope()) || !v.tenant().equals(actor.tenantId().toString())
+                || !v.actor().equals(actor.userId().toString()) || call.deadline()<=System.currentTimeMillis()
+                || lookup.answer().grant().until()>call.deadline())throw invalid();
+        if(call.action()==WecomScene.Action.SELECT)AuthorizationContext.requirePermission(WecomScene.CONFIRM);
+        var base=pools.scope("crm:pool:private-read");
+        if(!v.employee().equals(base.access().employeeId()))throw invalid();
+        return store.candidates(base,pools.scope("crm:store:wecom-identity"),lookup);
     }
 }

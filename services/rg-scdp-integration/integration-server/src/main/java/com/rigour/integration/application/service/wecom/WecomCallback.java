@@ -16,7 +16,10 @@ public class WecomCallback {
     public record Input(String route,boolean verification,Map<String,String> query,String xml,long deadline) {
         @Override public String toString(){return "[callback]";}
     }
-    public record Event(String kind,String change,String user,String external,long time,String source,String digest,boolean uncertain) {
+    public record Event(String kind,String change,String user,String external,long time,String source,String digest,boolean uncertain,String stateHash) {
+        public Event(String kind,String change,String user,String external,long time,String source,String digest,boolean uncertain){
+            this(kind,change,user,external,time,source,digest,uncertain,null);
+        }
         @Override public String toString(){return "[event]";}
         public boolean revocation(){return "change_contact".equals(kind) || "change_auth".equals(kind)
                 || "cancel_auth".equals(kind) || "change_agent".equals(kind);}
@@ -59,7 +62,11 @@ public class WecomCallback {
         if(at<=0 || at>now.getEpochSecond()+300)throw new Failure("INVALID_CALLBACK");
         String digest=hash(fields);
         String source=hash(List.of(route.corpId(),route.agentId(),stable==null?"derived":"official",stable==null?digest:stable));
-        return new Verified(null,new Event(kind,change,user,external,at,source,digest,stable==null && !fields.containsKey("Seq")));
+        return new Verified(null,new Event(kind,change,user,external,at,source,digest,stable==null && !fields.containsKey("Seq"),
+                sceneHash(fields.get("State"))));
+    }
+    static String sceneHash(String state){
+        return state!=null && state.matches("[a-zA-Z0-9_-]{24}")?hash(state):null;
     }
     private String decode(Route route,String version,String mac,String ts,String nonce,String cipher){
         try {

@@ -114,6 +114,14 @@ public class JdbcEventStore implements EventStore {
                 """,tenant,key,id,hash(route.ref()),target==null?null:target.key(),e.source(),e.digest(),e.kind(),e.change(),e.time(),
                 emp,external,subject==null?0:subject.generation(),subject==null?0:subject.revision(),seq,sealed,route.wrappingVersion(),
                 e.uncertain(),error==null?"WAITING_CONSUMER":"BLOCKED",error);
+        if(error==null && "add_external_contact".equals(e.change()) && e.stateHash()!=null){
+            try{
+                db.update("INSERT INTO wecom_scene_candidate VALUES(?,?,?,?)",
+                        tenant,id,e.stateHash(),hash(List.of(first.identityScope(),e.external())));
+            }catch(org.springframework.dao.DataAccessException failure){
+                org.slf4j.LoggerFactory.getLogger(JdbcEventStore.class).warn("场景候选未登记，继续保存客户事件");
+            }
+        }
         if(e.external()!=null)db.update("""
                 INSERT INTO wecom_observation(tenant_id,identity_key,external_key,arrivals) VALUES(?,?,?,1)
                 ON DUPLICATE KEY UPDATE arrivals=arrivals+1

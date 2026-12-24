@@ -42,7 +42,7 @@ class WecomInboxTest {
             IntegrationV34MigrationResources.configure(upgrade);
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("43");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("44");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             var tenant=UUID.randomUUID();var actor=UUID.randomUUID();
@@ -78,6 +78,7 @@ class WecomInboxTest {
             }
             assertThat(store.confirmed(d,b.generation())).isTrue();
             env.setProperty("WECOM_READ_ACCOUNT_KEY",Base64.getEncoder().encodeToString(new byte[32]));
+            SceneChecks.verify(db,tx,env,d,store,route,b);
             var grants=new JdbcReadGrantJournal(db,env,cipher);
             var firstGrant=tx.execute(t->grants.issue(d));
             assertThat(firstGrant.total()).isOne();

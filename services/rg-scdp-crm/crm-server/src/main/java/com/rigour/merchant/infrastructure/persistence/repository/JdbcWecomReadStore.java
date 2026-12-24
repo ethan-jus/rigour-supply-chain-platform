@@ -4,6 +4,7 @@ import static com.rigour.integration.api.v1.model.WecomRead.*;
 import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
 import com.rigour.integration.api.v1.model.WecomDelta;
 import com.rigour.merchant.api.v1.model.WecomStatus.*;
+import com.rigour.merchant.api.v1.model.WecomScene;
 import com.rigour.merchant.application.service.StoreScope;
 import com.rigour.merchant.application.port.out.WecomReadStore;
 import com.rigour.shared.core.exception.StateConflictException;
@@ -344,4 +345,77 @@ public class JdbcWecomReadStore implements WecomReadStore {
         return new Result(now,expiry,List.copyOf(result));
     }
     private Result empty(){long now=System.currentTimeMillis();return new Result(now,now,List.of());}
+
+    private record Friend(String id,String key,String name,long added,long version,long seq,long profileVersion){}
+    @Override @Transactional(isolation=Isolation.READ_COMMITTED)
+    public WecomScene.Page candidates(StoreScope base,StoreScope identity,WecomScene.Lookup lookup){
+        var call=lookup.call();
+        var v=call.visit();
+        var grant=lookup.answer().grant();
+        require(redact && v.tenant().equals(base.access().tenantId().toString()) && v.employee().equals(base.access().employeeId())
+                && restrict(base,v.store(),true)!=null && restrict(identity,v.store(),true)!=null);
+        require(db.queryForList("""
+                SELECT v.id FROM crm_visit v JOIN crm_store_summary q USING(tenant_id,store_id)
+                WHERE v.tenant_id=? AND v.id=? AND v.capture_ref=? AND v.store_id=? AND v.salesperson_id=?
+                AND v.ownership_id=? AND q.current_ownership_id=v.ownership_id AND v.status_code='IN_PROGRESS' FOR SHARE
+                """,v.tenant(),v.visit(),v.capture().toString(),v.store(),v.employee(),v.ownership()).size()==1);
+        var lease=leases(v.tenant(),System.currentTimeMillis()).get(grant.scope());
+        require(lease!=null && profile.contains(lease.domain()) && db.queryForList("""
+                SELECT scope_key FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=? AND generation=? AND paused=0 FOR SHARE
+                """,v.tenant(),grant.scope(),grant.generation()).size()==1);
+        var e=lease.staff().get(v.employee());
+        require(e!=null && e.binding()==grant.binding() && e.accountHash().equals(grant.accountHash())
+                && e.employed() && e.visible() && !e.unresolved() && !e.pendingDelete());
+        long until=Math.min(lease.expires(),Math.min(grant.until(),v.cutoff()));
+        boolean scan=call.action()==WecomScene.Action.SCANS || call.candidate()!=null;
+        var signals=lookup.answer().signals();
+        var rows=new ArrayList<WecomScene.Candidate>();
+        if(scan && signals.isEmpty())return new WecomScene.Page(List.of(),null,until);
+        var params=new ArrayList<Object>(List.of(v.tenant(),lease.identityScope(),v.employee(),grant.scope(),grant.binding()));
+        String filter;
+        if(scan){
+            filter="i.identity_key IN ("+String.join(",",Collections.nCopies(signals.size(),"?"))+")";
+            signals.forEach(s->params.add(s.key()));
+        }else if(call.identity()!=null){
+            filter="i.id=?";params.add(call.identity());
+        }else{
+            filter="i.id<?";params.add(Objects.toString(call.cursor(),Long.toString(Long.MAX_VALUE)));
+        }
+        var friends=db.query("""
+                SELECT i.id,i.identity_key,i.display_name,r.added_at,r.observation_version,r.last_event_seq,i.observation_version
+                FROM crm_wecom_identity i JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id
+                WHERE i.tenant_id=? AND BINARY i.identity_scope=BINARY ? AND r.employee_id=? AND r.auth_scope=?
+                AND r.binding_revision=? AND r.active=1 AND
+                """+filter+" ORDER BY i.id DESC LIMIT 21 FOR SHARE",
+                (rs,n)->new Friend(rs.getString(1),rs.getString(2),rs.getString(3),rs.getTimestamp(4).getTime(),
+                        rs.getLong(5),rs.getLong(6),rs.getLong(7)),params.toArray());
+        String next=null;
+        if(scan){
+            next=lookup.answer().next();
+            var receipts=new HashMap<String,Long>();
+            var args=new ArrayList<Object>(List.of(v.tenant(),grant.scope()));
+            signals.forEach(s->args.add(s.event().toString()));
+            db.query("SELECT event_id,revision FROM crm_wecom_delta_receipt WHERE tenant_id=? AND scope_key=? AND event_id IN ("
+                    +String.join(",",Collections.nCopies(signals.size(),"?"))+")",rs->{
+                receipts.put(rs.getString(1),rs.getLong(2));
+            },args.toArray());
+            for(var signal:signals){
+                var matching=friends.stream().filter(f->signal.applied() && signal.key().equals(f.key()) && !blocked(e,f.key())
+                        && f.version()>=receipts.getOrDefault(signal.event().toString(),Long.MAX_VALUE)
+                        && f.seq()>=signal.seq() && f.added()/1000==signal.time()).toList();
+                if(matching.size()!=1)rows.add(new WecomScene.Candidate(signal.event(),null,"SCANS",null,signal.time()*1000,null));
+                else rows.add(choice(v,grant,matching.getFirst(),signal.event()));
+            }
+        }else{
+            if(friends.size()>20)next=friends.get(19).id();
+            friends.stream().limit(20).filter(f->!blocked(e,f.key())).forEach(f->rows.add(choice(v,grant,f,null)));
+        }
+        require(until>System.currentTimeMillis());
+        return new WecomScene.Page(rows,next,until);
+    }
+    private static WecomScene.Candidate choice(WecomScene.Visit v,WecomScene.Grant g,Friend f,UUID event){
+        String version=hash(List.of(v,g.scope(),g.generation(),g.binding(),g.accountHash(),f.id(),f.added(),
+                f.version(),f.profileVersion(),Objects.toString(event,"")));
+        return new WecomScene.Candidate(event,f.id(),event==null?"FRIENDS":"SCANS",f.name(),f.added(),version);
+    }
 }

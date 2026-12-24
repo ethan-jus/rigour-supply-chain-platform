@@ -2,6 +2,7 @@ package com.rigour.merchant.api;
 
 import com.rigour.integration.api.v1.model.WecomRead;
 import com.rigour.merchant.api.v1.model.WecomStatus.*;
+import com.rigour.merchant.api.v1.model.WecomScene;
 import com.rigour.merchant.application.service.WecomReadService;
 import com.rigour.shared.core.api.ApiResponse;
 import java.util.List;
@@ -25,5 +26,9 @@ public class WecomReadController {
             @RequestParam(required=false) String storeId){
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(
                 service.read(new Query(view,storeId,List.of(),List.of(id),false),true)));
+    }
+    @PostMapping(WecomScene.CRM)
+    public ResponseEntity<ApiResponse<WecomScene.Page>> candidates(@RequestBody WecomScene.Encrypted body){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.candidates(body)));
     }
 }

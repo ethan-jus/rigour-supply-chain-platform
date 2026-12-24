@@ -36,6 +36,14 @@ class WecomCallbackTest {
         assertThat(first.uncertain()).isTrue();
         assertThat(callbacks.verify(route,sample(xml,false),Instant.now()).event()).isEqualTo(first);
     }
+    @Test void stateOnlyAddsAnOptionalIndexWithoutChangingLegacyDigest(){
+        for(String state:List.of("a".repeat(24),"!", "z".repeat(512))){
+            var payload=xml.replace("</xml>","<State>"+state+"</State></xml>");
+            var event=callbacks.verify(route,sample(payload,false),Instant.now()).event();
+            assertThat(event.digest()).isEqualTo(ScopeConfig.hash(WecomCallback.parse(payload)));
+            assertThat(event.stateHash()).isEqualTo(state.length()==24?ScopeConfig.hash(state):null);
+        }
+    }
     @Test void rotationExpiresAndRejectsInvalidMessages(){
         var v=sample(xml,false);
         var now=Instant.now();
