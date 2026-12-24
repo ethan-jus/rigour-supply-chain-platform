@@ -42,7 +42,7 @@ class WecomInboxTest {
             IntegrationV34MigrationResources.configure(upgrade);
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("42");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("43");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             var tenant=UUID.randomUUID();var actor=UUID.randomUUID();
@@ -77,6 +77,13 @@ class WecomInboxTest {
                 store.notified(notice,true);
             }
             assertThat(store.confirmed(d,b.generation())).isTrue();
+            env.setProperty("WECOM_READ_ACCOUNT_KEY",Base64.getEncoder().encodeToString(new byte[32]));
+            var grants=new JdbcReadGrantJournal(db,env,cipher);
+            var firstGrant=tx.execute(t->grants.issue(d));
+            assertThat(firstGrant.total()).isOne();
+            assertThat(firstGrant.parts().getFirst().rows().getFirst().baseline()).isFalse();
+            assertThat(firstGrant.expires()-firstGrant.issued()).isLessThanOrEqualTo(30000);
+            assertThat(grants.issue(d)).isNull();
             java.util.function.Consumer<WecomCallback.Event> ingest=e->tx.executeWithoutResult(t->
                     store.receive(route,List.of(d),e,System.currentTimeMillis()+2500));
             var first=event("a","abc");
@@ -91,6 +98,10 @@ class WecomInboxTest {
             ingest.accept(event("b","abc"));
             ingest.accept(event("c","ABC"));
             var report=store.report(d,1,20,false,false,false);
+            db.update("UPDATE wecom_scope_head SET read_due=NULL WHERE tenant_id=?",d.tenant());
+            var changed=tx.execute(t->grants.issue(d)).parts().getFirst().rows().getFirst();
+            assertThat(changed.pending()).isTrue();
+            assertThat(changed.uncertain()).contains(hash(List.of(d.identityScope(),"abc")));
             assertThat(report.total()).isEqualTo(3);
             assertThat(report.duplicates()).isEqualTo(3);
             assertThat(report.unresolved()).isEqualTo(-1);

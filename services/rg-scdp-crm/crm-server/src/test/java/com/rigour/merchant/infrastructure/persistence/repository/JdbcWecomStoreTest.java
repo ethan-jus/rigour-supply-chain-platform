@@ -7,7 +7,14 @@ import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.time.Instant;
 import java.util.*;
+import com.rigour.integration.api.v1.model.WecomRead.*;
+import com.rigour.integration.api.v1.model.WecomDelivery.Notice;
+import com.rigour.merchant.api.v1.model.WecomStatus.Query;
 import org.junit.jupiter.api.*;
+import com.rigour.integration.api.v1.model.WecomDelta;
+import com.rigour.integration.api.v1.model.WecomRead;
+import com.rigour.shared.core.sync.RecordEnvelope;
+import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
 
 class JdbcWecomStoreTest {
     static JdbcWecomStore wecom; static JdbcStoreContactStore contacts;
@@ -100,5 +107,98 @@ class JdbcWecomStoreTest {
         assertThat(wecom.list(s,true,false,page.nextCursor(),1).items().getFirst().id()).isNotEqualTo(page.items().getFirst().id());
         sync("2",2);sync("2",1,customer("one","BASELINE"));assertThat(rows("2").total()).isZero();
         assertThatThrownBy(()->sync("2",2,customer("one","BASELINE"))).isInstanceOf(StateConflictException.class);
+    }
+    static final String KEY=Base64.getEncoder().encodeToString(new byte[32]);
+    private Batch grant(long sequence,boolean pending){
+        var id=UUID.randomUUID();
+        String scope=com.rigour.integration.api.v1.model.WecomDelivery.fenceKey("corp","1","xa","corp:app");
+        var sealed=RecordEnvelope.seal(KEY,WecomRead.aad(f.tenant,scope,id,"2"),"employee-account".getBytes());
+        var self=new Employee("2","E2",hash("employee-account"),Base64.getEncoder().encodeToString(sealed),1,true,true,true,System.currentTimeMillis()-1000,1,1,
+                pending,false,false,pending?List.of(com.rigour.integration.api.v1.model.WecomSnapshot.hash(List.of("corp:app","first"))):List.of());
+        var gap=pending || sequence==5;
+        var other=new Employee("3","E3",hash("other"),"hidden",1,true,true,!gap,gap?0:System.currentTimeMillis()-1000,
+                1,1,false,false,false,List.of());
+        long issued=System.currentTimeMillis();
+        return new Batch(f.tenant,"corp","1","xa","corp:app",1,UUID.randomUUID(),issued-2000,id,
+                sequence,issued,issued+30000,true,1,2,List.of(new Part(1,List.of(self,other))));
+    }
+    @Test void shortLeaseScopesAndStickyRedaction(){
+        var db=JdbcStorePoolStoreTest.jdbc;
+        var b=grant(1,false);var fence=new JdbcWecomFence(db);
+        var env=new org.springframework.mock.env.MockEnvironment();
+        var domains=Set.of(b.domain());
+        env.setProperty("WECOM_READ_ACCOUNT_KEY",KEY);
+        env.setProperty("WECOM_DETAIL_KEK_TEST",KEY);
+        var delta=new JdbcWecomDeltaStore(db,fence,env,"TEST",Optional.empty());
+        var read=new JdbcWecomReadStore(db,delta,env,true,domains,domains,domains,domains);
+        var user=f.hangzhou("crm:pool:private-read","2");
+        var writer=f.hangzhou("crm:store:visit-write","2");
+        var rights=Map.of("status",user,"identity",user,"copy",user);
+        sync("2",1,customer("first","BASELINE"));
+        var local=rows("2").items().getFirst().id();
+        var person=f.inTx(()->wecom.bind(writer,local,new Bind(UUID.randomUUID().toString(),store,null,"张老板","老板","已确认"),now));
+        var q=new Query("MINE",store,List.of(person.id()),List.of(),false);
+        var detail=new Query("MINE",store,List.of(),List.of(local),false);
+        var restricted=f.hangzhou("crm:pool:private-read","3");
+        assertThat(read.read(restricted,Map.of("status",restricted),q,false).items()).isEmpty();
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("STALE");
+        fence.receive(new Notice(f.tenant,b.scope(),1,false));
+        db.update("UPDATE crm_wecom_relation SET auth_scope=?,binding_revision=1 WHERE tenant_id=?",b.scope(),f.tenant);
+        f.inTx(()->{read.renew(b);read.renew(b);return null;});
+        assertThat(contacts.list(user,store).getFirst().wecomRelations()).isEmpty();
+        assertThat(rows("2").items().getFirst().relations()).isEmpty();
+        var legacy=read.read(user,rights,q,false).items().getFirst();
+        assertThat(legacy.status()).isEqualTo("SELF");
+        assertThat(legacy.identities().getFirst().profile().displayId()).isEqualTo("待同步");
+        db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
+        assertThat(read.read(user,rights,q,false).items().getFirst().identities().getFirst().profile().externalUserId()).isNull();
+        var full=read.read(user,rights,detail,true).items().getFirst().identities().getFirst().profile();
+        assertThat(full.externalUserId()).isEqualTo("first");
+        assertThat(full.avatarUrl()).isEqualTo("https://wx.qlogo.cn/x");
+        assertThat(read.read(user,Map.of("status",user),detail,true).items().getFirst().identities()).isEmpty();
+        var json=new tools.jackson.databind.ObjectMapper();
+        var aad=json.writeValueAsString(List.of(f.tenant,b.scope(),hash(List.of("corp:app","first")),"2",now.minusSeconds(10).getEpochSecond()));
+        var note=new WecomDelta.Notes("经理 13800000000","电话 １２３４",List.of("13800000000"),List.of(new WecomDelta.Tag("id","g","客户",1)));
+        db.update("""
+                INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
+                FROM crm_wecom_relation WHERE tenant_id=?
+                """,RecordEnvelope.seal(KEY,aad,json.writeValueAsBytes(note)),f.tenant);
+        var permission=Map.of("status",user,"identity",user,"account",user,"notes",user);
+        var info=read.read(user,permission,detail,true).items().getFirst().identities().getFirst();
+        assertThat(info.profile().externalUserId()).isNull();
+        var follow=info.followRows().getFirst();
+        assertThat(follow.userid()).isEqualTo("employee-account");
+        assertThat(follow.tags()).containsExactly("客户");
+        assertThat(follow.remark()).startsWith("经理").doesNotContain("138");
+        assertThat(follow.description()).doesNotContain("１","1");
+        assertThat(follow.mobiles().getFirst()).doesNotContain("138");
+        assertThat(read.read(user,rights,detail,true).items().getFirst().identities().getFirst()
+                .followRows().getFirst().remark()).isNull();
+        db.update("DELETE FROM crm_wecom_relation_detail WHERE tenant_id=?",f.tenant);
+        assertThatThrownBy(()->read.renew(grant(1,false))).isInstanceOf(StateConflictException.class);
+        read.renew(grant(2,true));
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("STALE");
+        assertThatThrownBy(()->read.renew(b)).isInstanceOf(StateConflictException.class);
+        read.renew(grant(3,false));
+        db.update("UPDATE crm_wecom_relation SET employee_id='3' WHERE tenant_id=?",f.tenant);
+        var colleague=read.read(user,rights,q,false).items().getFirst();
+        assertThat(colleague.status()).isEqualTo("COLLEAGUE");
+        assertThat(colleague.identities()).isEmpty();
+        db.update("UPDATE crm_wecom_relation SET active=0,end_basis='SNAPSHOT_DELETE' WHERE tenant_id=?",f.tenant);
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("ENDED");
+        var empty=f.inTx(()->contacts.create(writer,store,new Create(UUID.randomUUID().toString(),"新联系人","老板",false,null,null),now));
+        assertThat(read.read(user,rights,new Query("MINE",store,List.of(empty.id()),List.of(),true),false)
+                .items().getFirst().status()).isEqualTo("NONE");
+        read.renew(grant(5,false));
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("STALE");
+        db.update("UPDATE crm_wecom_relation SET employee_id='2',active=1,end_basis=NULL WHERE tenant_id=?",f.tenant);
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("SELF");
+        db.update("UPDATE crm_wecom_read_head SET expires_ms=0 WHERE tenant_id=?",f.tenant);
+        assertThat(read.read(user,rights,detail,true).items().getFirst().identities()).isEmpty();
+        fence.receive(new Notice(f.tenant,b.scope(),1,true));
+        assertThatThrownBy(()->read.renew(grant(6,false))).isInstanceOf(StateConflictException.class);
+        assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("STALE");
+        assertThat(db.queryForList("SELECT * FROM crm_wecom_read_employee WHERE tenant_id=?",f.tenant)).isEmpty();
+        assertThat(db.queryForList("SELECT * FROM crm_wecom_read_audit WHERE tenant_id=?",f.tenant)).isNotEmpty();
     }
 }

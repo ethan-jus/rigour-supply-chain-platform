@@ -9,8 +9,11 @@ public final class StoreScopeSql {
     private StoreScopeSql() {}
     public record Predicate(String sql, List<Object> args) { public Predicate { args=List.copyOf(args); } }
     public static Predicate compile(StoreScope scope) {
+        return compile(scope,scope.access().grants());
+    }
+    static Predicate compile(StoreScope scope,List<StoreAccessView.Grant> grants) {
         var args=new ArrayList<Object>(); var clauses=new ArrayList<String>();
-        for(var grant:scope.access().grants()) {
+        for(var grant:grants) {
             String owners;
             switch(grant.ownerScope()) {
                 case "ALL" -> owners="1=1";

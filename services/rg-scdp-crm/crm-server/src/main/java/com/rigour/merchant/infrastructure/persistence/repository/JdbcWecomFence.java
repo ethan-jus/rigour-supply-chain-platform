@@ -17,6 +17,17 @@ public class JdbcWecomFence implements WecomFence {
     public JdbcWecomFence(JdbcTemplate db){this.db=db;}
     private static StateConflictException rejected(){return new StateConflictException("企微授权已变化，请重新核对");}
 
+    private void invalidate(Notice n){
+        db.update("""
+                DELETE e FROM crm_wecom_read_employee e JOIN crm_wecom_fence f USING(tenant_id,scope_key)
+                JOIN crm_wecom_read_head h USING(tenant_id,scope_key)
+                WHERE e.tenant_id=? AND e.scope_key=? AND (f.paused=1 OR h.generation<>f.generation)
+                """,n.tenantId(),n.scopeKey());
+        db.update("""
+                UPDATE crm_wecom_read_head h JOIN crm_wecom_fence f USING(tenant_id,scope_key)
+                SET h.expires_ms=0 WHERE h.tenant_id=? AND h.scope_key=? AND (f.paused=1 OR h.generation<>f.generation)
+                """,n.tenantId(),n.scopeKey());
+    }
     @Override public void receive(Notice n){
         db.update("INSERT INTO crm_wecom_cutover VALUES(?,1) ON DUPLICATE KEY UPDATE fenced=1",n.tenantId());
         db.update("""
@@ -26,6 +37,7 @@ public class JdbcWecomFence implements WecomFence {
                 generation=GREATEST(generation,?),updated_at=UTC_TIMESTAMP(6)
                 """,n.tenantId(),n.scopeKey(),n.generation(),n.paused(),
                 n.generation(),n.paused(),n.generation(),n.paused(),n.generation());
+        invalidate(n);
         db.update("""
                 DELETE g FROM crm_wecom_grant g JOIN crm_wecom_fence f USING(tenant_id,scope_key)
                 WHERE g.tenant_id=? AND g.scope_key=? AND (f.paused=1 OR g.generation<>f.generation)
@@ -37,6 +49,7 @@ public class JdbcWecomFence implements WecomFence {
                 UPDATE crm_wecom_fence SET paused=1,updated_at=UTC_TIMESTAMP(6) WHERE tenant_id=? AND scope_key=?
                 AND generation<=?
                 """,rejected.tenantId(),rejected.scopeKey(),rejected.generation());
+        invalidate(rejected);
         db.update("DELETE FROM crm_wecom_grant WHERE tenant_id=? AND scope_key=? AND generation<=?",
                 rejected.tenantId(),rejected.scopeKey(),rejected.generation());
     }

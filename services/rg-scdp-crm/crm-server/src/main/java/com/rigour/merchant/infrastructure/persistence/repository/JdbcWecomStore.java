@@ -36,7 +36,7 @@ public class JdbcWecomStore implements WecomStore {
     private long count(Filter f,String extra,Object... more){var args=new ArrayList<>(f.args());Collections.addAll(args,more);return jdbc.queryForObject("SELECT COUNT(DISTINCT COALESCE(i.contact_id,i.id))"+f.sql()+extra,Long.class,args.toArray());}
     @Override @Transactional(readOnly=true) public StoreSummary storeSummary(StoreScope s,String store){
         var people=contacts.list(s,store).stream().filter(p->"ACTIVE".equals(p.status())).toList();
-        boolean connected=jdbc.queryForObject("SELECT COUNT(*) FROM crm_wecom_sync WHERE tenant_id=?",Long.class,s.access().tenantId())>0;
+        boolean connected=!contacts.redacted(s) && jdbc.queryForObject("SELECT COUNT(*) FROM crm_wecom_sync WHERE tenant_id=?",Long.class,s.access().tenantId())>0;
         return new StoreSummary(people.size(),people.stream().filter(p->p.methods().stream().anyMatch(m->"PHONE".equals(m.type())&&!"INVALID".equals(m.status()))).count(),connected?people.stream().filter(p->!p.wecomRelations().isEmpty()).count():null,connected?"PARTIAL":"NOT_CONNECTED");
     }
     @Override @Transactional(readOnly=true) public Summary summary(StoreScope s,boolean mine,Instant from,Instant now){
@@ -54,21 +54,25 @@ public class JdbcWecomStore implements WecomStore {
     }
     @Override @Transactional(readOnly=true) public Page list(StoreScope s,boolean mine,boolean pending,String cursor,int size){
         var f=filter(s,mine);String where=pending?" AND NOT "+LINKED:"";
-        long total=count(f,where);var args=new ArrayList<>(f.args());
+        boolean redact=contacts.redacted(s);
+        long total=redact?jdbc.queryForObject("SELECT COUNT(*)"+f.sql()+where,Long.class,f.args().toArray()):count(f,where);var args=new ArrayList<>(f.args());
         String having="";if(cursor!=null&&!cursor.isBlank()){having=" HAVING MIN(i.id)<CAST(? AS SIGNED)";args.add(cursor);}args.add(size+1);
-        var ids=jdbc.queryForList("SELECT MIN(i.id)"+f.sql()+where+" GROUP BY COALESCE(i.contact_id,i.id)"+having+" ORDER BY MIN(i.id) DESC LIMIT ?",String.class,args.toArray());
+        var ids=jdbc.queryForList("SELECT MIN(i.id)"+f.sql()+where+" GROUP BY "+(redact?"i.id":"COALESCE(i.contact_id,i.id)")+" "+having+" ORDER BY MIN(i.id) DESC LIMIT ?",String.class,args.toArray());
         boolean more=ids.size()>size;if(more)ids=ids.subList(0,size);
-        var items=ids.stream().map(id->person(s,id,mine)).toList();var batch = new JdbcContactRoles(jdbc, s.access().tenantId(), items.stream().flatMap(person ->
+        var items=ids.stream().map(id->person(s,id,mine,redact)).toList();var batch = new JdbcContactRoles(jdbc, s.access().tenantId(), items.stream().flatMap(person ->
                 person.stores().stream().map(store -> new JdbcContactRoles.Key(store.id(), person.contactId()))).toList());
         var result = items.stream().map(person -> new Person(person.id(),person.contactId(),person.name(),person.linked(),
                 person.stores().stream().map(store -> new Store(store.id(),store.name(),store.role(),
                         batch.project(readRoles,store.id(),person.contactId(),store.role()))).toList(),person.relations())).toList();
         return new Page(total,result,more?ids.getLast():null);
     }
-    private Person person(StoreScope s,String id,boolean mine){
+    private Person person(StoreScope s,String id,boolean mine,boolean redact){
         return jdbc.queryForObject("SELECT i.id,i.contact_id,COALESCE(p.name,i.display_name) name,"+LINKED+" linked FROM crm_wecom_identity i LEFT JOIN crm_contact_person p ON p.tenant_id=i.tenant_id AND p.id=i.contact_id WHERE i.tenant_id=? AND i.id=?",(r,n)->{
             String contact=r.getString("contact_id");
-            return new Person(id,contact,r.getString("name"),r.getBoolean("linked"),contact==null?List.of():stores(s,contact,mine),relations(s,id,contact,mine));
+            var visible=contact==null?List.<Store>of():stores(s,contact,mine);
+            boolean hide=redact && visible.isEmpty();
+            return new Person(id,hide?null:contact,hide?"企微客户":r.getString("name"),r.getBoolean("linked"),
+                    visible,redact?List.of():relations(s,id,contact,mine));
         },s.access().tenantId(),id);
     }
     private List<Store> stores(StoreScope s,String contact,boolean mine){

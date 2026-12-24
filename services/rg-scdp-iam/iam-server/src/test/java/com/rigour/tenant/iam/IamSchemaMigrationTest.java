@@ -38,7 +38,7 @@ class IamSchemaMigrationTest {
         Flyway flyway = migration(true, "latest");
         flyway.migrate();
         flyway.validate();
-        assertEquals("173", flyway.info().current().getVersion().getVersion());
+        assertEquals("174", flyway.info().current().getVersion().getVersion());
         assertEquals(1, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE version='120' AND type='SQL_BASELINE'"));
         try (var connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
              var statement = connection.createStatement();
@@ -83,7 +83,7 @@ class IamSchemaMigrationTest {
         assertEquals(36, upgraded.migrate().migrationsExecuted);
         upgraded.validate();
         assertEquals(historyCount + 36, scalar("SELECT COUNT(*) FROM flyway_schema_history"));
-        assertEquals("173", upgraded.info().current().getVersion().getVersion());
+        assertEquals("174", upgraded.info().current().getVersion().getVersion());
         assertEquals(checksum, scalar("SELECT checksum FROM flyway_schema_history WHERE version='120'"));
         assertEquals(0, scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE type='SQL_BASELINE'"));
         assertEquals(42, scalar("SELECT id FROM migration_sentinel"));

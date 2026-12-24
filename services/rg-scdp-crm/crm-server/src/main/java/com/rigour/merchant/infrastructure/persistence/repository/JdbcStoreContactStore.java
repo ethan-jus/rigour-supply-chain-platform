@@ -25,6 +25,13 @@ import tools.jackson.core.type.TypeReference;
 public class JdbcStoreContactStore implements StoreContactStore {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.rigour.shared.cache.QueryCache queryCache=com.rigour.shared.cache.QueryCache.disabled();
+    @Value("${crm.wecom.relation-redaction-enabled:false}") private boolean redactRelations;
+    @Autowired private JdbcWecomRedactionFloor floor;
+    boolean redacted(StoreScope s){
+        if(!jdbc.queryForList("SELECT 1 FROM crm_wecom_read_floor WHERE tenant_id=? LIMIT 1",tenant(s)).isEmpty())return true;
+        if(redactRelations)floor.activate(tenant(s));
+        return redactRelations;
+    }
     private final JdbcTemplate jdbc;
     private final JdbcStorePoolStore pools;
     private final ObjectMapper json=new ObjectMapper();
@@ -49,6 +56,10 @@ public class JdbcStoreContactStore implements StoreContactStore {
 
     private Contact replaySnapshot(StoreScope s, String store, Contact row) {
         var saved = snapshot(row);
+        if(saved.wecomRelations()!=null && !saved.wecomRelations().isEmpty() && redacted(s)){
+            saved=new Contact(saved.id(),saved.name(),saved.personRevision(),saved.role(),saved.primary(),saved.status(),
+                    saved.revision(),saved.methods(),List.of(),saved.roles());
+        }
         if (saved.methods() == null || saved.methods().stream().noneMatch(m -> "EMAIL".equals(m.type()))) return saved;
         boolean active = !jdbc.queryForList("""
                 SELECT contact_id FROM crm_store_contact
@@ -99,8 +110,9 @@ public class JdbcStoreContactStore implements StoreContactStore {
     }
     @Override @Transactional(readOnly=true) public List<Contact> list(StoreScope s,String store){access(s,store,false);return rows(s,store);}
     private List<Contact> rows(StoreScope s,String store){
+        boolean redact=redacted(s);
         var people = jdbc.query("SELECT p.id,p.name,p.revision person_revision,r.role_name,r.is_primary,r.status_code,r.revision FROM crm_store_contact r JOIN crm_contact_person p ON p.tenant_id=r.tenant_id AND p.id=r.contact_id WHERE r.tenant_id=? AND r.store_id=? ORDER BY r.status_code,r.is_primary DESC,p.id",
-            (r,n)->new Contact(r.getString("id"),r.getString("name"),r.getLong("person_revision"),r.getString("role_name"),r.getBoolean("is_primary"),r.getString("status_code"),r.getLong("revision"),methods(s,r.getString("id")),wecom(s,r.getString("id"))),tenant(s),store);
+            (r,n)->new Contact(r.getString("id"),r.getString("name"),r.getLong("person_revision"),r.getString("role_name"),r.getBoolean("is_primary"),r.getString("status_code"),r.getLong("revision"),methods(s,r.getString("id")),redact?List.of():wecom(s,r.getString("id"))),tenant(s),store);
         var batch = new JdbcContactRoles(jdbc, tenant(s), people.stream().map(c -> new JdbcContactRoles.Key(store,c.id())).toList());
         return people.stream().map(c -> withRoles(c, batch.project(readRoles,store,c.id(),c.role()))).toList();
     }

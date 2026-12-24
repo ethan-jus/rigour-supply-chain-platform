@@ -1,0 +1,338 @@
+package com.rigour.merchant.infrastructure.persistence.repository;
+
+import static com.rigour.integration.api.v1.model.WecomRead.*;
+import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
+import com.rigour.integration.api.v1.model.WecomDelta;
+import com.rigour.merchant.api.v1.model.WecomStatus.*;
+import com.rigour.merchant.application.service.StoreScope;
+import com.rigour.merchant.application.port.out.WecomReadStore;
+import com.rigour.shared.core.exception.StateConflictException;
+import com.rigour.shared.core.sync.RecordEnvelope;
+import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.*;
+import tools.jackson.databind.ObjectMapper;
+
+@Repository
+public class JdbcWecomReadStore implements WecomReadStore {
+    private static final ObjectMapper JSON=new ObjectMapper();
+    private final JdbcTemplate db;
+    private final JdbcWecomDeltaStore delta;
+    private final Environment env;
+    private final boolean redact;
+    private final Set<String> enabled,profile,notes,copy;
+
+    public JdbcWecomReadStore(JdbcTemplate db,JdbcWecomDeltaStore delta,Environment env,
+            @Value("${crm.wecom.relation-redaction-enabled:false}") boolean redact,
+            @Value("${crm.wecom.read-scopes:}") Set<String> enabled,
+            @Value("${crm.wecom.profile-scopes:}") Set<String> profile,
+            @Value("${crm.wecom.notes-scopes:}") Set<String> notes,
+            @Value("${crm.wecom.copy-scopes:}") Set<String> copy){
+        this.db=db;this.delta=delta;this.env=env;this.redact=redact;
+        this.enabled=enabled;this.profile=profile;this.notes=notes;this.copy=copy;
+    }
+    private static void require(boolean ok){
+        if(!ok)throw new StateConflictException("企微授权已失效，请刷新");
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    public void renew(Batch b){
+        String t=b.tenant(),scope=b.scope(),digest=hash(b);
+        require(redact && enabled.contains(b.domain()) && db.queryForList("""
+                SELECT generation FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=?
+                AND generation=? AND paused=0 FOR UPDATE
+                """,t,scope,b.generation()).size()==1);
+        var versions=db.queryForList("""
+                SELECT sequence_no,digest,expires_ms FROM crm_wecom_read_head WHERE tenant_id=? AND scope_key=? FOR UPDATE
+                """,t,scope);
+        require(b.expires()>System.currentTimeMillis());
+        if(!versions.isEmpty()){
+            var last=versions.getFirst();
+            long prior=((Number)last.get("sequence_no")).longValue();
+            if(prior==b.sequence()){
+                require(digest.equals(last.get("digest")) && ((Number)last.get("expires_ms")).longValue()==b.expires());
+                return;
+            }
+            require(prior<b.sequence());
+        }
+        var bindings=new HashMap<String,Long>();
+        db.query("""
+                SELECT employee_key,binding_revision FROM crm_wecom_grant WHERE tenant_id=? AND scope_key=?
+                AND generation=? FOR SHARE
+                """,rs->{bindings.put(rs.getString(1),rs.getLong(2));},t,scope,b.generation());
+        db.update("""
+                INSERT INTO crm_wecom_read_floor VALUES(?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE cutover_at=cutover_at
+                """,t,scope);
+        db.update("""
+                INSERT INTO crm_wecom_read_head VALUES(?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE generation=VALUES(generation),
+                sequence_no=VALUES(sequence_no),batch_id=VALUES(batch_id),digest=VALUES(digest),
+                identity_scope=VALUES(identity_scope),expires_ms=VALUES(expires_ms),verified_ms=VALUES(verified_ms),complete=VALUES(complete)
+                """,t,scope,b.generation(),b.sequence(),b.id().toString(),digest,b.identityScope(),b.expires(),b.observed(),b.complete());
+        db.update("DELETE FROM crm_wecom_read_employee WHERE tenant_id=? AND scope_key=?",t,scope);
+        for(var part:b.parts()){
+            var args=new ArrayList<Object[]>();
+            for(var e:part.rows()){
+                require(bindings.getOrDefault(JdbcWecomDeltaStore.hash(e.id()),e.binding())==e.binding());
+                args.add(new Object[]{t,scope,e.id(),e.binding(),JSON.writeValueAsString(e)});
+            }
+            db.batchUpdate("INSERT INTO crm_wecom_read_employee VALUES(?,?,?,?,?)",args);
+        }
+        require(b.expires()>System.currentTimeMillis());
+    }
+
+    private record Lease(String tenant,String scope,String identityScope,UUID batch,long expires,boolean complete,
+                         Map<String,Employee> staff){
+        String domain(){return tenant+"/"+scope;}
+        boolean fresh(long now){
+            return complete && !staff.isEmpty() && staff.values().stream().allMatch(e->e.baseline()
+                    && e.lastFull()>now-86400000 && !e.pending() && !e.pendingDelete() && !e.unresolved()
+                    && e.high()==e.watermark() && e.uncertain().isEmpty());
+        }
+    }
+    private Map<String,Lease> leases(String tenant,String self,long now){
+        var leases=new LinkedHashMap<String,Lease>();
+        db.query("""
+                SELECT f.scope_key FROM crm_wecom_fence f WHERE f.tenant_id=? AND f.paused=0 ORDER BY f.scope_key FOR SHARE
+                """,rs->{},tenant);
+        db.query("""
+                SELECT h.scope_key,h.identity_scope,h.batch_id,h.expires_ms,h.complete,e.evidence
+                FROM crm_wecom_fence f JOIN crm_wecom_read_head h USING(tenant_id,scope_key,generation)
+                JOIN crm_wecom_read_employee e USING(tenant_id,scope_key)
+                WHERE f.tenant_id=? AND f.paused=0 AND h.expires_ms>? ORDER BY h.scope_key,e.employee_id FOR SHARE
+                """,rs->{
+                    String key=rs.getString(1);
+                    if(!enabled.contains(tenant+"/"+key))return;
+                    var lease=leases.get(key);
+                    if(lease==null){
+                        lease=new Lease(tenant,key,rs.getString(2),UUID.fromString(rs.getString(3)),rs.getLong(4),
+                                rs.getBoolean(5),new HashMap<>());
+                        leases.put(key,lease);
+                    }
+                    var employee=JSON.readValue(rs.getString(6),Employee.class);
+                    lease.staff().put(employee.id(),employee);
+                },tenant,now);
+        leases.values().removeIf(l->!l.staff().containsKey(self));
+        return leases;
+    }
+    // Keep owner and geography on the same grant, even when an action has multiple grants.
+    private StoreScope restrict(StoreScope s,String store,boolean own){
+        var a=s.access();
+        var cols=new StringJoiner(",");
+        var params=new ArrayList<Object>();
+        if(a.grants().isEmpty())return null;
+        for(var g:a.grants()){
+            var predicate=StoreScopeSql.compile(s,List.of(g));
+            cols.add("("+predicate.sql()+")");
+            params.addAll(predicate.args());
+        }
+        params.addAll(List.of(a.tenantId(),store,s.catalog().version()));
+        if(own)params.add(a.employeeId());
+        var grants=new ArrayList<StoreAccessView.Grant>();
+        db.query("SELECT "+cols+"""
+                 FROM crm_store_summary q WHERE q.tenant_id=? AND q.store_id=?
+                AND q.admin_area_version=? AND q.record_status='ACTIVE' AND q.pool_type='PRIVATE'
+                """+(own?" AND q.owner_employee_id=?":"")+" FOR SHARE",rs->{
+                    for(int i=0;i<a.grants().size();i++)if(rs.getBoolean(i+1))grants.add(a.grants().get(i));
+                },params.toArray());
+        if(grants.isEmpty())return null;
+        var limited=new StoreAccessView(a.tenantId(),a.userId(),a.action(),a.version(),a.employeeId(),a.employeeCode(),
+                a.employeeName(),a.departmentId(),a.permissions(),grants,a.personalLimitEnabled(),a.personalAreas());
+        return new StoreScope(limited,s.catalog(),s.departmentMembers());
+    }
+    private static boolean nationwide(StoreScope s){
+        return !s.access().personalLimitEnabled() && s.access().grants().stream().anyMatch(g->g.national() && "ALL".equals(g.ownerScope()));
+    }
+    private static boolean managed(StoreScope s,Employee e){
+        if(s==null || e==null)return false;
+        if(s.access().employeeId().equals(e.id()))return true;
+        return s.access().grants().stream().anyMatch(g->"ALL".equals(g.ownerScope()) && g.national()
+                || "DEPARTMENT".equals(g.ownerScope()) && e.code()!=null && g.departmentIds().stream().anyMatch(id->
+                s.departmentMembers().getOrDefault(id+":"+g.descendants(),List.of()).contains(e.code())));
+    }
+    private record Fact(String identity,String key,String external,String nickname,String avatar,String identityScope,
+                        String employee,String name,String auth,long binding,boolean active,long added,long observed,
+                        String source,String end,String version,byte[] ciphertext,String scope){}
+    private Map<String,List<Fact>> facts(String t,Query q,boolean withNotes){
+        boolean people=!q.contacts().isEmpty();
+        var args=new ArrayList<Object>();args.add(t);
+        String source;
+        if(people){
+            source="c.contact_id FROM crm_store_contact c LEFT JOIN crm_wecom_identity i ON i.tenant_id=c.tenant_id AND i.contact_id=c.contact_id";
+            args.add(q.storeId());
+        }else{
+            source="i.id FROM crm_wecom_identity i";
+            if(q.storeId()!=null)args.add(q.storeId());
+        }
+        var ids=people?q.contacts():q.identities();
+        args.addAll(ids);
+        var found=new LinkedHashMap<String,List<Fact>>();
+        db.query("""
+                SELECT i.id,i.identity_key,i.external_userid,i.display_name,i.avatar_url,i.identity_scope,
+                r.employee_id,r.employee_name,r.auth_scope,r.binding_revision,r.active,r.added_at,r.observed_at,
+                r.source_type,r.end_basis,
+                """+(withNotes?"d.key_version,d.ciphertext":"NULL,NULL")+",r.scope_key,"+source+"""
+                 LEFT JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id
+                """+(withNotes?"""
+                 LEFT JOIN crm_wecom_relation_detail d ON d.tenant_id=r.tenant_id AND d.identity_id=r.identity_id
+                    AND d.employee_id=r.employee_id AND d.added_at=r.added_at
+                """:"")+" WHERE "+(people?"c.tenant_id=? AND c.store_id=? AND c.status_code='ACTIVE' AND c.contact_id":
+                "i.tenant_id=? "+(q.storeId()==null?"":"""
+                AND EXISTS(SELECT 1 FROM crm_store_contact c WHERE c.tenant_id=i.tenant_id AND c.contact_id=i.contact_id
+                AND c.store_id=? AND c.status_code='ACTIVE')
+                """)+" AND i.id")+" IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+") ORDER BY i.id,r.added_at DESC FOR SHARE",
+                rs->{
+                    var list=found.computeIfAbsent(rs.getString(19),k->new ArrayList<>());
+                    if(rs.getString(1)==null)return;
+                    Timestamp added=rs.getTimestamp(12),observed=rs.getTimestamp(13);
+                    list.add(new Fact(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),
+                            rs.getString(7),rs.getString(8),rs.getString(9),rs.getLong(10),rs.getBoolean(11),
+                            added==null?0:added.getTime(),observed==null?0:observed.getTime(),rs.getString(14),
+                            rs.getString(15),rs.getString(16),rs.getBytes(17),rs.getString(18)));
+                },args.toArray());
+        return found;
+    }
+    private static String mask(String s){
+        return s==null?null:java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
+                .replaceAll("\\p{Nd}","•");
+    }
+    private Follow follow(Lease l,Employee e,Fact f,boolean mine,Map<String,StoreScope> rights){
+        String account=null;
+        if(managed(rights.get("account"),e)){
+            var bytes=RecordEnvelope.open(env.getRequiredProperty("WECOM_READ_ACCOUNT_KEY"),
+                    aad(l.tenant(),l.scope(),l.batch(),e.id()),Base64.getDecoder().decode(e.sealedAccount()));
+            account=new String(bytes,StandardCharsets.UTF_8);
+            require(hash(account).equals(e.accountHash()));
+        }
+        WecomDelta.Notes n=null;
+        if(f.ciphertext()!=null && notes.contains(l.domain()) && managed(rights.get("notes"),e)){
+            String context=JSON.writeValueAsString(List.of(l.tenant(),l.scope(),f.key(),e.id(),f.added()/1000));
+            n=delta.open(f.version(),context,f.ciphertext());
+        }
+        if(n==null && account==null && !mine)return null;
+        return new Follow(mine,f.name(),account,n==null?null:mask(n.remark()),n==null?null:mask(n.description()),
+                n==null || n.mobiles()==null?null:n.mobiles().stream().map(JdbcWecomReadStore::mask).toList(),
+                n==null || n.tags()==null?null:n.tags().stream().map(v->mask(Objects.requireNonNullElse(v.name(),v.id()))).toList(),
+                f.added());
+    }
+    private static final String WAIT="STALE",SELF="SELF",OTHER="COLLEAGUE",UNLINKED="UNLINKED";
+    private static boolean blocked(Employee e,String key){
+        return e==null || e.unresolved() || e.uncertain().contains(key);
+    }
+    private record Access(StoreScope base,Map<String,StoreScope> rights,Query query,boolean detail,
+                          Map<String,Lease> leases,boolean fresh,Long synced){
+        String self(){return base.access().employeeId();}
+        boolean mine(){return query.view().equals("MINE");}
+    }
+    private Identity project(Access a,List<Fact> facts,boolean linked){
+        var first=facts.getFirst();var rights=a.rights();
+        var follows=new ArrayList<Follow>();boolean uncertain=false,ended=false,own=false;
+        Lease chosen=null;Fact current=null;
+        for(var f:facts){
+            boolean mine=a.self().equals(f.employee());
+            var l=f.auth()==null?null:a.leases().get(f.auth());
+            if(l==null || !JdbcWecomDeltaStore.hash(l.identityScope()).equals(f.scope())
+                    || f.identityScope()!=null && !l.identityScope().equals(f.identityScope())){
+                if(mine && f.active())return new Identity(null,WAIT,null,null,null,List.of());
+                uncertain=true;continue;
+            }
+            var e=l.staff().get(f.employee());
+            if(blocked(l.staff().get(a.self()),f.key()) || blocked(e,f.key()) || f.binding()!=e.binding()){
+                if(mine && f.active())return new Identity(null,WAIT,null,null,null,List.of());
+                uncertain=true;continue;
+            }
+            if(!f.active()){
+                if("SNAPSHOT_DELETE".equals(f.end()))ended=true;
+                else if(!"NEW_FOLLOW_INTERVAL".equals(f.end()))uncertain=true;
+                continue;
+            }
+            if(!mine && (a.query().storeId()==null && a.mine() || !linked && a.mine()))continue;
+            if(mine)own=true;
+            if(chosen==null || mine){chosen=l;current=f;}
+            boolean named=mine || !a.mine() && managed(a.base(),e) && managed(rights.get("status"),e);
+            if(!a.query().statusOnly() && named && profile.contains(l.domain()) && managed(rights.get("identity"),e)){
+                if(a.detail()){
+                    var row=follow(l,e,f,mine,rights);
+                    if(row!=null)follows.add(row);
+                }
+            }
+        }
+        if(current==null)return new Identity(null,uncertain || !a.fresh() || !ended?WAIT:"ENDED",null,null,null,List.of());
+        String state=!linked?UNLINKED:own?SELF:OTHER;
+        var target=chosen.staff().get(current.employee());
+        boolean show=!a.query().statusOnly() && profile.contains(chosen.domain()) && managed(rights.get("identity"),target)
+                && (own || !a.mine() && managed(a.base(),target) && managed(rights.get("status"),target));
+        Profile info=null;
+        if(show){
+            String id=first.external();
+            boolean full=id!=null && a.detail() && copy.contains(chosen.domain()) && managed(rights.get("copy"),target);
+            String display=id==null?"待同步":id.length()<=6?"••••":id.substring(0,2)+"••••"+id.substring(id.length()-3);
+            info=new Profile(first.nickname(),WecomDelta.avatarAllowed(first.avatar())?first.avatar():null,
+                    display,full?id:null,full);
+        }
+        follows.sort(Comparator.comparing(Follow::mine).reversed());
+        return new Identity(show?first.identity():null,state,current.observed(),current.source(),info,show?follows:List.of());
+    }
+    private Row row(Access a,String key,List<Fact> facts,boolean linked){
+        var byId=new LinkedHashMap<String,List<Fact>>();
+        for(var f:facts)byId.computeIfAbsent(f.identity(),v->new ArrayList<>()).add(f);
+        var values=byId.values().stream().map(group->project(a,group,linked)).toList();
+        String state=values.stream().anyMatch(i->SELF.equals(i.status()))?SELF:
+                values.stream().anyMatch(i->OTHER.equals(i.status()))?OTHER:
+                values.stream().anyMatch(i->UNLINKED.equals(i.status()))?UNLINKED:
+                !a.fresh() || values.stream().anyMatch(i->WAIT.equals(i.status()))?WAIT:
+                values.isEmpty()?"NONE":"ENDED";
+        return new Row(key,state,WAIT.equals(state)?"UNKNOWN":a.fresh()?"COMPLETE":"PARTIAL",a.synced(),
+                a.query().statusOnly()?List.of():values.stream().filter(i->i.profile()!=null).toList());
+    }
+    @Transactional(isolation=Isolation.READ_COMMITTED)
+    public Result read(StoreScope base,Map<String,StoreScope> rights,Query q,boolean detail){
+        String t=base.access().tenantId(),self=base.access().employeeId();
+        var allowed=new HashMap<>(rights);
+        boolean mine="MINE".equals(q.view());
+        if(q.storeId()!=null){
+            base=restrict(base,q.storeId(),mine);
+            if(base==null)return empty();
+            allowed.replaceAll((name,s)->restrict(s,q.storeId(),mine));
+            allowed.values().removeIf(Objects::isNull);
+        }else{
+            if(mine?base.access().grants().isEmpty():!nationwide(base))return empty();
+            allowed.values().removeIf(s->mine?s.access().grants().isEmpty():!nationwide(s));
+        }
+        if(!allowed.containsKey("status"))return empty();
+        long now=System.currentTimeMillis();
+        var leases=leases(t,self,now);
+        long expiry=leases.values().stream().mapToLong(Lease::expires).min().orElse(now+5000);
+        boolean fresh=!leases.isEmpty() && enabled.stream().filter(d->d.startsWith(t+"/")).allMatch(d->
+                leases.containsKey(d.substring(t.length()+1))) && leases.values().stream().allMatch(l->l.fresh(now));
+        var synced=leases.values().stream().map(l->l.staff().get(self).lastFull()).filter(v->v>0).min(Long::compare).orElse(null);
+        var a=new Access(base,allowed,q,detail,leases,fresh,synced);
+        var data=facts(t,q,detail && allowed.containsKey("notes") && allowed.containsKey("identity"));
+        Set<String> linked=new HashSet<>();
+        if(q.storeId()==null){
+            var args=new ArrayList<Object>();args.add(t);args.addAll(q.identities());
+            linked.addAll(db.queryForList("""
+                    SELECT i.id FROM crm_wecom_identity i JOIN crm_store_contact c ON c.tenant_id=i.tenant_id
+                    AND c.contact_id=i.contact_id AND c.status_code='ACTIVE' WHERE i.tenant_id=? AND i.id IN (
+                    """+String.join(",",Collections.nCopies(q.identities().size(),"?"))+")",String.class,args.toArray()));
+        }
+        var result=new ArrayList<Row>();var audit=new ArrayList<Object[]>();
+        for(var key:q.contacts().isEmpty()?q.identities():q.contacts()){
+            var list=data.get(key);
+            boolean visible=list!=null && (q.storeId()!=null || list.stream().anyMatch(f->f.active() && (!mine || self.equals(f.employee()))));
+            Row row=visible?row(a,key,list,q.storeId()!=null || linked.contains(key)):null;
+            if(row!=null)result.add(row);
+            String action=detail?"PROFILE":q.statusOnly()?"STATUS":"SUMMARY";
+            audit.add(new Object[]{t,UUID.randomUUID().toString(),base.access().userId(),q.storeId(),key,action,
+                    row==null?"DENIED":row.status()});
+        }
+        db.batchUpdate("INSERT INTO crm_wecom_read_audit VALUES(?,?,?,?,?,?,?,UTC_TIMESTAMP(6))",audit);
+        require(expiry>System.currentTimeMillis());
+        return new Result(now,expiry,List.copyOf(result));
+    }
+    private Result empty(){long now=System.currentTimeMillis();return new Result(now,now,List.of());}
+}
