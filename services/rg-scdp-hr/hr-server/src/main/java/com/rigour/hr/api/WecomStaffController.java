@@ -1,7 +1,7 @@
 package com.rigour.hr.api;
 
 import static com.rigour.hr.api.v1.model.WecomStaff.*;
-import com.rigour.hr.infrastructure.persistence.repository.WecomStaffQuery;
+import com.rigour.hr.application.port.WecomStaffReader;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.ApiResponse;
 import java.nio.charset.StandardCharsets;
@@ -13,8 +13,8 @@ import org.springframework.web.bind.annotation.*;
 @RestController
 @RequestMapping(PATH)
 public class WecomStaffController {
-    private final WecomStaffQuery query;
-    public WecomStaffController(WecomStaffQuery query) { this.query=query; }
+    private final WecomStaffReader query;
+    public WecomStaffController(WecomStaffReader query) { this.query=query; }
 
     static String tenant(String permission) {
         var actor=AuthorizationContext.requireCurrent();

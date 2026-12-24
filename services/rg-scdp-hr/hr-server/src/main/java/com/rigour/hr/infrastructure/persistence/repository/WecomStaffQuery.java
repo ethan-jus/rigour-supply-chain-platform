@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Repository
 @Transactional(readOnly=true)
-public class WecomStaffQuery {
+public class WecomStaffQuery implements com.rigour.hr.application.port.WecomStaffReader {
     private final JdbcTemplate db;
     public WecomStaffQuery(JdbcTemplate db) { this.db = db; }
 
@@ -35,7 +35,7 @@ public class WecomStaffQuery {
     }
     private static StateConflictException conflict() { return new StateConflictException("员工范围或版本已变化，请重新核对"); }
 
-    public Page staff(String tenant,String department,long after,Long expected) {
+    @Override public Page staff(String tenant,String department,long after,Long expected) {
         if (after<0 || after>0 && expected==null) throw conflict();
         long version=check(tenant,department,expected);
         var rows=db.query("""
@@ -47,7 +47,7 @@ public class WecomStaffQuery {
         return new Page(version,end ? rows : rows.subList(0,100),end ? null : rows.get(99).employeeId(),end);
     }
 
-    public Numbers numbers(String tenant,Verify request) {
+    @Override public Numbers numbers(String tenant,Verify request) {
         var now=Instant.now();
         if (request==null || request.runId()==null || request.revisions()==null || request.revisions().isEmpty()
                 || request.revisions().size()>100 || request.expiresAt()==null || !request.expiresAt().isAfter(now)
