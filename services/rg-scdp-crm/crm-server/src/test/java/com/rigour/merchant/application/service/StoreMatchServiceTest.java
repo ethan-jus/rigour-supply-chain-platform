@@ -20,6 +20,20 @@ class StoreMatchServiceTest {
             new AdminDivisionCatalog.Node("610102","新城区","COUNTY","610100",null)));
     private Batch batch(Ref... refs){return new Batch(tenant,id,SOURCE,"610100","V1",1,RULE,List.of(refs));}
     private Ref ref(long start,long end){return new Ref(id,1,"0".repeat(64),"610102",start,end,start,3,null,null);}
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"110000","120000","310000","500000","420000"})
+    void municipalityDistrictsAreNotStandaloneCities(String province){
+        boolean directCounty=province.equals("420000");
+        String county=directCounty?"429004":province.substring(0,2)+"0101";
+        var divisions=new AdminDivisionCatalog("V1","fixture","test",List.of(
+                new AdminDivisionCatalog.Node(province,"省级地区","PROVINCE",null,null),
+                new AdminDivisionCatalog.Node(county,"区县","COUNTY",province,null)));
+        var refs=List.of(new Ref(id,1,"0".repeat(64),county,0,10,0,1,null,null));
+        var valid=new Batch(tenant,id,SOURCE,directCounty?county:province,"V1",1,RULE,refs);
+        StoreMatchService.validate(valid,divisions);
+        var wrong=new Batch(tenant,id,SOURCE,directCounty?province:county,"V1",1,RULE,refs);
+        assertThatThrownBy(()->StoreMatchService.validate(wrong,divisions)).isInstanceOf(RequestValidationException.class);
+    }
     @Test void requireDisjointOrderedIntervalsAndKnownRegions(){
         StoreMatchService.validate(batch(ref(0,10),ref(10,20)),catalog);
         for(var b:List.of(batch(),batch(ref(0,0)),batch(ref(0,10),ref(9,20)),

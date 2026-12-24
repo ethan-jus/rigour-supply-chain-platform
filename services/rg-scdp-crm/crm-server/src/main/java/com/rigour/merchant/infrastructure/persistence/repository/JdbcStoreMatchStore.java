@@ -72,7 +72,7 @@ public class JdbcStoreMatchStore implements StoreMatchStore {
     static final String CURRENT="""
             b.deleted=0 AND b.source_system='DINGHUOBAO' AND b.source_object_type='CUSTOMER'
             AND b.binding_status='RESOLVED' AND b.source_presence='PRESENT'
-            AND b.revision=x.binding_revision AND BINARY b.source_payload_hash=BINARY x.payload_hash
+            AND b.revision=x.binding_revision AND CAST(b.source_payload_hash AS BINARY)=CAST(x.payload_hash AS BINARY)
             """;
     private void stage(Batch b,Ref ref,Index index,MatchIndexReader reader){
         String tenant=b.tenant().toString(),run=b.run().toString();
@@ -83,7 +83,7 @@ public class JdbcStoreMatchStore implements StoreMatchStore {
                        source_fields_json->>'$.clientAdd' address,source_fields_json->>'$.clientPhone' phone
                 FROM crm_source_binding WHERE tenant_id=UUID_TO_BIN(?) AND id=UUID_TO_BIN(?)
                 AND deleted=0 AND source_system='DINGHUOBAO' AND source_object_type='CUSTOMER'
-                AND binding_status='RESOLVED' AND source_presence='PRESENT' AND revision=? AND BINARY source_payload_hash=?
+                AND binding_status='RESOLVED' AND source_presence='PRESENT' AND revision=? AND CAST(source_payload_hash AS BINARY)=CAST(? AS BINARY)
                 FOR SHARE
                 """,tenant,ref.binding().toString(),ref.revision(),ref.payloadHash());
         check(rows.size()==1);

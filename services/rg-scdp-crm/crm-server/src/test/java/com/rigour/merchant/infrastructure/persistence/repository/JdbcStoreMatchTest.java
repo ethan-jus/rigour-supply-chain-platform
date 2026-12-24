@@ -137,6 +137,16 @@ class JdbcStoreMatchTest {
         assertThat(page("STALE",1).total()).isEqualTo(2);
         assertThat(page("REVIEW",1).total()).isZero();
     }
+    @Test void payloadHashesRemainByteExactEvenUnderGeneralCi(){
+        var id=source("摘要比较");
+        var b=batch(id,1,17);
+        var index=dao.index(b,CATALOG);
+        step(b,index);
+        jdbc.update("UPDATE crm_source_binding SET source_payload_hash=? WHERE id=UUID_TO_BIN(?)","A".repeat(64),id.toString());
+        assertThat(page("STALE",1).total()).isOne();
+        assertThatThrownBy(()->step(batch(id,1,18),index)).isInstanceOf(StateConflictException.class);
+        assertThat(page("ALL",1).watermark()).isEqualTo("17");
+    }
     @Test void simultaneousIdenticalRunsPublishOnce()throws Exception{
         var b=batch(source("未录入的门店"),1,42);
         var index=dao.index(b,CATALOG);

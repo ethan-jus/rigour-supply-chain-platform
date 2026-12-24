@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class StoreMatchService {
+    private static final Set<String> MUNICIPALITIES=Set.of("110000","120000","310000","500000");
     private final StoreMatchStore store;
     private final StoreReferenceClient references;
     private final StorePoolService pools;
@@ -38,8 +39,9 @@ public class StoreMatchService {
         var nodes=new HashMap<String,AdminDivisionCatalog.Node>();
         catalog.nodes().forEach(n->nodes.put(n.code(),n));
         var city=nodes.get(b.city());
-        require(city!=null && ("PREFECTURE".equals(city.level()) || Set.of("110000","120000","310000","500000").contains(city.code())
-                || "COUNTY".equals(city.level()) && nodes.containsKey(city.parentCode()) && "PROVINCE".equals(nodes.get(city.parentCode()).level())));
+        require(city!=null && ("PREFECTURE".equals(city.level()) || MUNICIPALITIES.contains(city.code())
+                || "COUNTY".equals(city.level()) && nodes.containsKey(city.parentCode())
+                && !MUNICIPALITIES.contains(city.parentCode()) && "PROVINCE".equals(nodes.get(city.parentCode()).level())));
         var ends=new HashMap<UUID,Long>();
         for(var r:b.refs()){
             require(r!=null && r.binding()!=null && r.payloadHash()!=null && r.payloadHash().matches("[0-9a-f]{64}")
