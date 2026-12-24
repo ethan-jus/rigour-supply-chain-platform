@@ -205,6 +205,22 @@ class ScdpAdministratorAuthorizationTest {
         return user;
     }
 
+    @Test void directoryNeedsExplicitGrantAndNeverInheritsAutomaticNationalScope() {
+        var node=UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO iam_app_menu_node(tenant_id,application_id,id,resource_id,node_type,display_name)
+                SELECT ?,?,?,id,'PAGE','客户管理' FROM iam_resource WHERE permission_code='crm:person:read'
+                """,bin(admin.tenantId()),bin(app),bin(node));
+        assertThat(settings.permissions(admin)).doesNotContain("crm:person:read");
+        assertThat(authorization.proposed(admin,"crm:person:read").functionAllowed()).isFalse();
+        jdbc.update("INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id) VALUES(?,?,?,?)",
+                bin(admin.tenantId()),bin(app),bin(role),bin(node));
+        jdbc.update("UPDATE iam_app_settings SET version=version+1 WHERE tenant_id=?",bin(admin.tenantId()));
+        var granted=authorization.proposed(admin,"crm:person:read");
+        assertThat(granted.functionAllowed()).isTrue();
+        assertThat(granted.clauses()).isEmpty(); // no explicit CUSTOMER clause in this role fixture
+    }
+
     @Test void newFunctionsAreAutomaticForBuiltInAdministratorOnly() {
         assertThat(settings.permissions(admin)).containsExactly(action);
         assertThat(settings.permissions(ordinary)).isEmpty();

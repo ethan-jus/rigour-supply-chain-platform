@@ -232,7 +232,9 @@ VALUES(?,?,?,'SUPPLY_BOOTSTRAP_ADMIN','供应链初始化管理员',TRUE)
                             bin(app),
                             bin(actor.principalId()),
                             bin(role));
-                    for (Node node : seed)
+                    for (Node node : seed) {
+                        if ("crm:person:read".equals(node.permissionCode())
+                                || "supply.section.crm.people".equals(node.routeKey())) continue;
                         jdbc.update(
                                 "INSERT INTO"
                                     + " iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id)"
@@ -241,6 +243,7 @@ VALUES(?,?,?,'SUPPLY_BOOTSTRAP_ADMIN','供应链初始化管理员',TRUE)
                                 bin(app),
                                 bin(role),
                                 bin(node.id()));
+                    }
                     audit(actor, "SETTINGS_INITIALIZE", app.toString(), "显式初始化供应链设置，保留原应用角色");
                     bump(actor);
                 });
@@ -596,8 +599,17 @@ SELECT r.id FROM iam_app_member m
     }
 
     private Set<UUID> grantIds(Actor actor) {
-        if (protectedAdministrator(actor))
-            return rows(actor).stream().map(Node::id).collect(Collectors.toSet());
+        if (!protectedAdministrator(actor)) return explicitGrantIds(actor);
+        // The directory is opt-in even for bootstrap administrators.
+        var nodes = rows(actor);
+        var explicit = nodes.stream().anyMatch(n -> "crm:person:read".equals(n.permissionCode()))
+                ? explicitGrantIds(actor) : Set.<UUID>of();
+        return nodes.stream()
+                .filter(n -> !"crm:person:read".equals(n.permissionCode()) || explicit.contains(n.id()))
+                .map(Node::id).collect(Collectors.toSet());
+    }
+
+    private Set<UUID> explicitGrantIds(Actor actor) {
         return authorizationDefinition(actor, grantCache, () -> Set.copyOf(
                 jdbc.query(
                         """

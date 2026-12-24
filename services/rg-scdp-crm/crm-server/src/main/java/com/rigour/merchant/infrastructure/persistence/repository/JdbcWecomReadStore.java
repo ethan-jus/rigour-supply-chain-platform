@@ -421,4 +421,78 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 f.version(),f.profileVersion(),Objects.toString(event,"")));
         return new WecomScene.Candidate(event,f.id(),event==null?"FRIENDS":"SCANS",f.name(),f.added(),version);
     }
+
+    // Scope predicates have already selected the matching grants for this exact private store.
+    // Never load profile fields or encrypted notes for the directory.
+    final class DirectoryProjection {
+        private final Map<String,Lease> active;
+        private final String tenant,view;
+        private final long now;
+        private final Map<String,List<Fact>> byPerson=new HashMap<>();
+        private final Map<List<StoreScope>,Access> readers=new HashMap<>();
+
+        DirectoryProjection(String tenant,String view,long now) {
+            this.tenant=tenant;
+            this.view=view;
+            this.now=now;
+            active=leases(tenant,now);
+        }
+        long expiry() {
+            return active.values().stream().mapToLong(Lease::expires).min().orElse(Long.MAX_VALUE);
+        }
+        Set<UUID> batches() {
+            var result=new HashSet<UUID>();
+            active.values().forEach(l->result.add(l.batch()));
+            return Set.copyOf(result);
+        }
+        void preload(List<Long> people) {
+            byPerson.clear();
+            if(people.isEmpty() || active.isEmpty())return;
+            var args=new ArrayList<Object>(); args.add(tenant);args.addAll(people);
+            db.query("""
+                    SELECT i.contact_id,i.id,i.identity_key,i.identity_scope,r.employee_id,r.auth_scope,
+                           r.binding_revision,r.active,r.end_basis,r.scope_key
+                    FROM crm_wecom_identity i LEFT JOIN crm_wecom_relation r
+                    ON r.tenant_id=i.tenant_id AND r.identity_id=i.id
+                    WHERE i.tenant_id=? AND i.contact_id IN (
+                    """+String.join(",",Collections.nCopies(people.size(),"?"))+")",rs->{
+                byPerson.computeIfAbsent(rs.getString(1),k->new ArrayList<>()).add(
+                        new Fact(rs.getString(2),rs.getString(3),null,null,null,rs.getString(4),
+                                rs.getString(5),null,rs.getString(6),rs.getLong(7),rs.getBoolean(8),
+                                0,0,null,rs.getString(9),null,null,rs.getString(10)));
+            },args.toArray());
+        }
+        String state(String person,String store,StoreScope base,StoreScope status) {
+            if(status==null || base==null)return "RESTRICTED";
+            if(active.isEmpty())return WAIT;
+            var a=readers.computeIfAbsent(List.of(base,status),k->{
+                var allowed=new LinkedHashMap<>(active);
+                boolean mine="MINE".equals(view);
+                allowed.values().removeIf(l->mine?!l.staff().containsKey(base.access().employeeId()):
+                        l.staff().values().stream().noneMatch(e->managed(base,e) && managed(status,e)));
+                boolean fresh=!allowed.isEmpty() && enabled.stream().filter(d->d.startsWith(tenant+"/"))
+                        .allMatch(d->allowed.containsKey(d.substring(tenant.length()+1)))
+                        && allowed.values().stream().allMatch(l->l.fresh(now));
+                return new Access(base,Map.of("status",status),new Query(view,store,List.of(person),List.of(),true),
+                        false,allowed,fresh,null);
+            });
+            return row(a,person,byPerson.getOrDefault(person,List.of()),true).status();
+        }
+    }
+
+    DirectoryProjection directory(String tenant,String view,long now) {
+        if(!redact || enabled.stream().noneMatch(d->d.startsWith(tenant+"/")))return null;
+        return new DirectoryProjection(tenant,view,now);
+    }
+
+    void recheckDirectory(String tenant,Set<UUID> batches) {
+        if(batches.isEmpty())return;
+        var current=db.queryForList("""
+                SELECT h.batch_id FROM crm_wecom_read_head h JOIN crm_wecom_fence f
+                  USING(tenant_id,scope_key,generation)
+                WHERE h.tenant_id=? AND f.paused=0 AND h.expires_ms>?
+                """,String.class,tenant,System.currentTimeMillis());
+        if(!batches.stream().allMatch(b->current.contains(b.toString())))
+            throw new StateConflictException("企微授权已变化，请重新查询");
+    }
 }

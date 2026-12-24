@@ -18,7 +18,7 @@ class WecomNavigationMigrationTest {
     private static final String ROOT = "SUPPLY_CHAIN.MENU.DINGHUOBAO";
     private static final String SECTION = "SUPPLY_CHAIN.SECTION.DINGHUOBAO.CONNECTIONS";
     private static final String SCOPE = "SUPPLY_CHAIN.PAGE.WECOM_SCOPE";
-    private JdbcTemplate db;
+    JdbcTemplate db;
 
     @Test
     void repairsOnlyEligibleTenantsAndNeverRegrantsRevokedAccess() throws Exception {
@@ -72,7 +72,7 @@ class WecomNavigationMigrationTest {
             assertThat(menuVersion(eligible)).isEqualTo(7);
             assertThat(count("SELECT COUNT(*) FROM iam_package_resource WHERE resource_id=?", resource(SCOPE))).isZero();
 
-            var upgrade = IamTestMigrations.configuration(source).locations("classpath:db/bootstrap", "classpath:db/migration").load();
+            var upgrade = IamTestMigrations.configuration(source).locations("classpath:db/bootstrap", "classpath:db/migration").target("180").load();
             assertThat(upgrade.migrate().migrationsExecuted).isOne();
             upgrade.validate();
             assertThat(count(path)).isEqualTo(2);
@@ -151,6 +151,10 @@ class WecomNavigationMigrationTest {
     }
 
     private byte[] createTenant(String code) {
+        return createTenant(code, ROOT, SECTION);
+    }
+
+    byte[] createTenant(String code, String root, String section) {
         db.update("""
                 INSERT INTO iam_tenant(id,tenant_code,company_name,status,created_at,updated_at)
                 VALUES(UUID_TO_BIN(UUID()),?,?,'ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP())
@@ -166,11 +170,11 @@ class WecomNavigationMigrationTest {
         db.update("""
                 INSERT INTO iam_app_menu_node(tenant_id,application_id,id,resource_id,node_type,display_name)
                 VALUES(?,?,UUID_TO_BIN(UUID()),?,'MENU','同步')
-                """, t, app, resource(ROOT));
+                """, t, app, resource(root));
         db.update("""
                 INSERT INTO iam_app_menu_node(tenant_id,application_id,id,parent_id,resource_id,node_type,display_name)
                 SELECT ?,?,UUID_TO_BIN(UUID()),id,?,'MENU','业务接入' FROM iam_app_menu_node WHERE tenant_id=? AND resource_id=?
-                """, t, app, resource(SECTION), t, resource(ROOT));
+                """, t, app, resource(section), t, resource(root));
         db.update("""
                 INSERT INTO iam_app_role(tenant_id,application_id,id,role_code,role_name,protected_role)
                 VALUES(?,?,UUID_TO_BIN(UUID()),'SUPPLY_BOOTSTRAP_ADMIN','管理员',1),(?,?,UUID_TO_BIN(UUID()),'WORKER','普通',0)
@@ -179,7 +183,7 @@ class WecomNavigationMigrationTest {
                 INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id)
                 SELECT r.tenant_id,r.application_id,r.id,n.id FROM iam_app_role r JOIN iam_app_menu_node n
                  ON n.tenant_id=r.tenant_id AND n.application_id=r.application_id WHERE r.tenant_id=? AND n.resource_id=?
-                """, t, resource(ROOT));
+                """, t, resource(root));
         db.update("""
                 INSERT INTO iam_role(id,tenant_id,role_code,role_name,role_type,status,created_at,updated_at)
                 VALUES(UUID_TO_BIN(UUID()),?,'TENANT_SUPER_ADMIN','管理员','SYSTEM','ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP())
@@ -187,7 +191,7 @@ class WecomNavigationMigrationTest {
         db.update("""
                 INSERT INTO iam_role_resource(tenant_id,role_id,resource_id,status,created_at,updated_at)
                 SELECT tenant_id,id,?,'ACTIVE',UTC_TIMESTAMP(),UTC_TIMESTAMP() FROM iam_role WHERE tenant_id=?
-                """, resource(ROOT), t);
+                """, resource(root), t);
         return t;
     }
 }

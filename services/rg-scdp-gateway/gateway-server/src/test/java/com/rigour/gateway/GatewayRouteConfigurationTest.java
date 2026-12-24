@@ -30,6 +30,16 @@ class GatewayRouteConfigurationTest {
         assertThat(uris).allSatisfy(uri -> assertThat(uri).startsWith("lb://"));
     }
 
+    @Test
+    void personDirectoryUsesExistingCrmRoute() {
+        var config = routes();
+        var prefix = config.stringPropertyNames().stream()
+                .filter(key -> key.endsWith(".id") && "merchant-crm".equals(config.getProperty(key)))
+                .findFirst().orElseThrow().replaceFirst("[.]id$", "");
+        assertThat(config.getProperty(prefix + ".uri")).isEqualTo("lb://rigour-merchant-crm-service");
+        assertThat(config.getProperty(prefix + ".predicates[0]")).isEqualTo("Path=/api/v1/crm/**");
+    }
+
     private static Properties routes() {
         var yaml = new YamlPropertiesFactoryBean();
         yaml.setResources(new ClassPathResource("application.yml"));
