@@ -17,7 +17,7 @@ public class StoreAccessService {
     }
 
     public StoreAccessSnapshot access(CallerIdentity caller, String action) {
-        if (action == null || !action.matches("crm:(store|pool|lead|coverage):[a-z-]+"))
+        if (action == null || (!"crm:match:read".equals(action) && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
             throw new AuthorizationDeniedException("store-action");
         var p = authorization.authorization(caller, action);
         if (!p.functionAllowed() || !"ACTIVE".equals(p.mode())) throw new AuthorizationDeniedException(action);
