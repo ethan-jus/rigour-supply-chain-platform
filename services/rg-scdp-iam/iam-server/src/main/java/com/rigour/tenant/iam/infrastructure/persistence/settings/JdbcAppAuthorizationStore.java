@@ -275,12 +275,7 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                 }
                 if ("DEPARTMENT".equals(rule.scopeMode())) {
                     if (ids == null || ids.isEmpty()) continue;
-                    if (recursive && (action.startsWith("integration:wecom-scope:") || action.startsWith("integration:wecom-events:"))) {
-                        ids = AppReferenceClient.activeDepartmentsUnder(ids, references.references(actor.tenantId(), "DEPARTMENT"));
-                        recursive = false;
-                    }
-                    clauses.add(new Clause(role.id(), object, "DEPARTMENT",
-                            new Limit("SPECIFIED", ids), all, all, recursive));
+                    clauses.add(departmentClause(actor.tenantId(), role.id(), object, action, ids, recursive));
                 } else if ("ALL".equals(rule.scopeMode()) || ("SELF".equals(rule.scopeMode()) && code != null)) {
                     clauses.add(new Clause(role.id(), object, rule.scopeMode(), all, all, all, false));
                 }
@@ -318,5 +313,17 @@ WHERE s.id=? AND s.principal_scope='TENANT' AND s.tenant_id=? AND s.principal_id
                         c.userSecurityVersion(),
                         c.tenantPolicyVersion());
         if (count != 1) throw new AccessDeniedException("原操作人登录会话已失效");
+    }
+
+    // Integration authorizes each configured domain by exact department ID.
+    Clause departmentClause(UUID tenant, UUID role, String object, String action, List<String> ids, boolean recursive) {
+        if (recursive && (action.startsWith("integration:wecom-scope:")
+                || action.startsWith("integration:wecom-events:")
+                || action.startsWith("integration:wecom-scene:"))) {
+            ids = AppReferenceClient.activeDepartmentsUnder(ids, references.references(tenant, "DEPARTMENT"));
+            recursive = false;
+        }
+        var all = new Limit("ALL", List.of());
+        return new Clause(role, object, "DEPARTMENT", new Limit("SPECIFIED", ids), all, all, recursive);
     }
 }

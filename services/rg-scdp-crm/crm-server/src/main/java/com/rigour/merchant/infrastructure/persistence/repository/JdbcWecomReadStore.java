@@ -384,7 +384,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         var friends=db.query("""
                 SELECT i.id,i.identity_key,i.display_name,r.added_at,r.observation_version,r.last_event_seq,i.observation_version
                 FROM crm_wecom_identity i JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id
-                WHERE i.tenant_id=? AND BINARY i.identity_scope=BINARY ? AND r.employee_id=? AND r.auth_scope=?
+                WHERE i.tenant_id=? AND i.identity_scope_bytes=CAST(? AS BINARY) AND r.employee_id=? AND r.auth_scope=?
                 AND r.binding_revision=? AND r.active=1 AND
                 """+filter+" ORDER BY i.id DESC LIMIT 21 FOR SHARE",
                 (rs,n)->new Friend(rs.getString(1),rs.getString(2),rs.getString(3),rs.getTimestamp(4).getTime(),
