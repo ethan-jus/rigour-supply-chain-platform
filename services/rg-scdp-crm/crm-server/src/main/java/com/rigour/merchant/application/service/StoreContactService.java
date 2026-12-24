@@ -26,20 +26,23 @@ public class StoreContactService {
     }
     public List<Contact> list(String store,String view){return contacts.list(scope(store,view,false),store);}
     public Contact create(String store,String view,Create c){
-        if(c==null)bad("联系人参数不能为空");request(c.requestId());text(c.name(),100,"姓名或称呼");text(c.role(),50,"门店角色");
+        if(c==null)bad("联系人参数不能为空");request(c.requestId());text(c.name(),100,"姓名或称呼");var roles=ContactRoles.normalize(c.role(),c.roles());
         String phone=trim(c.phone())==null?null:phone(c.phone());if(c.wechatHint()!=null&&c.wechatHint().length()>200)bad("微信线索不能超过200字");
-        return contacts.create(scope(store,view,true),store,new Create(c.requestId(),c.name().strip(),c.role().strip(),c.primary(),phone,trim(c.wechatHint())),clock.instant());
+        return contacts.create(scope(store,view,true),store,new Create(c.requestId(),c.name().strip(),roles.first(),c.primary(),phone,trim(c.wechatHint()),roles.explicit()),clock.instant());
     }
     public Contact update(String store,String contact,String view,Update c){
         id(contact);if(c==null)bad("联系人参数不能为空");request(c.requestId());revision(c.revision());revision(c.personRevision());
-        text(c.name(),100,"姓名或称呼");text(c.role(),50,"门店角色");text(c.reason(),500,"变更原因");
+        text(c.name(),100,"姓名或称呼");var roles=ContactRoles.normalize(c.role(),c.roles());text(c.reason(),500,"变更原因");
         if(!Set.of("ACTIVE","LEFT").contains(Objects.toString(c.status(),""))||c.primary()&&!"ACTIVE".equals(c.status()))bad("联系人关系状态无效");
-        return contacts.update(scope(store,view,true),store,contact,new Update(c.requestId(),c.revision(),c.personRevision(),c.name().strip(),c.role().strip(),c.primary(),c.status(),c.reason().strip()),clock.instant());
+        return contacts.update(scope(store,view,true),store,contact,new Update(c.requestId(),c.revision(),c.personRevision(),c.name().strip(),roles.first(),c.primary(),c.status(),c.reason().strip(),roles.explicit()),clock.instant());
     }
     public Contact link(String store,String view,Link c){
-        if(c==null)bad("关联参数不能为空");request(c.requestId());id(c.sourceStoreId());id(c.contactId());text(c.role(),50,"门店角色");text(c.reason(),500,"关联依据");
+        if(c==null)bad("关联参数不能为空");request(c.requestId());id(c.sourceStoreId());id(c.contactId());var roles=ContactRoles.normalize(c.role(),c.roles());text(c.reason(),500,"关联依据");
         var access=scope(store,view,true);scope(c.sourceStoreId(),view,true);
-        return contacts.link(access,store,c,clock.instant());
+        // Legacy link hashed the original (untrimmed) command.
+        var command = roles.explicit()==null ? c : new Link(c.requestId(),c.sourceStoreId(),c.contactId(),
+                roles.first(),c.primary(),c.reason(),roles.explicit());
+        return contacts.link(access,store,command,clock.instant());
     }
     public Contact addMethod(String store,String contact,String view,AddMethod c){
         id(contact);if(c==null)bad("联系方式不能为空");request(c.requestId());text(c.reason(),500,"采集说明");

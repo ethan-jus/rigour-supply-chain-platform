@@ -104,7 +104,12 @@ public class JdbcCustomerWorkbenchStore implements CustomerWorkbenchStore {
         var relationArgs=new ArrayList<>(f.args());items.forEach(item->relationArgs.add(item.id()));
         var stores=new HashMap<String,List<ContactStore>>();
         jdbc.query("SELECT c.contact_id,s.id,s.name,c.role_name"+joins+" WHERE "+f.sql()+" AND c.status_code='ACTIVE' AND p.id IN ("+String.join(",",Collections.nCopies(items.size(),"?"))+") ORDER BY s.id",(org.springframework.jdbc.core.RowCallbackHandler)r->stores.computeIfAbsent(r.getString("contact_id"),key->new ArrayList<>()).add(new ContactStore(r.getString("id"),r.getString("name"),r.getString("role_name"))),relationArgs.toArray());
-        var result=items.stream().map(item->new ContactItem(item.id(),item.name(),item.role(),item.storeId(),item.storeName(),item.createdAt(),List.copyOf(stores.getOrDefault(item.id(),List.of())))).toList();
+        var batch = new JdbcContactRoles(jdbc, scope.access().tenantId(), stores.entrySet().stream().flatMap(entry ->
+                entry.getValue().stream().map(store -> new JdbcContactRoles.Key(store.id(), entry.getKey()))).toList());
+        var result = items.stream().map(item -> new ContactItem(item.id(),item.name(),item.role(),item.storeId(),
+                item.storeName(),item.createdAt(),stores.getOrDefault(item.id(),List.of()).stream()
+                .map(store -> new ContactStore(store.id(),store.name(),store.role(),batch.get(store.id(),item.id(),store.role())))
+                .toList(),batch.get(item.storeId(),item.id(),item.role()))).toList();
         return new Contacts(total,result,more?items.getLast().id():null);
     }
     @Override public Orders orders(StoreScope scope,String storeId,String cursor,int size) {

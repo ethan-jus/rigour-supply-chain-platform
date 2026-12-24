@@ -51,9 +51,18 @@ class JdbcCustomerWorkbenchStoreTest {
   String a=store("一店"),b=store("二店");fixture.claim(a,fixture.hangzhou("crm:pool:claim","2"));fixture.claim(b,fixture.hangzhou("crm:pool:claim","2"));
   var edit=fixture.hangzhou("crm:store:visit-write","2");
   var person=fixture.inTx(()->contacts.create(edit,a,new Create(UUID.randomUUID().toString(),"王老板","老板",true,"13800000000",null),from.plusSeconds(60)));
-  fixture.inTx(()->contacts.link(edit,b,new Link(UUID.randomUUID().toString(),a,person.id(),"老板",true,"确认两家店"),from.plusSeconds(70)));
+  var roles = List.of(com.rigour.merchant.application.service.ContactRoles.text("采购"),
+          com.rigour.merchant.application.service.ContactRoles.text("前台"));
+  var writer = new JdbcStoreContactStore(fixture.jdbc,fixture.store);
+  org.springframework.test.util.ReflectionTestUtils.setField(writer,"readRoles",true);
+  org.springframework.test.util.ReflectionTestUtils.setField(writer,"writeRoles",true);
+  fixture.inTx(()->writer.link(edit,b,new Link(UUID.randomUUID().toString(),a,person.id(),"采购",true,"确认两家店",roles),from.plusSeconds(70)));
   var list=workbench.contacts(scope(),true,from,to,null,null,20);
   assertThat(list.total()).isEqualTo(1);assertThat(workbench.newContactCount(scope(),from,to)).isEqualTo(list.total());assertThat(list.items()).hasSize(1);
+  var item = list.items().getFirst();
+  assertThat(item.stores().stream().filter(row -> row.id().equals(b)).findFirst().orElseThrow().roles()).isEqualTo(roles);
+  assertThat(item.stores().stream().filter(row -> row.id().equals(a)).findFirst().orElseThrow().roles()).hasSize(1);
+  assertThat(item.roles()).isEqualTo(item.stores().getFirst().roles());
   assertThat(list.items().getFirst().stores()).extracting(s->s.id()).containsExactlyInAnyOrder(a,b);
   assertThat(workbench.contactPending(scope())).isEqualTo(2);assertThat(count("CONTACT_PENDING")).isEqualTo(2);
   var method=person.methods().getFirst();fixture.inTx(()->contacts.verifyMethod(edit,a,person.id(),method.id(),new VerifyMethod(UUID.randomUUID().toString(),method.revision(),"VERIFIED","ON_SITE","本人确认"),Instant.now()));

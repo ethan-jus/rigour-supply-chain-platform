@@ -56,7 +56,12 @@ public class JdbcWecomStore implements WecomStore {
         String having="";if(cursor!=null&&!cursor.isBlank()){having=" HAVING MIN(i.id)<CAST(? AS SIGNED)";args.add(cursor);}args.add(size+1);
         var ids=jdbc.queryForList("SELECT MIN(i.id)"+f.sql()+where+" GROUP BY COALESCE(i.contact_id,i.id)"+having+" ORDER BY MIN(i.id) DESC LIMIT ?",String.class,args.toArray());
         boolean more=ids.size()>size;if(more)ids=ids.subList(0,size);
-        var items=ids.stream().map(id->person(s,id,mine)).toList();return new Page(total,items,more?ids.getLast():null);
+        var items=ids.stream().map(id->person(s,id,mine)).toList();var batch = new JdbcContactRoles(jdbc, s.access().tenantId(), items.stream().flatMap(person ->
+                person.stores().stream().map(store -> new JdbcContactRoles.Key(store.id(), person.contactId()))).toList());
+        var result = items.stream().map(person -> new Person(person.id(),person.contactId(),person.name(),person.linked(),
+                person.stores().stream().map(store -> new Store(store.id(),store.name(),store.role(),
+                        batch.get(store.id(),person.contactId(),store.role()))).toList(),person.relations())).toList();
+        return new Page(total,result,more?ids.getLast():null);
     }
     private Person person(StoreScope s,String id,boolean mine){
         return jdbc.queryForObject("SELECT i.id,i.contact_id,COALESCE(p.name,i.display_name) name,"+LINKED+" linked FROM crm_wecom_identity i LEFT JOIN crm_contact_person p ON p.tenant_id=i.tenant_id AND p.id=i.contact_id WHERE i.tenant_id=? AND i.id=?",(r,n)->{
@@ -78,9 +83,9 @@ public class JdbcWecomStore implements WecomStore {
         var identityRows=jdbc.queryForList("SELECT contact_id FROM crm_wecom_identity WHERE tenant_id=? AND id=? FOR UPDATE",tenant,identity);
         if(identityRows.isEmpty()||jdbc.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE tenant_id=? AND identity_id=? AND employee_id=? AND active=1",Long.class,tenant,identity,s.access().employeeId())==0)throw new AuthorizationDeniedException("wecom-own-relation");
         String key=hash(identity+json.writeValueAsString(c));
-        var previous=jdbc.queryForList("SELECT contact_id,command_hash FROM crm_wecom_link_change WHERE tenant_id=? AND request_id=?",tenant,c.requestId());
+        var previous=jdbc.queryForList("SELECT contact_id,command_hash,actor_user_id FROM crm_wecom_link_change WHERE tenant_id=? AND request_id=?",tenant,c.requestId());
         if(!previous.isEmpty()){
-            if(!key.equals(previous.getFirst().get("command_hash")))throw new StateConflictException("请求标识已用于其他关联操作");
+            if(!s.access().userId().equals(previous.getFirst().get("actor_user_id")) || !key.equals(previous.getFirst().get("command_hash")))throw new StateConflictException("请求标识已用于其他关联操作");
             String person=previous.getFirst().get("contact_id").toString();return contacts.list(s,c.storeId()).stream().filter(p->p.id().equals(person)).findFirst().orElseThrow(()->new StateConflictException("关联已变化，请刷新"));
         }
         Object existing=identityRows.getFirst().get("contact_id");

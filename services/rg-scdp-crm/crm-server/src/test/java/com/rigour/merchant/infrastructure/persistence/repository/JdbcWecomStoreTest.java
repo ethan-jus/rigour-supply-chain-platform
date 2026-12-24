@@ -38,6 +38,21 @@ class JdbcWecomStoreTest {
         sync("2",3);assertThat(rows("2").total()).isZero();assertThat(wecom.summary(s,true,now.minusSeconds(100),now).newContacts()).isEqualTo(1);
         sync("2",4,new CustomerFact("second","王店长",now,"NEW"));assertThat(wecom.summary(s,true,now.minusSeconds(100),now).newContacts()).isEqualTo(1);
     }
+    @Test void rebindingAnActiveRelationKeepsRolesAndProjection() {
+        sync("2",1,customer("first","BASELINE"));
+        var s=f.hangzhou("crm:store:visit-write","2");
+        var id=rows("2").items().getFirst().id();
+        var writer=new JdbcStoreContactStore(f.jdbc,f.store);
+        org.springframework.test.util.ReflectionTestUtils.setField(writer,"readRoles",true);
+        org.springframework.test.util.ReflectionTestUtils.setField(writer,"writeRoles",true);
+        var roles=List.of(com.rigour.merchant.application.service.ContactRoles.text("老板"),
+                com.rigour.merchant.application.service.ContactRoles.text("采购"));
+        var p=f.inTx(()->writer.create(s,store,new Create(UUID.randomUUID().toString(),"甲","老板",true,null,null,roles),now));
+        for (int i=0;i<2;i++) f.inTx(()->wecom.bind(s,id,new Bind(UUID.randomUUID().toString(),store,p.id(),null,"前台","本人确认"),now));
+        assertThat(rows("2").items().getFirst().stores().getFirst().roles()).isEqualTo(roles);
+        assertThat(writer.list(s,store).getFirst().revision()).isEqualTo(p.revision());
+    }
+
     @Test void explicitBindingReusesPersonAndDeduplicatesSalesAndPagination(){
         sync("2",1,customer("first","BASELINE"),customer("second","BASELINE"));sync("3",1,customer("first","BASELINE"));
         var s=f.hangzhou("crm:store:visit-write","2");var p=f.inTx(()->contacts.create(s,store,new Create(UUID.randomUUID().toString(),"王老板","老板",true,null,null),now));

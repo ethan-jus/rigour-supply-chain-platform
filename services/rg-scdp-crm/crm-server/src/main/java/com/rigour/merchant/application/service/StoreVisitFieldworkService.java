@@ -17,6 +17,7 @@ public class StoreVisitFieldworkService {
     private Map<String,List<Option>> options(String tenant){
         var result=new LinkedHashMap<String,List<Option>>();
         for(var dictionary:reference.dictionaries(tenant,DICTIONARIES)) { String code=dictionary.dictionary().dictionaryCode(); result.put(code,dictionary.items().stream()
+                .filter(i->!"STORE_CONTACT_ROLE".equals(code) || (i.enabled() && !i.alias()))
                 .filter(i->!"CUSTOMER_INTENTION_LEVEL".equals(code)||Set.of("HIGH","MEDIUM","LOW","NONE").contains(i.dictionaryItemCode()))
                 .filter(i->!"CUSTOMER_COOP_STATUS".equals(code)||"COOPERATED".equals(i.dictionaryItemCode()))
                 .map(i->new Option(i.dictionaryItemCode(),i.dictionaryItemName())).toList()); }

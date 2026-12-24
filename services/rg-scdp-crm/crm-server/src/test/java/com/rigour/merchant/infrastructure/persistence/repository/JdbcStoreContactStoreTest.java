@@ -6,6 +6,9 @@ import com.rigour.merchant.api.v1.model.StoreModels.Release;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.time.Instant;
+import java.util.concurrent.*;
+import static com.rigour.merchant.application.service.ContactRoles.text;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
 import java.util.*;
 import org.junit.jupiter.api.*;
 
@@ -18,6 +21,126 @@ class JdbcStoreContactStoreTest {
     @BeforeEach void init(){fixture=new JdbcStorePoolStoreTest();fixture.tenant();store=fixture.create("330105","联系人联调门店");fixture.claim(store,fixture.hangzhou("crm:pool:claim","2"));}
     Create create(String name,boolean primary){return new Create(UUID.randomUUID().toString(),name,"店长",primary,"13800000000","测试昵称");}
     Contact add(String name,boolean primary){return fixture.inTx(()->contacts.create(fixture.hangzhou("crm:store:visit-write","2"),store,create(name,primary),Instant.now()));}
+    private void enableRoles() {
+        setField(contacts,"readRoles",true);
+        setField(contacts,"writeRoles",true);
+    }
+    @AfterEach void resetOptions() {
+        setField(contacts,"readRoles",false);
+        setField(contacts,"writeRoles",false);
+    }
+    private Contact update(Contact p,String head,List<Role> roles,String status) {
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var cmd = new Update(UUID.randomUUID().toString(),p.revision(),p.personRevision(),p.name(),head,
+                p.primary() && "ACTIVE".equals(status),status,"核实",roles);
+        return fixture.inTx(() -> contacts.update(s,store,p.id(),cmd,Instant.now()));
+    }
+
+    @Test void legacyReplayReadsTheOriginalJsonAndDoesNotReplaceOtherRoles() {
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var cmd = new Create("fixed-request-0001","甲","店长",true,null,null);
+        var original = fixture.inTx(() -> contacts.create(s,store,cmd,Instant.now()));
+        assertThat(fixture.jdbc.queryForObject("SELECT after_data FROM crm_contact_change WHERE tenant_id=?",String.class,fixture.tenant))
+                .doesNotContain("roles");
+        enableRoles();
+        var roles = List.of(text("店长"),text("采购"));
+        var first = update(original,"店长",roles,"ACTIVE");
+        var replay = fixture.inTx(() -> contacts.create(s,store,cmd,Instant.now()));
+        assertThat(replay.roles()).containsExactly(text("店长"));
+        assertThat(replay.revision()).isEqualTo(original.revision());
+        var kept = update(first,"店长",null,"ACTIVE");
+        assertThat(kept.roles()).isEqualTo(roles);
+        assertThatThrownBy(() -> update(kept,"老板",null,"ACTIVE")).isInstanceOf(StateConflictException.class);
+        assertThat(contacts.changes(s,store,kept.id())).hasSize(3);
+        var swapped = update(kept,"采购",roles.reversed(),"ACTIVE");
+        assertThat(swapped.roles()).isEqualTo(roles.reversed());
+        assertThat(swapped.revision()).isEqualTo(kept.revision()+1);
+        assertThat(swapped.primary()).isTrue();
+        var left = update(swapped,"采购",null,"LEFT");
+        assertThat(left.roles()).isEqualTo(swapped.roles());
+        assertThat(left.primary()).isFalse();
+        assertThat(update(left,"采购",null,"ACTIVE").roles()).containsExactly(text("采购"));
+    }
+
+    @Test void sameCommandAndOrderReplayButDifferentRolesConflictAndRollbackKeepsBothTables() {
+        enableRoles();
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var roles = List.of(text("老板"),text("采购"));
+        var c = new Create(UUID.randomUUID().toString(),"甲","老板",true,null,null,roles);
+        var p = fixture.inTx(() -> contacts.create(s,store,c,Instant.now()));
+        assertThat(fixture.inTx(() -> contacts.create(s,store,c,Instant.now()))).isEqualTo(p);
+        var other = new Create(c.requestId(),"甲","老板",true,null,null,List.of(text("老板")));
+        assertThatThrownBy(() -> fixture.inTx(() -> contacts.create(s,store,other,Instant.now())))
+                .isInstanceOf(StateConflictException.class);
+        assertThatThrownBy(() -> fixture.inTx(() -> {
+            update(p,"采购",roles.reversed(),"ACTIVE");
+            throw new IllegalStateException("abort");
+        })).hasMessage("abort");
+        setField(contacts,"writeRoles",false);
+        assertThatThrownBy(() -> update(p,"老板",List.of(text("老板")),"ACTIVE")).isInstanceOf(StateConflictException.class);
+        assertThat(contacts.list(s,store)).containsExactly(p);
+        assertThat(contacts.changes(s,store,p.id())).hasSize(1);
+        assertThat(fixture.inTx(() -> contacts.create(s,store,c,Instant.now()))).isEqualTo(p);
+    }
+
+    @Test void batchWaitsForAnEditorAndSkipsTheirCommittedRoles() throws Exception {
+        enableRoles();
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var p = add("甲",true);
+        var roles = List.of(text("店长"),text("采购"));
+        fixture.jdbc.update("DELETE FROM crm_store_contact_role WHERE tenant_id=?",fixture.tenant);
+        var acquired = new CountDownLatch(1);
+        var started = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var writer = pool.submit(() -> fixture.inTx(() -> {
+                var changed = update(p,"店长",roles,"ACTIVE");
+                acquired.countDown();
+                try { assertThat(started.await(5,TimeUnit.SECONDS)).isTrue(); }
+                catch (InterruptedException ex) { throw new IllegalStateException(ex); }
+                return changed;
+            }));
+            assertThat(acquired.await(5,TimeUnit.SECONDS)).isTrue();
+            var batch = pool.submit(() -> {
+                try (var conn = fixture.jdbc.getDataSource().getConnection(); var stmt = conn.prepareStatement(
+                        "SET @tenant=?, @after_store=0, @after_contact=0, @repair_seed=1")) {
+                    stmt.setString(1, fixture.tenant);
+                    stmt.execute();
+                    started.countDown();
+                    org.springframework.jdbc.datasource.init.ScriptUtils.executeSqlScript(conn,
+                            new org.springframework.core.io.ClassPathResource("db/maintenance/contact_roles_batch.sql"));
+                }
+                return true;
+            });
+            assertThat(batch.get(15,TimeUnit.SECONDS)).isTrue();
+            assertThat(contacts.list(s,store)).containsExactly(writer.get(15,TimeUnit.SECONDS));
+            assertThat(contacts.list(s,store).getFirst().roles()).isEqualTo(roles);
+        }
+    }
+
+    @Test void racingEditorsShareOneRevisionAndExpiryBlocksFurtherWrites() throws Exception {
+        enableRoles();
+        var s = fixture.hangzhou("crm:store:visit-write","2");
+        var p = add("甲",true);
+        var gate = new CyclicBarrier(2);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var results = new ArrayList<Future<Boolean>>();
+            for (String name : List.of("采购","老板")) {
+                results.add(executor.submit(() -> {
+                    gate.await(5,TimeUnit.SECONDS);
+                    try { update(p,name,List.of(text(name),text("店长")),"ACTIVE"); return true; }
+                    catch (StateConflictException expected) { return false; }
+                }));
+            }
+            assertThat(List.of(results.getFirst().get(15,TimeUnit.SECONDS),results.getLast().get(15,TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true,false);
+        }
+        var row = contacts.list(s,store).getFirst();
+        assertThat(row.roles()).hasSize(2);
+        assertThat(row.revision()).isEqualTo(p.revision()+1);
+        fixture.jdbc.update("UPDATE crm_store_summary SET deadline_at=DATE_SUB(UTC_TIMESTAMP(6),INTERVAL 1 HOUR) WHERE tenant_id=? AND store_id=?",fixture.tenant,store);
+        assertThatThrownBy(() -> update(row,row.role(),null,"ACTIVE")).isInstanceOf(StateConflictException.class);
+    }
+
     @Test void contactChangesAdvanceQueryVersionOnlyOnCommit() {
         var versions=new com.rigour.merchant.infrastructure.cache.JdbcCacheVersions(fixture.jdbc);
         var cache=new com.rigour.shared.cache.QueryCache(null,versions,()->null,()->true,null,"test",0,1);
@@ -85,6 +208,8 @@ class JdbcStoreContactStoreTest {
         var empty=fixture.inTx(()->contacts.reception(s,store,visit,new Reception(UUID.randomUUID().toString(),List.of()),Instant.now()));assertThat(empty).isEmpty();
         var command=new Reception(UUID.randomUUID().toString(),List.of(p.id()));fixture.inTx(()->contacts.reception(s,store,visit,command,Instant.now()));
         fixture.inTx(()->contacts.update(s,store,p.id(),new Update(UUID.randomUUID().toString(),p.revision(),p.personRevision(),"王老板","老板",true,"ACTIVE","核实名字和角色"),Instant.now()));
+        enableRoles();
+        assertThat(contacts.reception(s,store,visit).getFirst().roles()).containsExactly(text("店长"));
         assertThat(contacts.reception(s,store,visit).getFirst().name()).isEqualTo("王店长");
         fixture.jdbc.update("UPDATE crm_visit SET status_code='SUBMITTED' WHERE tenant_id=? AND id=?",fixture.tenant,visit);
         assertThat(fixture.inTx(()->contacts.reception(s,store,visit,command,Instant.now()))).hasSize(1);
