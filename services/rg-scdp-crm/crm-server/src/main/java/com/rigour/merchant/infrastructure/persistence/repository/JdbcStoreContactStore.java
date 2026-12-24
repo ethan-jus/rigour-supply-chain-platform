@@ -143,6 +143,12 @@ public class JdbcStoreContactStore implements StoreContactStore {
         jdbc.update("INSERT INTO crm_store_contact(tenant_id,store_id,contact_id,role_name,is_primary,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?)",tenant(s),store,person,roles.getFirst().name(),primary,Timestamp.from(now),Timestamp.from(now),s.access().userId(),s.access().userId());
         saveRoles(s,store,person,roles,now);
     }
+    void openAssignment(String tenant,String person,String store,Instant now){
+        jdbc.update("""
+                INSERT INTO crm_match_assignment(tenant_id,id,contact_id,store_id,started_at)
+                VALUES(?,UUID(),?,?,?) ON DUPLICATE KEY UPDATE id=id
+                """,tenant,person,store,Timestamp.from(now));
+    }
     private void method(StoreScope s,String person,String type,String value,Instant now){
         jdbc.update("INSERT INTO crm_contact_method(id,tenant_id,contact_id,method_type,method_value,created_at,updated_at,created_by,updated_by) VALUES(?,?,?,?,?,?,?,?,?)",IdWorker.getId(),tenant(s),person,type,value,Timestamp.from(now),Timestamp.from(now),s.access().userId(),s.access().userId());
     }
@@ -173,6 +179,13 @@ public class JdbcStoreContactStore implements StoreContactStore {
         if(c.primary()&&!old.primary())primary(s,store,true,now);
         jdbc.update("UPDATE crm_store_contact SET role_name=?,is_primary=?,status_code=?,revision=revision+1,updated_at=?,updated_by=? WHERE tenant_id=? AND store_id=? AND contact_id=?",roles.getFirst().name(),c.primary(),c.status(),Timestamp.from(now),s.access().userId(),tenant(s),store,person);
         saveRoles(s,store,person,roles,now);
+        if(!old.status().equals(c.status())){
+            if("LEFT".equals(c.status()))jdbc.update("""
+                    UPDATE crm_match_assignment SET ended_at=? WHERE tenant_id=? AND contact_id=? AND store_id=? AND ended_at IS NULL
+                    """,Timestamp.from(now),tenant(s),person,store);
+            else if(!jdbc.queryForList("SELECT 1 FROM crm_match_assignment WHERE tenant_id=? AND contact_id=? AND store_id=? LIMIT 1",
+                    tenant(s),person,store).isEmpty())openAssignment(tenant(s),person,store,now);
+        }
         var result=contact(s,store,person);audit(s,store,person,"UPDATE",c.requestId(),key,c.reason(),before,result,now);return result;
     }
     @Override @Transactional public Contact link(StoreScope s,String store,Link c,Instant now){

@@ -76,12 +76,6 @@ class ContactEmailTest {
         assertThat(api.list("1","MINE",false).data().getFirst().methods()).isEmpty();
         assertThat(api.reception("1","4","MINE",false).data().getFirst().methods()).isEmpty();
         assertThat(api.reception("1","4","MINE",true).data()).containsExactly(row);
-        var wecom = mock(WecomService.class);
-        var bind = new WecomController(wecom);
-        setField(bind,"readEmail",true);
-        when(wecom.bind("3",null)).thenReturn(row);
-        assertThat(bind.bind("3",null,false).data().methods()).isEmpty();
-        assertThat(bind.bind("3",null,true).data()).isEqualTo(row);
         var work = new StoreWorkController(null);
         var fieldwork = mock(StoreVisitFieldworkService.class);
         setField(work,"readEmail",true);

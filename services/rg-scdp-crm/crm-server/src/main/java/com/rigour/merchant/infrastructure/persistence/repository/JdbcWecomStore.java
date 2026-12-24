@@ -83,28 +83,6 @@ public class JdbcWecomStore implements WecomStore {
         var args=new ArrayList<Object>();args.add(s.access().tenantId());args.add(contact==null?id:contact);if(mine)args.add(s.access().employeeId());
         return jdbc.query("SELECT DISTINCT r.employee_id,r.employee_name,r.added_at FROM crm_wecom_identity i JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id WHERE i.tenant_id=? AND "+(contact==null?"i.id=?":"i.contact_id=?")+" AND r.active=1"+(mine?" AND r.employee_id=?":"")+" ORDER BY r.added_at",(r,n)->new StoreContactModels.WecomRelation(r.getString(1),r.getString(2),"ACTIVE",r.getTimestamp(3).toInstant()),args.toArray());
     }
-    @Override @Transactional public StoreContactModels.Contact bind(StoreScope s,String identity,Bind c,Instant now){
-        String tenant=s.access().tenantId();
-        jdbc.queryForList("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? FOR UPDATE",tenant,c.storeId());contacts.access(s,c.storeId(),true);
-        var identityRows=jdbc.queryForList("SELECT contact_id FROM crm_wecom_identity WHERE tenant_id=? AND id=? FOR UPDATE",tenant,identity);
-        if(identityRows.isEmpty()||jdbc.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE tenant_id=? AND identity_id=? AND employee_id=? AND active=1",Long.class,tenant,identity,s.access().employeeId())==0)throw new AuthorizationDeniedException("wecom-own-relation");
-        String key=hash(identity+json.writeValueAsString(c));
-        var previous=jdbc.queryForList("SELECT contact_id,command_hash,actor_user_id FROM crm_wecom_link_change WHERE tenant_id=? AND request_id=?",tenant,c.requestId());
-        if(!previous.isEmpty()){
-            if(!s.access().userId().equals(previous.getFirst().get("actor_user_id")) || !key.equals(previous.getFirst().get("command_hash")))throw new StateConflictException("请求标识已用于其他关联操作");
-            String person=previous.getFirst().get("contact_id").toString();return contacts.list(s,c.storeId()).stream().filter(p->p.id().equals(person)).findFirst().orElseThrow(()->new StateConflictException("关联已变化，请刷新"));
-        }
-        Object existing=identityRows.getFirst().get("contact_id");
-        if(existing!=null&&!existing.toString().equals(c.contactId()))throw new StateConflictException("该企微身份已关联联系人，请维护现有门店关系，不能重复新建");
-        StoreContactModels.Contact result;
-        if(c.contactId()==null)result=contacts.create(s,c.storeId(),new StoreContactModels.Create(c.requestId(),c.name().strip(),c.role().strip(),false,null,null),now);
-        else if(existing!=null)result=contacts.linkWecom(s,c.storeId(),c.contactId(),c.role(),c.reason(),c.requestId(),now);
-        else result=contacts.list(s,c.storeId()).stream().filter(p->p.id().equals(c.contactId())&&"ACTIVE".equals(p.status())).findFirst().orElseThrow(()->new StateConflictException("请选择当前门店的有效联系人"));
-        jdbc.update("UPDATE crm_wecom_identity SET contact_id=? WHERE tenant_id=? AND id=?",result.id(),tenant,identity);
-        jdbc.update("INSERT INTO crm_wecom_link_change(tenant_id,request_id,identity_id,contact_id,store_id,actor_user_id,reason,command_hash,occurred_at) VALUES(?,?,?,?,?,?,?,?,?)",tenant,c.requestId(),identity,result.id(),c.storeId(),s.access().userId(),c.reason().strip(),key,Timestamp.from(now));
-        queryCache.changed(tenant);
-        String person=result.id();return contacts.list(s,c.storeId()).stream().filter(p->p.id().equals(person)).findFirst().orElseThrow();
-    }
     @Override @Transactional public void accept(Snapshot c,Instant now){
         String scope=hash(c.identityScope()),body=hash(json.writeValueAsString(c));
         jdbc.update("INSERT IGNORE INTO crm_wecom_sync(tenant_id,scope_key,employee_id,sequence_no,observed_at,payload_hash,coverage_from) VALUES(?,?,?,0,?,?,?)",c.tenantId(),scope,c.employeeId(),Timestamp.from(c.observedAt()),body,Timestamp.from(c.observedAt()));

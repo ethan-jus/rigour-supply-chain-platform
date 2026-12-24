@@ -67,7 +67,7 @@ class JdbcWecomStoreTest {
         var roles=List.of(com.rigour.merchant.application.service.ContactRoles.text("老板"),
                 com.rigour.merchant.application.service.ContactRoles.text("采购"));
         var p=f.inTx(()->writer.create(s,store,new Create(UUID.randomUUID().toString(),"甲","老板",true,null,null,roles),now));
-        for (int i=0;i<2;i++) f.inTx(()->wecom.bind(s,id,new Bind(UUID.randomUUID().toString(),store,p.id(),null,"前台","本人确认"),now));
+        historical(id,p.id());
         assertThat(rows("2").items().getFirst().stores().getFirst().roles()).isEqualTo(roles);
         assertThat(writer.list(s,store).getFirst().revision()).isEqualTo(p.revision());
     }
@@ -76,7 +76,7 @@ class JdbcWecomStoreTest {
         sync("2",1,customer("first","BASELINE"),customer("second","BASELINE"));sync("3",1,customer("first","BASELINE"));
         var s=f.hangzhou("crm:store:visit-write","2");var p=f.inTx(()->contacts.create(s,store,new Create(UUID.randomUUID().toString(),"王老板","老板",true,null,null),now));
         var before=f.store.detail(s,store);
-        var list=rows("2");for(var identity:list.items())f.inTx(()->wecom.bind(s,identity.id(),new Bind(UUID.randomUUID().toString(),store,p.id(),null,"老板","已现场核实同一人"),now));
+        var list=rows("2");for(var identity:list.items())historical(identity.id(),p.id());
         assertThat(rows("2").total()).isEqualTo(1);assertThat(rows("2").items().getFirst().stores()).extracting(Store::name).containsExactly("星河门店");
         var projected = rows("2").items().getFirst().stores().getFirst();
         assertThat(projected.roles()).isNull();
@@ -90,15 +90,6 @@ class JdbcWecomStoreTest {
         assertThat(f.store.detail(s,store).deadlineAt()).isEqualTo(before.deadlineAt());
         assertThat(wecom.list(s,true,true,null,1).total()).isZero();
     }
-    @Test void creationWithoutPhoneIsIdempotentAndCannotBindSomeoneElsesRelation(){
-        sync("2",1,customer("one","BASELINE"));var identity=rows("2").items().getFirst().id();var s=f.hangzhou("crm:store:visit-write","2");
-        var command=new Bind(UUID.randomUUID().toString(),store,null,"张老板","老板","本人确认负责门店");
-        var first=f.inTx(()->wecom.bind(s,identity,command,now));var retry=f.inTx(()->wecom.bind(s,identity,command,now));
-        assertThat(first.id()).isEqualTo(retry.id());assertThat(first.methods()).isEmpty();assertThat(first.wecomRelations()).hasSize(1);
-        assertThatThrownBy(()->f.inTx(()->wecom.bind(f.hangzhou("crm:store:visit-write","3"),identity,command,now))).isInstanceOf(AuthorizationDeniedException.class);
-        assertThatThrownBy(()->f.inTx(()->wecom.bind(s,identity,new Bind(command.requestId(),store,null,"另一人","老板","变化的命令"),now))).isInstanceOf(StateConflictException.class);
-        f.tenant=UUID.randomUUID().toString();assertThat(rows("2").total()).isZero();
-    }
     @Test void staleSnapshotsCannotResurrectDeletedRelationsAndTotalIgnoresPageSize(){
         try(var ids=org.mockito.Mockito.mockStatic(com.baomidou.mybatisplus.core.toolkit.IdWorker.class)){
             ids.when(com.baomidou.mybatisplus.core.toolkit.IdWorker::getId).thenReturn(9007199254740992L,9007199254740993L);
@@ -111,7 +102,17 @@ class JdbcWecomStoreTest {
         assertThatThrownBy(()->sync("2",2,customer("one","BASELINE"))).isInstanceOf(StateConflictException.class);
     }
     static final String KEY=Base64.getEncoder().encodeToString(new byte[32]);
-    private Batch grant(long sequence,boolean pending){
+    // Seed historical links before the write gate. New confirmations are exercised in JdbcPersonLinkTest.
+    private void historical(String identity,String person){
+        f.jdbc.update("UPDATE crm_wecom_identity SET contact_id=? WHERE tenant_id=? AND id=?",person,f.tenant,identity);
+    }
+    private com.rigour.merchant.api.v1.model.StoreContactModels.Contact legacyPerson(
+            com.rigour.merchant.application.service.StoreScope writer,String local,String name){
+        var row=f.inTx(()->contacts.create(writer,store,new Create(UUID.randomUUID().toString(),name,"老板",false,null,null),now));
+        historical(local,row.id());
+        return row;
+    }
+    Batch grant(long sequence,boolean pending){
         var id=UUID.randomUUID();
         String scope=com.rigour.integration.api.v1.model.WecomDelivery.fenceKey("corp","1","xa","corp:app");
         var sealed=RecordEnvelope.seal(KEY,WecomRead.aad(f.tenant,scope,id,"2"),"employee-account".getBytes());
@@ -135,7 +136,7 @@ class JdbcWecomStoreTest {
         sync("2",1,customer("first","BASELINE"));
         var local=rows("2").items().getFirst().id();
         var writer=f.hangzhou("crm:store:visit-write","2");
-        f.inTx(()->wecom.bind(writer,local,new Bind(UUID.randomUUID().toString(),store,null,"店长","老板","核实"),now));
+        legacyPerson(writer,local,"店长");
         fence.receive(new Notice(f.tenant,b.scope(),1,false));
         db.update("UPDATE crm_wecom_relation SET auth_scope=?,binding_revision=1 WHERE tenant_id=?",b.scope(),f.tenant);
         db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
@@ -192,7 +193,7 @@ class JdbcWecomStoreTest {
         var rights=Map.of("status",user,"identity",user,"copy",user);
         sync("2",1,customer("first","BASELINE"));
         var local=rows("2").items().getFirst().id();
-        var person=f.inTx(()->wecom.bind(writer,local,new Bind(UUID.randomUUID().toString(),store,null,"张老板","老板","已确认"),now));
+        var person=legacyPerson(writer,local,"张老板");
         var q=new Query("MINE",store,List.of(person.id()),List.of(),false);
         var detail=new Query("MINE",store,List.of(),List.of(local),false);
         var restricted=f.hangzhou("crm:pool:private-read","3");

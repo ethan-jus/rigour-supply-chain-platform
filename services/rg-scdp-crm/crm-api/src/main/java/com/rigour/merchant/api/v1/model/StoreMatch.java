@@ -30,7 +30,7 @@ public final class StoreMatch {
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
     }
-    private static String mac(String key,String text){
+    static String mac(String key,String text){
         try{
             var secret=Base64.getDecoder().decode(key);
             if(secret.length<32)throw new IllegalArgumentException();

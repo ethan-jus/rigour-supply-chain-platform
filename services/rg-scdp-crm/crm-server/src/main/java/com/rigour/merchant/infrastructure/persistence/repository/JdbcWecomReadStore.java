@@ -120,7 +120,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         return leases;
     }
     // Keep owner and geography on the same grant, even when an action has multiple grants.
-    private StoreScope restrict(StoreScope s,String store,boolean own){
+    StoreScope restrict(StoreScope s,String store,boolean own){
         var a=s.access();
         var cols=new StringJoiner(",");
         var params=new ArrayList<Object>();
@@ -147,7 +147,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
     private static boolean nationwide(StoreScope s){
         return !s.access().personalLimitEnabled() && s.access().grants().stream().anyMatch(g->g.national() && "ALL".equals(g.ownerScope()));
     }
-    private static boolean managed(StoreScope s,Employee e){
+    static boolean managed(StoreScope s,Employee e){
         if(s==null || e==null)return false;
         if(Objects.equals(s.access().employeeId(),e.id()))return true;
         return s.access().grants().stream().anyMatch(g->"ALL".equals(g.ownerScope()) && g.national()
@@ -220,7 +220,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 f.added());
     }
     private static final String WAIT="STALE",SELF="SELF",OTHER="COLLEAGUE",UNLINKED="UNLINKED";
-    private static boolean blocked(Employee e,String key){
+    static boolean blocked(Employee e,String key){
         return e==null || e.unresolved() || e.uncertain().contains(key);
     }
     private record Access(StoreScope base,Map<String,StoreScope> rights,Query query,boolean detail,
@@ -346,6 +346,9 @@ public class JdbcWecomReadStore implements WecomReadStore {
     }
     private Result empty(){long now=System.currentTimeMillis();return new Result(now,now,List.of());}
 
+    boolean profileEnabled(String tenant,String scope){
+        return redact && enabled.contains(tenant+"/"+scope) && profile.contains(tenant+"/"+scope);
+    }
     private record Friend(String id,String key,String name,long added,long version,long seq,long profileVersion){}
     @Override @Transactional(isolation=Isolation.READ_COMMITTED)
     public WecomScene.Page candidates(StoreScope base,StoreScope identity,WecomScene.Lookup lookup){

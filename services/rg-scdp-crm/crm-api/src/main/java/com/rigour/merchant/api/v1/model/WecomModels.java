@@ -19,7 +19,6 @@ public final class WecomModels {
     public record Summary(String dataStatus,Instant syncedAt,Long activeContacts,Long linkedContacts,
                           Long pendingContacts,Long coveredStores,Long newContacts) {}
     public record StoreSummary(long contacts,long phoneContacts,Long wecomContacts,String dataStatus) {}
-    public record Bind(String requestId,String storeId,String contactId,String name,String role,String reason) {}
     // Integration supplies a fully paged official snapshot and an explicitly mapped HR employee.
     // BASELINE / TRANSFER / RETURN are never acquisition credit. Missing rows end active relations.
     public record CustomerFact(String externalUserId,String name,Instant addedAt,String origin) {}

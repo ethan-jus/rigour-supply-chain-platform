@@ -1,7 +1,6 @@
 package com.rigour.merchant.application.service;
 
 import com.rigour.merchant.api.v1.model.WecomModels.*;
-import com.rigour.merchant.api.v1.model.StoreContactModels.Contact;
 import com.rigour.merchant.application.port.out.WecomStore;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
@@ -34,12 +33,6 @@ public class WecomService {
     public Page list(String view,boolean pending,String cursor,int size){
         if(size<1||size>100||cursor!=null&&!cursor.isBlank()&&!id(cursor))bad("企微分页参数无效");
         return store.list(scope(view),"MINE".equals(view),pending,cursor,size);
-    }
-    public Contact bind(String identity,Bind c){
-        if(!id(identity)||c==null)bad("关联参数无效");
-        if(c.requestId()==null||!c.requestId().matches("[A-Za-z0-9_-]{16,64}")||!id(c.storeId())||c.contactId()!=null&&!id(c.contactId()))bad("关联标识无效");
-        text(c.role(),50);text(c.reason(),500);if(c.contactId()==null)text(c.name(),100);
-        return store.bind(pools.scopeForStore("crm:store:visit-write",c.storeId()),identity,c,clock.instant());
     }
     public void accept(Snapshot c){
         if(c==null)bad("同步参数不能为空");

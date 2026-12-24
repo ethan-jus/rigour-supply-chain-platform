@@ -14,7 +14,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 class StoreAccessServiceTest {
     @ParameterizedTest
-    @ValueSource(strings={"crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
+    @ValueSource(strings={"crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
     void includesChildDepartmentTerritoriesOnlyWhenExplicitlyAuthorized(String action) {
         var authorization = mock(AppAuthorizationService.class);
         var employees = mock(AppEmployeeClient.class);

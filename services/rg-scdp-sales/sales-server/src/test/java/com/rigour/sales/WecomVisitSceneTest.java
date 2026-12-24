@@ -14,6 +14,10 @@ import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.mysql.MySQLContainer;
 
+import com.rigour.sales.application.service.PersonLinkDelivery;
+import com.rigour.sales.infrastructure.persistence.JdbcPersonLinkOutbox;
+import com.rigour.merchant.api.v1.model.PersonLink;
+
 class WecomVisitSceneTest {
     @Test void migrationSelectionReplayAndClosure(){
         String url=System.getenv("WECOM_TEST_SALES");
@@ -25,7 +29,7 @@ class WecomVisitSceneTest {
                     :new DriverManagerDataSource(url,"root","");
             Flyway.configure().dataSource(source).locations("classpath:db/migration").target("59").load().migrate();
             var migrations=Flyway.configure().dataSource(source).locations("classpath:db/migration").load();
-            assertThat(migrations.migrate().migrationsExecuted).isOne();
+            assertThat(migrations.migrate().migrationsExecuted).isEqualTo(2);
             migrations.validate();
             assertThat(migrations.migrate().migrationsExecuted).isZero();
             try(var session=new SingleConnectionDataSource(source.getConnection(),true)){
@@ -56,6 +60,28 @@ class WecomVisitSceneTest {
                 assertThatThrownBy(()->store.select(staff,call,grant,new Candidate(null,"21","FRIENDS","乙",0,"c".repeat(64)),v.cutoff()))
                         .hasMessageContaining("核实");
                 assertThat(db.queryForList("SELECT * FROM sales_visit_wecom_outbox WHERE state='PENDING'")).hasSize(1);
+                var outbox=new JdbcPersonLinkOutbox(db);
+                var key=Base64.getEncoder().encodeToString(new byte[32]);
+                var env=new org.springframework.mock.env.MockEnvironment().withProperty(PersonLink.KEY,key);
+                var attempts=new java.util.concurrent.atomic.AtomicInteger();
+                var delivery=new PersonLinkDelivery(outbox,body->{
+                    assertThat(PersonLink.valid(PersonLink.PATH,body,key)).isTrue();
+                    return switch(attempts.incrementAndGet()){
+                        case 1->throw new IllegalStateException("模拟断链");
+                        case 2->PersonLink.receipt(PersonLink.CHECK,body,"RECEIVED",0,key);
+                        case 3->PersonLink.receipt(PersonLink.PATH,body,"GAP",0,key);
+                        default->PersonLink.receipt(PersonLink.PATH,body,"RECEIVED",0,key);
+                    };
+                },env,Set.of(tenant));
+                assertThat(outbox.claim(UUID.randomUUID())).isEmpty();
+                for(int attempt=1;attempt<=4;attempt++){
+                    assertThat(db.update("UPDATE sales_visit_wecom_outbox SET next_attempt=UTC_TIMESTAMP(6) WHERE state='PENDING'")).isOne();
+                    delivery.deliver();
+                    assertThat(attempts.get()).isEqualTo(attempt);
+                }
+                delivery.deliver();
+                assertThat(attempts.get()).isEqualTo(4);
+                assertThat(db.queryForList("SELECT * FROM sales_visit_wecom_outbox WHERE state='RECEIVED' AND attempts=4 AND receipt_hash IS NOT NULL")).hasSize(1);
                 assertThat(store.ended()).isEmpty();
                 db.update("UPDATE sales_visit SET status='CANCELLED'");
                 assertThatThrownBy(()->store.select(staff,call,grant,row,v.cutoff())).hasMessageContaining("核实");

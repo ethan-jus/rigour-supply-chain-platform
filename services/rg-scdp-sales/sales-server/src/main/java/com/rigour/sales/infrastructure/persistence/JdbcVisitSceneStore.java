@@ -53,10 +53,10 @@ public class JdbcVisitSceneStore implements VisitSceneStore {
         }
         UUID id=UUID.randomUUID();
         db.update("""
-                INSERT INTO sales_visit_wecom_selection VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),1)
+                INSERT INTO sales_visit_wecom_selection VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6),1,?,?,?,?)
                 """,t,id.toString(),encode(v.capture()),v.visit(),v.ownership(),v.store(),v.employee(),g.scope(),g.binding(),
-                choice.identity(),choice.source(),Objects.toString(choice.candidate(),null),v.actor(),call.request().toString(),choice.version());
-        db.update("INSERT INTO sales_visit_wecom_outbox VALUES(?,?,1,'PENDING')",t,id.toString());
+                choice.identity(),choice.source(),Objects.toString(choice.candidate(),null),v.actor(),call.request().toString(),choice.version(),g.generation(),g.accountHash(),v.cutoff(),choice.time());
+        db.update("INSERT INTO sales_visit_wecom_outbox(tenant_id,selection_id,revision,state) VALUES(?,?,1,'PENDING')",t,id.toString());
         if(clock.millis()>=Math.min(until,g.until()))throw changed();
         return new Selected(id);
     }
