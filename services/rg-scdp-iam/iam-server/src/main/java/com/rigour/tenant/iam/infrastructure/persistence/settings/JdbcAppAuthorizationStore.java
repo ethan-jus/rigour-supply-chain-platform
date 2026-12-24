@@ -275,6 +275,10 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                 }
                 if ("DEPARTMENT".equals(rule.scopeMode())) {
                     if (ids == null || ids.isEmpty()) continue;
+                    if (recursive && action.startsWith("integration:wecom-scope:")) {
+                        ids = AppReferenceClient.activeDepartmentsUnder(ids, references.references(actor.tenantId(), "DEPARTMENT"));
+                        recursive = false;
+                    }
                     clauses.add(new Clause(role.id(), object, "DEPARTMENT",
                             new Limit("SPECIFIED", ids), all, all, recursive));
                 } else if ("ALL".equals(rule.scopeMode()) || ("SELF".equals(rule.scopeMode()) && code != null)) {
