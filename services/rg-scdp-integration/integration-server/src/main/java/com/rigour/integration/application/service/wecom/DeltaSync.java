@@ -32,7 +32,7 @@ public class DeltaSync implements EventDispatcher.Consumer {
         String key=fenceKey(d.corpId(),d.agentId(),d.scopeId(),d.identityScope());
         return enabled.contains(d.tenant()+"/"+key) && config.getRoutes().stream().anyMatch(r->r.owns(d));
     }
-    private boolean allowed(Domain d,Request q){
+    boolean allowed(Domain d,Request q){
         if(!enabled(d) || !d.tenant().equals(q.tenantId()) || !d.corpId().equals(q.corpId())
                 || !d.agentId().equals(q.agentId()) || !d.scopeId().equals(q.scopeId()) || !d.identityScope().equals(q.identityScope())
                 || !events.confirmed(d,q.generation()))return false;

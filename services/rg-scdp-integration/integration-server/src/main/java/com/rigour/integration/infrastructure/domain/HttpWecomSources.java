@@ -77,16 +77,25 @@ public final class HttpWecomSources implements ScopeSources {
             return call("externalcontact/get",params,null);
         }
         private JsonNode call(String path,Map<String,String> params,String phone){
+            return exchange(path,params,phone==null?null:Map.of("mobile",phone));
+        }
+        JsonNode customers(String user,String cursor){
+            var request=new HashMap<String,Object>();
+            request.put("userid_list",List.of(user));request.put("limit",100);
+            if(!cursor.isEmpty())request.put("cursor",cursor);
+            return exchange("externalcontact/batch/get_by_user",Map.of(),request);
+        }
+        private JsonNode exchange(String path,Map<String,String> params,Object body){
             var uri=UriComponentsBuilder.fromUriString("https://qyapi.weixin.qq.com/cgi-bin/"+path);
             if (token!=null) uri.queryParam("access_token",token);
             params.forEach(uri::queryParam);
             for (int attempt=0;attempt<3;attempt++) {
                 try {
                     var req=HttpRequest.newBuilder(uri.build().encode().toUri()).timeout(Duration.ofSeconds(6));
-                    if (phone!=null) req.header("Content-Type","application/json")
-                            .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("mobile",phone)),StandardCharsets.UTF_8));
+                    if (body!=null) req.header("Content-Type","application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body),StandardCharsets.UTF_8));
                     var response=HTTP.send(req.build(),HttpResponse.BodyHandlers.ofByteArray());
-                    if("externalcontact/get".equals(path)){
+                    if(path.startsWith("externalcontact/")){
                         if(response.statusCode()==429)throw new Failure("RATE_LIMIT");
                         if(response.statusCode()!=200)throw new Failure("WECOM_UNAVAILABLE");
                         var page=JSON.readTree(response.body());

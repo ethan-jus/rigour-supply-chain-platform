@@ -1,5 +1,6 @@
 package com.rigour.integration.application.service.wecom;
 
+import static com.rigour.integration.api.v1.model.WecomSnapshot.*;
 import static org.assertj.core.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,7 @@ class WecomInboxTest {
             IntegrationV34MigrationResources.configure(upgrade);
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("41");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("42");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             var tenant=UUID.randomUUID();var actor=UUID.randomUUID();
@@ -193,6 +194,7 @@ class WecomInboxTest {
             assertThat(recheck.id()).isNotEqualTo(aa.id());
             tx.executeWithoutResult(t->journal.finish(d,recheck,"TEMPORARY",60));
             assertThat(journal.claim(d)).isNull();
+            snapshots(db,tx,d,cipher,ingest,store);
             ingest.accept(event("d","xyz"));
             var late=tx.execute(t->store.claim(d,true));
             assertThat(store.owns(d,late)).isTrue();
@@ -212,5 +214,55 @@ class WecomInboxTest {
     private WecomCallback.Event event(String source,String external){
         return new WecomCallback.Event("change_external_contact","edit_external_contact","007A",external,1,
                 ScopeConfig.hash(source),ScopeConfig.hash(List.of(source,external)),true);
+    }
+    private void snapshots(JdbcTemplate db,TransactionTemplate tx,ScopeConfig.Domain d,EventEnvelope cipher,
+            java.util.function.Consumer<WecomCallback.Event> ingest,JdbcEventStore events){
+        var journal=new JdbcSnapshotJournal(db,cipher);
+        var delta=new JdbcDeltaStore(db,cipher);
+        var staff=journal.staff(d).stream().filter(s->s.request().userid().equals("007B")).findFirst().orElseThrow();
+        var expired=tx.execute(t->journal.start(d,staff,"MANUAL"));
+        assertThatThrownBy(()->tx.execute(t->journal.start(d,staff,"MANUAL"))).hasMessage("BUSY");
+        db.update("UPDATE wecom_snapshot_run SET lease_until=UTC_TIMESTAMP(6)-INTERVAL 1 SECOND");
+        ingest.accept(new WecomCallback.Event("change_external_contact","edit_external_contact","007B","pre",2,
+                ScopeConfig.hash("pre"),ScopeConfig.hash("payload"),false));
+        var old=tx.execute(t->events.claim(d,true));
+        tx.executeWithoutResult(t->events.finish(d,old,"REFRESH_REQUIRED",0,staff.request().generation()));
+        var job=tx.execute(t->delta.claim(d));
+        assertThat(job.origin()).isEqualTo(old.id());
+        var r=tx.execute(t->journal.start(d,staff,"MANUAL"));
+        assertThat(r.epoch()).isEqualTo(expired.epoch()+1);
+        assertThatThrownBy(()->tx.executeWithoutResult(t->journal.renew(expired))).hasMessage("LEASE_LOST");
+        assertThat(tx.execute(t->journal.gaps(r)).getFirst().external()).isEqualTo("pre");
+        var list=new SnapshotJournal.Listing("","",List.of("pre"));
+        tx.executeWithoutResult(t->journal.list(r,1,1,list,"K"));
+        assertThatThrownBy(()->tx.executeWithoutResult(t->journal.list(r,1,2,list,"K"))).hasMessage("BAD_CURSOR");
+        var stamp=delta.before(d,"pre");
+        var fact=new CustomerFactV2("pre","甲",null,Instant.ofEpochSecond(1),new Notes("私密",null,null,null));
+        var page=new Page(1,hash(r),new Item("pre",stamp.version()+1,stamp.arrivals(),Instant.now(),fact,null));
+        tx.executeWithoutResult(t->journal.freeze(r,page,stamp,"K"));
+        String digest=hash(List.of(page.item().identity(r)));
+        assertThatThrownBy(()->tx.execute(t->journal.seal(r,digest))).hasMessage("BAD_CURSOR");
+        ingest.accept(new WecomCallback.Event("change_external_contact","edit_external_contact","007B","during",3,
+                ScopeConfig.hash("during"),ScopeConfig.hash("p2"),false));
+        tx.executeWithoutResult(t->journal.list(r,2,1,list,"K"));
+        var seal=tx.execute(t->journal.seal(r,digest));
+        assertThat(seal.h1()).isEqualTo(r.h0()+1);
+        var bad=new Proof(hash(expired),page.item().identity(r),1,1,"UPDATED",hash(page));
+        assertThatThrownBy(()->tx.executeWithoutResult(t->journal.record(r,1,bad))).hasMessage("RECEIPT_MISMATCH");
+        var proof=new Proof(hash(r),page.item().identity(r),1,1,"UPDATED",hash(page));
+        tx.executeWithoutResult(t->journal.record(r,1,proof));
+        assertThat((boolean)tx.execute(t->journal.replay(r,seal))).isFalse();
+        var during=tx.execute(t->events.claim(d,true));
+        assertThat(during.sequence()).isEqualTo(seal.h1());
+        tx.executeWithoutResult(t->events.finish(d,during,"APPLIED",0,staff.request().generation()));
+        assertThat((boolean)tx.execute(t->journal.replay(r,seal))).isTrue();
+        tx.executeWithoutResult(t->journal.complete(r));
+        tx.executeWithoutResult(t->delta.finish(d,job,"APPLIED",0));
+        assertThat(db.queryForObject("SELECT state FROM wecom_refresh_request WHERE job_id=?",String.class,job.id().toString()))
+                .isEqualTo("RESOLVED_BY_SNAPSHOT");
+        assertThat(db.queryForObject("SELECT kind FROM wecom_snapshot_replay WHERE event_id=?",String.class,during.id().toString()))
+                .isEqualTo("APPLIED");
+        assertThat(db.queryForObject("SELECT s.watermark FROM wecom_event_stream s JOIN wecom_snapshot_run r USING(tenant_id,identity_key,employee_key) WHERE run_id=?",
+                Long.class,r.id().toString())).isEqualTo(seal.h1());
     }
 }

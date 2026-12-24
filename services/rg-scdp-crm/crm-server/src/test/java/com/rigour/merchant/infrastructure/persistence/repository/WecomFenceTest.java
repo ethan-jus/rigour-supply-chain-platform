@@ -1,5 +1,6 @@
 package com.rigour.merchant.infrastructure.persistence.repository;
 
+import static com.rigour.integration.api.v1.model.WecomSnapshot.*;
 import static org.assertj.core.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -41,7 +42,7 @@ class WecomFenceTest {
 
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("57");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("58");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             String tenant=UUID.randomUUID().toString();
@@ -72,6 +73,7 @@ class WecomFenceTest {
             assertThat(db.queryForObject("SELECT paused FROM crm_wecom_fence",Boolean.class)).isFalse();
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delivery",Long.class)).isOne();
             delta(db,tx,tenant,key,store);
+            snapshots(db,tx,store,key);
         }
     }
 
@@ -134,5 +136,64 @@ class WecomFenceTest {
         var mismatch=command(tenant,key,"1","00Ab",5,200,null,empty);
         assertThatThrownBy(()->tx.execute(t->store.apply(mismatch,expires,"conflict"))).isInstanceOf(StateConflictException.class);
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delta_receipt",Integer.class)).isEqualTo(5);
+    }
+    private void snapshots(JdbcTemplate db,TransactionTemplate tx,JdbcWecomFence fence,String key){
+        var tenant=UUID.randomUUID().toString();
+        tx.executeWithoutResult(t->fence.receive(new Notice(tenant,key,7,false)));
+        var env=new MockEnvironment().withProperty("WECOM_DETAIL_KEK_A",Base64.getEncoder().encodeToString(new byte[32]));
+        var delta=new JdbcWecomDeltaStore(db,fence,env,"A",Optional.empty());
+        var store=new JdbcWecomSnapshotStore(db,fence,delta,env,"A",Optional.empty());
+        var q=new Request(tenant,"Corp","1","xa","scope","3","007C",7,1);
+        var deadline=System.currentTimeMillis()+30000;
+        java.util.function.Function<Call,Reply> call=c->tx.execute(t->store.execute(c,Instant.now().plusSeconds(20)));
+        var empty=new Run(q,UUID.randomUUID(),1,0,"丙");
+        var zero=new Seal(0,hash(empty),0,hash(List.of()));
+        call.apply(new Call(empty,Step.BEGIN,null,null,0,deadline));
+        call.apply(new Call(empty,Step.SEAL,null,zero,0,deadline));
+        call.apply(new Call(empty,Step.COMPLETE,null,zero,0,deadline));
+        var fact=new CustomerFactV2("ID","昵称","https://wx.qlogo.cn/abc",Instant.ofEpochSecond(1),
+                new Notes("敏感备注",null,List.of(),List.of()));
+        for(int epoch=2;epoch<=3;epoch++){
+            var r=new Run(q,UUID.randomUUID(),epoch,0,"丙");
+            var begin=call.apply(new Call(r,Step.BEGIN,null,null,0,deadline));
+            assertThat(begin.prior()).hasSize(epoch-2);
+            var p=new Page(1,hash(r),new Item("ID",epoch,0,Instant.now(),fact,null));
+            var seal=new Seal(1,hash(p),0,hash(List.of(p.item().identity(r))));
+            assertThatThrownBy(()->call.apply(new Call(r,Step.SEAL,null,seal,0,deadline))).isInstanceOf(StateConflictException.class);
+            var next=new Call(r,Step.PAGE,p,null,1,deadline);
+            assertThat(call.apply(next)).isEqualTo(call.apply(next));
+            assertThatThrownBy(()->call.apply(new Call(r,Step.PAGE,new Page(1,"wrong",p.item()),null,1,deadline)))
+                    .isInstanceOf(StateConflictException.class);
+            call.apply(new Call(r,Step.SEAL,null,seal,0,deadline));
+            assertThatThrownBy(()->call.apply(new Call(r,Step.COMPLETE,null,seal,0,deadline))).isInstanceOf(StateConflictException.class);
+            var apply=new Call(r,Step.APPLY,null,seal,1,deadline);
+            assertThatThrownBy(()->tx.executeWithoutResult(t->{store.execute(apply,Instant.now().plusSeconds(5));
+                throw new IllegalStateException("rollback");})).hasMessage("rollback");
+            var result=call.apply(apply);
+            assertThat(result.proof().result()).isEqualTo(epoch==2?"UPDATED":"UNCHANGED");
+            assertThat(call.apply(new Call(r,Step.STATUS,null,seal,1,deadline)).proof()).isEqualTo(result.proof());
+            assertThat(call.apply(apply)).isEqualTo(result);
+            call.apply(new Call(r,Step.COMPLETE,null,seal,0,deadline));
+            call.apply(new Call(r,Step.COMPLETE,null,seal,0,deadline));
+        }
+        assertThat(db.queryForObject("SELECT sequence_no FROM crm_wecom_sync WHERE tenant_id=?",Long.class,tenant)).isEqualTo(3);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE tenant_id=? AND acquisition=1",Long.class,tenant)).isZero();
+        var r=new Run(q,UUID.randomUUID(),4,1,"丙");
+        call.apply(new Call(r,Step.BEGIN,null,null,0,deadline));
+        assertThatThrownBy(()->call.apply(new Call(r,Step.SEAL,null,new Seal(0,hash(r),1,zero.listDigest()),0,deadline)))
+                .isInstanceOf(StateConflictException.class);
+        var other=new CustomerFactV2("id","另一个",null,Instant.ofEpochSecond(3),fact.notes());
+        var add=new Page(1,hash(r),new Item("id",1,0,Instant.now(),other,null));
+        var remove=new Page(2,hash(add),new Item("ID",4,1,Instant.now(),null,new Removal(1,4,1,"a".repeat(64))));
+        var seal=new Seal(2,hash(remove),1,hash(List.of(add.item().identity(r))));
+        call.apply(new Call(r,Step.PAGE,add,null,1,deadline));
+        call.apply(new Call(r,Step.PAGE,remove,null,2,deadline));
+        call.apply(new Call(r,Step.SEAL,null,seal,0,deadline));
+        call.apply(new Call(r,Step.APPLY,null,seal,1,deadline));
+        assertThat(call.apply(new Call(r,Step.APPLY,null,seal,2,deadline)).proof().result()).isEqualTo("DELETED");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE tenant_id=? AND active=1",Long.class,tenant)).isOne();
+        tx.executeWithoutResult(t->fence.receive(new Notice(tenant,key,8,true)));
+        assertThatThrownBy(()->call.apply(new Call(r,Step.COMPLETE,null,seal,0,deadline))).isInstanceOf(StateConflictException.class);
+        assertThat(db.queryForObject("SELECT sequence_no FROM crm_wecom_sync WHERE tenant_id=?",Long.class,tenant)).isEqualTo(3);
     }
 }

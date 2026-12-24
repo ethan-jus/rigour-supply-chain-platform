@@ -27,7 +27,7 @@ class WecomFreshTest {
 
             var flyway=cfg.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("41");
+            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("42");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
         }
     }

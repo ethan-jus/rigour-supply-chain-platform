@@ -53,16 +53,17 @@ public class WecomDeltaService {
             return new Ack(m.eventId(),c.refreshId(),"BLOCKED",0);
         }
     }
-    static void validate(Command c){
+    static void validate(Command c){validate(c,false);}
+    static void validate(Command c,boolean snapshot){
         var m=c.message();
         var q=m.subject();
         var f=c.fact();
         if(!identifier(q.corpId(),192) || !identifier(q.agentId(),19) || !identifier(q.scopeId(),64)
                 || !identifier(q.identityScope(),192) || !identifier(q.userid(),192) || !identifier(q.employeeId(),64)
-                || q.generation()<1 || q.bindingRevision()<1 || m.streamSeq()<1 || m.occurredAt()==null
+                || q.generation()<1 || q.bindingRevision()<1 || m.streamSeq()<(snapshot?0:1) || m.occurredAt()==null
                 || m.payloadVersion()!=1 || m.evidence()==null || !m.evidence().matches("[a-f0-9]{64}")
-                || m.changeType()==null || !Set.of("add_external_contact","edit_external_contact","del_external_contact",
-                "del_follow_user","transfer_fail","add_half_external_contact").contains(m.changeType())
+                || m.changeType()==null || (snapshot?!"SNAPSHOT".equals(m.changeType()):!Set.of("add_external_contact","edit_external_contact","del_external_contact",
+                "del_follow_user","transfer_fail","add_half_external_contact").contains(m.changeType()))
                 || c.originId()==null || c.refreshId()==null || c.observationVersion()<1 || c.employeeSequence()!=m.streamSeq()
                 || (!m.eventId().equals(c.originId()) && (!m.refresh() || !m.eventId().equals(c.refreshId())))
                 || !identifier(c.employeeName(),100) || c.observedAt()==null || c.observedAt().isAfter(Instant.now().plusSeconds(30))

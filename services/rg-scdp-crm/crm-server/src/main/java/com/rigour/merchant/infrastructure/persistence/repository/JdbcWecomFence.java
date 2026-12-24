@@ -51,23 +51,9 @@ public class JdbcWecomFence implements WecomFence {
     }
     @Override public void apply(Message m,Instant expires,String digest,Runnable operation){
         var q=m.subject();
-        if(!expires.isAfter(Instant.now()) || db.queryForList("""
-                SELECT generation FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=? AND generation=? AND paused=0 FOR UPDATE
-                """,q.tenantId(),m.scopeKey(),q.generation()).size()!=1)throw rejected();
-        String key;
-        try {
-            key=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(q.employeeId().getBytes(StandardCharsets.UTF_8)));
-        }catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
-        var versions=db.queryForList("""
-                SELECT binding_revision FROM crm_wecom_grant WHERE tenant_id=? AND scope_key=? AND employee_key=?
-                AND generation=? FOR UPDATE
-                """,Long.class,q.tenantId(),m.scopeKey(),key,q.generation());
-        if(!versions.isEmpty() && versions.getFirst()!=q.bindingRevision())throw rejected();
-        db.update("""
-                INSERT INTO crm_wecom_grant VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at)
-                """,q.tenantId(),m.scopeKey(),key,q.generation(),q.bindingRevision(),LocalDateTime.ofInstant(expires,ZoneOffset.UTC));
-        if(!expires.isAfter(Instant.now()))throw rejected();
+        guard(q,m.scopeKey(),expires);
+        if("SNAPSHOT".equals(m.changeType()) && !db.queryForList(
+                "SELECT 1 FROM crm_wecom_snapshot_run WHERE tenant_id=? LIMIT 1",q.tenantId()).isEmpty())throw rejected();
         var prior=db.queryForList("""
                 SELECT command_hash FROM crm_wecom_delivery WHERE tenant_id=? AND scope_key=? AND event_id=? FOR UPDATE
                 """,String.class,q.tenantId(),m.scopeKey(),m.eventId().toString());
@@ -79,5 +65,25 @@ public class JdbcWecomFence implements WecomFence {
         if(!expires.isAfter(Instant.now()))throw rejected();
         db.update("INSERT INTO crm_wecom_delivery VALUES(?,?,?,?,UTC_TIMESTAMP(6))",
                 q.tenantId(),m.scopeKey(),m.eventId().toString(),digest);
+    }
+
+    void guard(com.rigour.integration.api.v1.model.WecomScope.Request q,String scope,Instant expires){
+        if(!expires.isAfter(Instant.now()) || db.queryForList("""
+                SELECT generation FROM crm_wecom_fence WHERE tenant_id=? AND scope_key=? AND generation=? AND paused=0 FOR UPDATE
+                """,q.tenantId(),scope,q.generation()).size()!=1)throw rejected();
+        String key;
+        try {
+            key=HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(q.employeeId().getBytes(StandardCharsets.UTF_8)));
+        }catch(java.security.NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}
+        var versions=db.queryForList("""
+                SELECT binding_revision FROM crm_wecom_grant WHERE tenant_id=? AND scope_key=? AND employee_key=?
+                AND generation=? FOR UPDATE
+                """,Long.class,q.tenantId(),scope,key,q.generation());
+        if(!versions.isEmpty() && versions.getFirst()!=q.bindingRevision())throw rejected();
+        db.update("""
+                INSERT INTO crm_wecom_grant VALUES(?,?,?,?,?,?) ON DUPLICATE KEY UPDATE expires_at=VALUES(expires_at)
+                """,q.tenantId(),scope,key,q.generation(),q.bindingRevision(),LocalDateTime.ofInstant(expires,ZoneOffset.UTC));
+        if(!expires.isAfter(Instant.now()))throw rejected();
     }
 }

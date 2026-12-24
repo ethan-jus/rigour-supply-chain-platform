@@ -64,26 +64,43 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
         return receipts.getFirst();
     }
 
-    private record Identity(long id,String domain,String external,long version){}
-    private void merge(Command c){
+    void advance(String tenant,String identity,long version){
+        db.update("""
+                INSERT INTO crm_wecom_identity_floor VALUES(?,?,0)
+                ON DUPLICATE KEY UPDATE revision=revision
+                """,tenant,identity);
+        if(db.update("UPDATE crm_wecom_identity_floor SET revision=? WHERE tenant_id=? AND identity_key=? AND revision<?",
+                version,tenant,identity,version)!=1)throw conflict();
+    }
+
+    private record Identity(long id,String domain,String external,long version,String name,String avatar){}
+    boolean merge(Command c){
         var q=c.message().subject();
         var f=c.fact();
         var t=q.tenantId();
         String key=hash(JSON.writeValueAsString(List.of(q.identityScope(),f.externalUserId())));
         var observed=Timestamp.from(c.observedAt());
         long v=c.observationVersion();
+        advance(t,key,v);
         db.update("""
                 INSERT INTO crm_wecom_identity(id,tenant_id,identity_key,display_name,created_at)
                 VALUES(?,?,?,?,UTC_TIMESTAMP(6)) ON DUPLICATE KEY UPDATE id=id
                 """,IdWorker.getId(),t,key,Objects.requireNonNullElse(f.displayName(),"企微客户"));
         var old=db.queryForObject("""
-                SELECT id,identity_scope,external_userid,observation_version FROM crm_wecom_identity
+                SELECT id,identity_scope,external_userid,observation_version,display_name,avatar_url FROM crm_wecom_identity
                 WHERE tenant_id=? AND identity_key=? FOR UPDATE
-                """,(r,i)->new Identity(r.getLong(1),r.getString(2),r.getString(3),r.getLong(4)),t,key);
+                """,(r,i)->new Identity(r.getLong(1),r.getString(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6)),t,key);
         if(old==null || (old.domain()!=null || old.external()!=null)
                 && (!q.identityScope().equals(old.domain()) || !f.externalUserId().equals(old.external())))throw conflict();
         // A different employee may already have delivered a newer identity. Do not acknowledge a stale observation.
         if(old.version()>=v)throw conflict();
+        boolean changed=old.domain()==null || f.displayName()!=null && !f.displayName().equals(old.name())
+                || f.avatarUrl()!=null && !f.avatarUrl().equals(old.avatar());
+        if(!changed && "SNAPSHOT".equals(c.message().changeType())){
+            db.update("UPDATE crm_wecom_identity SET observation_version=?,observed_at=? WHERE tenant_id=? AND id=?",
+                    v,observed,t,old.id());
+            return relationship(c,old.id(),key);
+        }
         try{
             db.update("""
                     UPDATE crm_wecom_identity SET identity_scope=?,external_userid=?,observation_version=?,observed_at=?,
@@ -94,18 +111,20 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
                     f.avatarUrl(),f.avatarUrl(),v,f.avatarUrl(),observed,t,old.id());
         }catch(org.springframework.dao.DuplicateKeyException otherIdentity){throw conflict();}
         relationship(c,old.id(),key);
+        return true;
     }
 
-    private record Interval(Instant start,boolean active,String scope,String auth,long binding,long version,long sequence){}
-    private void relationship(Command c,long id,String key){
+    private record Interval(Instant start,boolean active,String scope,String auth,long binding,long version,long sequence,String name,Timestamp end){}
+    private boolean relationship(Command c,long id,String key){
         var m=c.message();var q=m.subject();var t=q.tenantId();var employee=q.employeeId();
         var start=c.fact().addedAt();
+        String source="SNAPSHOT".equals(m.changeType())?"SNAPSHOT":"DELTA";
         var intervals=db.query("""
-                SELECT added_at,active,scope_key,auth_scope,binding_revision,observation_version,last_event_seq
+                SELECT added_at,active,scope_key,auth_scope,binding_revision,observation_version,last_event_seq,employee_name,ended_at
                 FROM crm_wecom_relation WHERE tenant_id=? AND identity_id=? AND employee_id=?
                 ORDER BY added_at DESC FOR UPDATE
                 """,(r,i)->new Interval(r.getTimestamp(1).toInstant(),r.getBoolean(2),r.getString(3),r.getString(4),
-                        r.getLong(5),r.getLong(6),r.getLong(7)),t,id,employee);
+                        r.getLong(5),r.getLong(6),r.getLong(7),r.getString(8),r.getTimestamp(9)),t,id,employee);
         var prev=intervals.stream().filter(Interval::active).findFirst().orElse(null);
         var scope=hash(q.identityScope());
         var added=Timestamp.from(start);
@@ -126,18 +145,19 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
             }
         }
         if(prev==null){
-            if(!intervals.isEmpty() && !start.isAfter(intervals.getFirst().start()))throw conflict();
+            if(!intervals.isEmpty() && (!start.isAfter(intervals.getFirst().start())
+                    || intervals.getFirst().end()!=null && !start.isAfter(intervals.getFirst().end().toInstant())))throw conflict();
             db.update("""
                     INSERT INTO crm_wecom_relation(tenant_id,identity_id,scope_key,employee_id,employee_name,
                     added_at,active,acquisition,observed_at,auth_scope,binding_revision,observation_version,last_event_seq,source_type)
-                    VALUES(?,?,?,?,?,?,1,0,?,?,?,?,?,'DELTA')
-                    """,t,id,scope,employee,c.employeeName(),added,now,m.scopeKey(),q.bindingRevision(),c.observationVersion(),m.streamSeq());
+                    VALUES(?,?,?,?,?,?,1,0,?,?,?,?,?,?)
+                    """,t,id,scope,employee,c.employeeName(),added,now,m.scopeKey(),q.bindingRevision(),c.observationVersion(),m.streamSeq(),source);
         }else{
             db.update("""
                     UPDATE crm_wecom_relation SET employee_name=?,observed_at=?,auth_scope=?,binding_revision=?,
-                    observation_version=?,last_event_seq=?,source_type='DELTA'
+                    observation_version=?,last_event_seq=?,source_type=?
                     WHERE tenant_id=? AND identity_id=? AND employee_id=? AND added_at=?
-                    """,c.employeeName(),now,m.scopeKey(),q.bindingRevision(),c.observationVersion(),m.streamSeq(),t,id,employee,added);
+                    """,c.employeeName(),now,m.scopeKey(),q.bindingRevision(),c.observationVersion(),m.streamSeq(),source,t,id,employee,added);
         }
         String aad=JSON.writeValueAsString(List.of(t,m.scopeKey(),key,employee,start.getEpochSecond()));
         var prior=db.query("""
@@ -148,11 +168,14 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
         var old=prior.isEmpty()?new Notes(null,null,null,null):prior.getFirst();
         var merged=new Notes(n.remark()==null?old.remark():n.remark(),n.description()==null?old.description():n.description(),
                 n.mobiles()==null?old.mobiles():n.mobiles(),n.tags()==null?old.tags():n.tags());
+        if(!prior.isEmpty() && merged.equals(old) && "SNAPSHOT".equals(source))
+            return prev==null || prev.auth()==null || !c.employeeName().equals(prev.name());
         var sealed=RecordEnvelope.seal(secret(keyVersion),aad,JSON.writeValueAsBytes(merged));
         db.update("""
                 INSERT INTO crm_wecom_relation_detail VALUES(?,?,?,?,?,?)
                 ON DUPLICATE KEY UPDATE key_version=VALUES(key_version),ciphertext=VALUES(ciphertext)
                 """,t,id,employee,added,keyVersion,sealed);
+        return true;
     }
     private String secret(String version){
         if(!version.matches("[A-Z0-9_]{1,32}"))throw new IllegalStateException("KEY_UNAVAILABLE");
