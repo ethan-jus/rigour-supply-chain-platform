@@ -98,7 +98,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
     private static Query all() {return new Query("ALL",null,null,null,null,null,null,null,null,null,null,20);}
     private String select(StoreScope scope) {
         // Employee IDs originate exclusively in IAM, but remain bound in queries below.
-        return "SELECT s.*,q.current_ownership_id,current_o.hold_reason,current_o.hold_until,q.valid_visit_count,(SELECT COUNT(*) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') total_visit_count,(SELECT MAX(cv.visited_at) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') latest_visit_at,q.pool_type,q.owner_employee_id,q.owner_employee_code,q.cooperation_status,q.customer_tier,q.tier_unrated_reason,"
+        return "SELECT s.*,current_o.revision AS live_revision,q.current_ownership_id,current_o.hold_reason,current_o.hold_until,q.valid_visit_count,(SELECT COUNT(*) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') total_visit_count,(SELECT MAX(cv.visited_at) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') latest_visit_at,q.pool_type,q.owner_employee_id,q.owner_employee_code,q.cooperation_status,q.customer_tier,q.tier_unrated_reason,"
                 + activity(scope)+" AS effective_activity,q.phase,q.deadline_at,q.last_visit_at,q.last_order_at,q.first_cooperated_at,q.geo_region_code,q.province_code,q.city_code,q.county_code,q.revision AS summary_revision,"
                 // Only the current ownership's submitted visits affect the sales-facing receipt.
                 + "(SELECT v.visited_at FROM crm_visit v WHERE v.tenant_id=q.tenant_id AND v.ownership_id=q.current_ownership_id AND v.submitted_at IS NOT NULL ORDER BY v.visited_at DESC,v.id DESC LIMIT 1) AS last_submitted_visit_at,"
@@ -363,6 +363,43 @@ public class JdbcStorePoolStore implements StorePoolStore {
         return new Page(total,List.copyOf(items),more?items.getLast().id():null);
     }
     @Override
+    @Transactional(readOnly=true,propagation=org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public Snapshot snapshot(String id,String view,List<StoreScope> scopes) {
+        var scope=scopes.getFirst();
+        var args=new ArrayList<Object>();
+        args.add(scope.access().tenantId());args.add(id);args.add(scope.catalog().version());
+        var sql=new StringBuilder("""
+                SELECT q.store_id,s.revision,q.revision,q.current_ownership_id,current_o.revision,
+                       s.admin_area_version,q.geo_region_code,current_o.started_at,current_o.department_id_at_start,
+                       q.owner_employee_id,s.admin_area_code,q.pool_type,s.record_status
+                """).append(FROM).append("""
+                WHERE q.tenant_id=? AND q.store_id=? AND q.admin_area_version=?
+                  AND s.admin_area_version=q.admin_area_version AND s.admin_area_code=q.admin_area_code
+                  AND s.record_status=q.record_status AND
+                  ((q.current_ownership_id IS NULL AND q.owner_employee_id IS NULL AND q.pool_type='PUBLIC')
+                    OR (current_o.store_id=q.store_id AND current_o.ended_at IS NULL AND q.pool_type='PRIVATE'
+                        AND current_o.owner_employee_id=q.owner_employee_id AND current_o.revision=q.ownership_revision))
+                """);
+        if(!"ALL".equals(view))sql.append(" AND q.record_status='ACTIVE'");
+        sql.append(switch(view){
+            case "PUBLIC" -> " AND q.pool_type='PUBLIC' AND q.business_status IN ('UNKNOWN','OPEN')";
+            case "MINE" -> {args.add(scope.access().employeeId());yield " AND q.pool_type='PRIVATE' AND q.owner_employee_id=?";}
+            case "TEAM" -> " AND q.pool_type='PRIVATE'";
+            case "COOPERATED" -> " AND q.cooperation_status='COOPERATED'";
+            case "ALL" -> "";
+            default -> throw new AuthorizationDeniedException("store-not-visible");
+        });
+        for(var authority:scopes){
+            var condition=StoreScopeSql.compile(authority);
+            sql.append(" AND (").append(condition.sql()).append(")");
+            args.addAll(condition.args());
+        }
+        return jdbc.query(sql.toString(),(rs,n)->new Snapshot(rs.getString(1),rs.getString(2),rs.getString(3),
+                rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),instant(rs,"started_at"),
+                rs.getString(9),rs.getString(10),rs.getString(11),rs.getString(12),rs.getString(13)),args.toArray())
+                .stream().findFirst().orElseThrow(()->new AuthorizationDeniedException("store-not-visible"));
+    }
+    @Override
     public Row detail(StoreScope scope,String id) {
         String view=switch(scope.access().action()){case "crm:pool:public-read"->"PUBLIC";case "crm:pool:private-read"->"MINE";case "crm:pool:team-read"->"TEAM";case "crm:store:cooperation-read"->"COOPERATED";default->"ALL";};
         if(Set.of("crm:store:library-read","crm:store:history-read").contains(scope.access().action()))return archiveDetail(scope,id);
@@ -388,7 +425,8 @@ public class JdbcStorePoolStore implements StorePoolStore {
                 nodes.containsKey(province)?nodes.get(province).name():null,nodes.containsKey(city)?nodes.get(city).name():null,nodes.containsKey(county)?nodes.get(county).name():null,
                 rs.getString("geo_region_code"),rs.getBigDecimal("longitude"),rs.getBigDecimal("latitude"),rs.getString("coordinate_system"),rs.getString("record_status"),rs.getString("pool_type"),ownerId,ownerName,
                 rs.getString("cooperation_status"),rs.getString("customer_tier"),rs.getString("tier_unrated_reason"),rs.getString("effective_activity"),rs.getString("potential_level"),
-                instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),cooldown,blocked,rs.getLong("summary_revision"),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),rs.getString("business_status"),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"),rs.getLong("total_visit_count"),instant(rs,"latest_visit_at"));
+                instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),cooldown,blocked,rs.getLong("summary_revision"),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),rs.getString("business_status"),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"),rs.getLong("total_visit_count"),instant(rs,"latest_visit_at"),
+                rs.getString("revision"),rs.getString("summary_revision"),rs.getString("live_revision"),scope.access().version());
     }
     private static Instant instant(ResultSet rs,String name)throws SQLException {Timestamp t=rs.getTimestamp(name);return t==null?null:t.toInstant();}
     private void lock(StoreScope scope,String id) {

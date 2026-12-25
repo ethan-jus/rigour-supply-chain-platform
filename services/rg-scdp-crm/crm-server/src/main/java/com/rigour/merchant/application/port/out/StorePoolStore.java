@@ -39,6 +39,10 @@ public interface StorePoolStore {
     long count(StoreScope scope, Query query, Set<String> typeCodes);
     MapResult map(StoreScope scope, Query query, Set<String> typeCodes, MapWindow window);
     Page mapStores(StoreScope scope, Query query, Set<String> typeCodes, MapWindow window, String coordinateSystem);
+    record Snapshot(String storeId,String masterRevision,String summaryRevision,String currentOwnershipId,
+            String ownershipRevision,String adminAreaVersion,String regionCode,java.time.Instant startedAt,
+            String departmentIdAtStart,String ownerEmployeeId,String areaCode,String poolType,String recordStatus) {}
+    Snapshot snapshot(String id,String view,List<StoreScope> scopes);
     Row detail(StoreScope scope, String id);
     void claim(StoreScope scope, String id, Claim command);
     void release(StoreScope scope, String id, Release command);

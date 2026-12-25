@@ -82,7 +82,16 @@ public class StoreWorkService {
                 ctx.policyId(),ctx.checkedInAt(),ctx.storeName(),ctx.address(),BigDecimal.valueOf(point.gcjLongitude()),
                 BigDecimal.valueOf(point.gcjLatitude()),"GCJ02",ctx.distanceMeters(),ctx.revision(),ctx.status(),ctx.policy());
     }
-    public String evidenceAccess(String store,String visit){id(visit);return visits.evidenceCapture(scope(store,"crm:store:history-read"),store,visit);}
+    public String evidenceAccess(String store,String visit){
+        id(visit);
+        // The internal sales contract carries no view. A public/cooperation grant cannot open evidence.
+        var historyScope=scope(store,"crm:store:history-read");
+        var permissions=historyScope.access().permissions();
+        String view=permissions.contains("crm:store:library-read")?"ALL":
+                permissions.contains("crm:pool:private-read")?(permissions.contains("crm:pool:team-read")?"TEAM":"MINE"):null;
+        if(view==null)throw new com.rigour.shared.context.AuthorizationDeniedException("store-not-visible");
+        return pools.history(store,view,s->visits.evidenceCapture(s,store,visit));
+    }
     public Visit submit(String store,String visit,SubmitVisit c){
         id(visit);if(c==null)throw new RequestValidationException("提交参数不能为空");text(c.resultSummary(),2000,"拜访结果");
         if(c.photoRefs()==null||c.photoRefs().size()>10)throw new RequestValidationException("照片引用最多10项");
@@ -107,8 +116,9 @@ public class StoreWorkService {
         return visits.review(scope,store,visit,c,clock.instant());
     }
     public List<Visit> visits(String store,String view) {
-        pools.detail(store,view);
-        var scope=scope(store,"crm:store:history-read");
+        return pools.history(store,view,s->StoreDetailRead.visits(historyRows(store,s),view));
+    }
+    private List<Visit> historyRows(String store,StoreScope scope){
         var facts=history.history(scope.access().tenantId(),store);
         var linked=facts.stream().map(com.rigour.merchant.api.v1.model.StoreHistoryFact::visitId)
                 .filter(java.util.Objects::nonNull).toList();
@@ -129,7 +139,7 @@ public class StoreWorkService {
         }
         // Preserve pre-capture CRM visits for tenants that still have them.
         rows.addAll(visits.standaloneHistory(scope,store));
-        return rows.stream().sorted(java.util.Comparator.comparing(Visit::visitedAt).reversed()).limit(100).toList();
+        return rows.stream().sorted(java.util.Comparator.comparing(Visit::visitedAt).thenComparing(Visit::id).reversed()).limit(100).toList();
     }
     public OrderPermit authorize(String store,OrderAuthorization c){
         if(c==null)throw new RequestValidationException("订单授权参数不能为空");id(c.orderId());id(c.ownershipId());request(c.requestId());

@@ -76,6 +76,7 @@ public final class AppScopeRules {
     }
 
     public static boolean explicitDirectory(String action) {
-        return "crm:person:read".equals(action) || "crm:wecom-customer:read".equals(action);
+        return "crm:person:read".equals(action) || "crm:wecom-customer:read".equals(action)
+                || "crm:store:source-read".equals(action);
     }
 }

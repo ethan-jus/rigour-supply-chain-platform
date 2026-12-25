@@ -21,22 +21,29 @@ class StoreWorkServiceTest {
         var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),
                 Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(StoreRecordingPlaybackCheck.class),history);
         var scope=mock(StoreScope.class,RETURNS_DEEP_STUBS);
-        when(pools.scopeForStore("crm:store:history-read","12")).thenReturn(scope);
+        when(pools.history(eq("12"),anyString(),any())).thenAnswer(call->
+                call.<java.util.function.Function<StoreScope,?>>getArgument(2).apply(scope));
         when(scope.access().tenantId()).thenReturn("tenant");
         var at=Instant.parse("2026-12-01T01:00:00Z");var capture=java.util.UUID.randomUUID().toString();
         var review=new com.rigour.merchant.api.v1.model.StoreWorkModels.Visit("34","12","56","78","EFFECTIVE",at,at,at,
-                "旧副本","MANUAL_APPROVAL",3,1L,1L,1L,"INITIAL",capture,"MANUAL",null);
+                "旧副本","MANUAL_APPROVAL",3L,1L,1L,1L,"INITIAL",capture,"MANUAL",null);
         var fact=new com.rigour.merchant.api.v1.model.StoreHistoryFact("34",capture,"78","销售甲",at,at,"销售结果","CHECKED_OUT",5L,2L);
         when(history.history("tenant","12")).thenReturn(java.util.List.of(fact));
         when(visits.historyReviews(scope,"12",java.util.List.of("34"))).thenReturn(java.util.List.of(review));
         var row=service.visits("12","ALL").getFirst();
         var order=inOrder(pools,history);
-        order.verify(pools).detail("12","ALL");order.verify(pools).scopeForStore("crm:store:history-read","12");
+        order.verify(pools).history(eq("12"),eq("ALL"),any());
         order.verify(history).history("tenant","12");
         assertThat(row.resultSummary()).isEqualTo("销售结果");assertThat(row.storeVisitNo()).isEqualTo(5L);
         assertThat(row.visitType()).isEqualTo("REVISIT");assertThat(row.status()).isEqualTo("EFFECTIVE");
         assertThat(row.revision()).isEqualTo(3);assertThat(row.reviewReason()).isEqualTo("MANUAL_APPROVAL");
-        when(pools.detail("13","MINE")).thenThrow(new AuthorizationDeniedException("store-not-visible"));
+        for(String view:java.util.List.of("COOPERATED","PUBLIC")){
+            var safe=service.visits("12",view).getFirst();
+            assertThat(safe.status()).isEqualTo("EFFECTIVE");
+            assertThat(safe).hasAllNullFieldsOrPropertiesExcept("status","visitedAt");
+        }
+        verify(pools,never()).detail(any(),any());
+        when(pools.history(eq("13"),eq("MINE"),any())).thenThrow(new AuthorizationDeniedException("store-not-visible"));
         assertThatThrownBy(()->service.visits("13","MINE")).isInstanceOf(AuthorizationDeniedException.class);
         verify(history,never()).history(anyString(),eq("13"));
     }

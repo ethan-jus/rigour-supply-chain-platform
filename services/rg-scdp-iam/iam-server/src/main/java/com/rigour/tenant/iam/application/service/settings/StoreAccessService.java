@@ -17,9 +17,15 @@ public class StoreAccessService {
     }
 
     public StoreAccessSnapshot access(CallerIdentity caller, String action) {
-        if (action == null || (!com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(action) && !action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export|correct-preview|correct|correct-replay)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
+        if (action == null || (action.startsWith("crm:store:source") && !"crm:store:source-read".equals(action))
+                || (!com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(action) && !action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export|correct-preview|correct|correct-replay)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
             throw new AuthorizationDeniedException("store-action");
-        return project(authorization.authorization(caller, action),action);
+        var decision=authorization.authorization(caller,action);
+        if (decision==null || !action.equals(decision.action()) || !decision.permissions().contains(action)) throw new AuthorizationDeniedException("store-action");
+        var result=project(decision,action);
+        if ("crm:store:source-read".equals(action) && result.grants().isEmpty())
+            throw new AuthorizationDeniedException(action);
+        return result;
     }
 
     public record SeatQuery(UUID tenant,String employee,String owner,String version,List<String> area,boolean mine){}

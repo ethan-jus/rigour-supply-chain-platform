@@ -24,7 +24,12 @@ public class StoreContactService {
         };
         return pools.scopeForStore(action,store);
     }
-    public List<Contact> list(String store,String view){return contacts.list(scope(store,view,false),store);}
+    private <T> T read(String store,String view,java.util.function.Function<StoreScope,T> query){
+        if(view==null || !Set.of("MINE","TEAM","ALL").contains(view))
+            throw new AuthorizationDeniedException("store-contact-private-access");
+        return pools.contactRead(store,view,query);
+    }
+    public List<Contact> list(String store,String view){return read(store,view,s->contacts.list(s,store));}
     public Contact create(String store,String view,Create c){
         return create(store,view,c,false);
     }
@@ -80,7 +85,7 @@ public class StoreContactService {
         if("VERIFIED".equals(c.status())&&!Set.of("ON_SITE","PHONE_CALL").contains(Objects.toString(c.verificationMethod(),"")))bad("请选择现场确认或拨通核验");
         return contacts.verifyMethod(access,store,contact,method,c,clock.instant(),allowEmail);
     }
-    public List<Change> changes(String store,String contact,String view){id(contact);return contacts.changes(scope(store,view,false),store,contact);}
+    public List<Change> changes(String store,String contact,String view){id(contact);return read(store,view,s->contacts.changes(s,store,contact));}
     public List<Contact> reception(String store,String visit,String view){id(visit);return contacts.reception(scope(store,view,false),store,visit);}
     public List<Contact> reception(String store,String visit,Reception c){
         id(visit);if(c==null)bad("接待人参数不能为空");request(c.requestId());

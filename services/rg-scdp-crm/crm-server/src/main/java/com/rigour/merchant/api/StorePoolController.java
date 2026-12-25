@@ -7,6 +7,8 @@ import com.rigour.merchant.application.service.StorePoolService;
 import com.rigour.shared.core.api.ApiResponse;
 import java.util.List;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 
 @RestController
 @RequestMapping("/api/v1/crm/stores")
@@ -65,9 +67,21 @@ public class StorePoolController {
     @GetMapping("/map/stores")
     public ApiResponse<Page> mapStores(@ModelAttribute Query query,@ModelAttribute MapWindow window,@RequestParam String coordinateSystem){return ApiResponse.success(service.mapStores(query,window,coordinateSystem));}
     @GetMapping("/{id}")
-    public ApiResponse<Row> detail(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.detail(id,view));}
+    public ResponseEntity<ApiResponse<Row>> detail(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.detail(id,view)));
+    }
+    @GetMapping("/{id}/profile")
+    public ResponseEntity<ApiResponse<StoreProfile>> profile(@PathVariable String id,@RequestParam String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.profile(id,view)));
+    }
+    @GetMapping("/{id}/sources")
+    public ResponseEntity<ApiResponse<StoreSources>> sources(@PathVariable String id,@RequestParam String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.sources(id,view)));
+    }
     @GetMapping("/{id}/ownerships")
-    public ApiResponse<List<Ownership>> ownerships(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.ownerships(id,view));}
+    public ResponseEntity<ApiResponse<List<Ownership>>> ownerships(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.ownerships(id,view)));
+    }
     @PostMapping("/{id}/claim")
     public ApiResponse<Void> claim(@PathVariable String id,@RequestBody Claim command){service.claim(id,command);return ApiResponse.success(null);}
     @PostMapping("/{id}/release")
@@ -109,7 +123,9 @@ public class StorePoolController {
     @GetMapping("/coverage")
     public ApiResponse<Coverage> coverage(@ModelAttribute Query query){return ApiResponse.success(service.coverage(query));}
     @GetMapping("/{id}/events")
-    public ApiResponse<List<Event>> events(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){return ApiResponse.success(service.events(id,view));}
+    public ResponseEntity<ApiResponse<List<Event>>> events(@PathVariable String id,@RequestParam(defaultValue="PUBLIC")String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.events(id,view)));
+    }
     @PutMapping("/{id}")
     public ApiResponse<Void> update(@PathVariable String id,@RequestBody Update command){service.update(id,command);return ApiResponse.success(null);}
     @GetMapping("/{id}/poi-candidates")

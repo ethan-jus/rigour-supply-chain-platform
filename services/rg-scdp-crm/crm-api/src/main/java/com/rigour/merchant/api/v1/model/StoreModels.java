@@ -18,7 +18,15 @@ public final class StoreModels {
             String cooperationStatus, String customerTier, String tierUnratedReason,
             String activityStatus, String potentialLevel, Instant lastVisitAt, Instant lastOrderAt,
             String phase, Instant deadlineAt, Instant cooldownUntil, String claimBlockedReason,
-            long revision, String currentOwnershipId, String holdReason, Instant holdUntil, Long validVisitCount, String businessStatus, String businessStatusReason, Instant firstCooperatedAt, Instant lastSubmittedVisitAt, String lastSubmittedVisitStatus, long totalVisitCount, Instant latestVisitAt) {}
+            long revision, String currentOwnershipId, String holdReason, Instant holdUntil, Long validVisitCount, String businessStatus, String businessStatusReason, Instant firstCooperatedAt, Instant lastSubmittedVisitAt, String lastSubmittedVisitStatus, long totalVisitCount, Instant latestVisitAt,
+            String masterRevision, String summaryRevision, String ownershipRevision, long policyVersion) {}
+    public record StoreProfile(String storeId,String masterRevision,String summaryRevision,String currentOwnershipId,
+            String ownershipRevision,long policyVersion,String view,Instant asOf,String adminAreaVersion,
+            String regionCode,Instant ownershipStartedAt,String departmentIdAtStart,
+            String currentDepartmentName,String approvedBranchAlias,String coordinateVerification,
+            Instant adminEffectiveAt,String regionVersion,Instant regionEffectiveAt,
+            java.util.Map<String,String> fieldStatus,boolean wecomJump) {}
+    public record StoreSources(String storeId,String status) {}
     public record StoreMatch(String id,String name,String address,String areaCode,String provinceName,String cityName,
             String countyName,String recordStatus,String businessStatus,String poolType) {}
     public record Page(long total, List<Row> items, String nextCursor) {}

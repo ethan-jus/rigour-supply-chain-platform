@@ -13,13 +13,53 @@ class StoreNavigationMigrationTest {
     private static final String ROOT="SUPPLY_CHAIN.MENU.CRM", STORES="SUPPLY_CHAIN.SECTION.CRM.STORES";
     private static final String SCRIPT="db/migration/V183__crm_store_navigation.sql";
 
-    private static void replay(DataSource source) throws Exception {
+    private static void replay(DataSource source,String script) throws Exception {
         try (var c=source.getConnection()) {
             try (var statement=c.createStatement()) {
                 statement.execute("SET SESSION innodb_lock_wait_timeout=2");
-                ScriptUtils.executeSqlScript(c,new ClassPathResource(SCRIPT));
+                ScriptUtils.executeSqlScript(c,new ClassPathResource(script));
             }
             finally { try (var stmt=c.createStatement()) { stmt.execute("ROLLBACK"); } }
+        }
+    }
+
+    @Test void sourceButtonIsExplicitOnlyAndAtomic() throws Exception {
+        String url=System.getenv("STORE_DETAIL_TEST_IAM");
+        if(url!=null && !url.matches("jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/people_test_[a-f0-9]+"))
+            throw new IllegalArgumentException("Only disposable local schemas");
+        try(var mysql=new MySQLContainer("mysql:8.4")){
+            if(url==null)mysql.start();
+            var source=url==null?new DriverManagerDataSource(mysql.getJdbcUrl(),mysql.getUsername(),mysql.getPassword())
+                    :new DriverManagerDataSource(url,"root","");
+            var fixture=new WecomNavigationMigrationTest();
+            var db=fixture.db=new JdbcTemplate(source);
+            assertThat(db.queryForList("SHOW TABLES")).isEmpty();
+            IamTestMigrations.configuration(source).locations("classpath:db/bootstrap","classpath:db/migration")
+                    .target("183").load().migrate();
+            var ok=install(fixture,"four");
+            var hidden=install(fixture,"hidden");
+
+            db.update("UPDATE iam_app_menu_node SET visible=0 WHERE tenant_id=? AND parent_id IS NULL",hidden);
+            String script="db/migration/V184__crm_store_source_read.sql";
+            var version="SELECT policy_version FROM iam_tenant WHERE id=?";
+            long before=db.queryForObject(version,Long.class,ok);
+            long other=db.queryForObject(version,Long.class,hidden);
+            replay(source,script);
+            assertThat(db.queryForObject(version,Long.class,ok)).isEqualTo(before+1);
+            assertThat(db.queryForObject(version,Long.class,hidden)).isEqualTo(other);
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_app_menu_node n JOIN iam_resource r ON n.resource_id=r.id WHERE r.permission_code='crm:store:source-read' AND n.node_type='BUTTON' AND n.visible=0",Integer.class)).isOne();
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_app_role_grant g JOIN iam_app_menu_node n ON n.tenant_id=g.tenant_id AND n.id=g.menu_node_id JOIN iam_resource r ON r.id=n.resource_id WHERE r.permission_code='crm:store:source-read'",Integer.class)).isZero();
+            var after=snapshot(db);
+            replay(source,script);
+            assertThat(snapshot(db)).isEqualTo(after);
+            assertThat(db.queryForObject(version,Long.class,ok)).isEqualTo(before+1);
+            db.update("UPDATE iam_app_menu_node SET parent_id=NULL WHERE tenant_id=? AND display_name='查看门店来源'",ok);
+            db.update("DELETE p FROM iam_package_resource p JOIN iam_resource r ON r.id=p.resource_id WHERE r.permission_code='crm:store:source-read'");
+            var conflict=snapshot(db);
+            assertThatThrownBy(()->replay(source,script)).hasStackTraceContaining("ck_nav184");
+            assertThat(snapshot(db)).isEqualTo(conflict);
+            db.update("UPDATE iam_resource SET resource_type='PAGE' WHERE permission_code='crm:store:source-read'");
+            assertThatThrownBy(()->replay(source,script)).hasStackTraceContaining("ck_nav184");
         }
     }
 
@@ -63,15 +103,15 @@ class StoreNavigationMigrationTest {
                 writer.setAutoCommit(false);
                 lock.setBytes(1,ok);
                 assertThat(lock.executeUpdate()).isOne();
-                assertThatThrownBy(()->replay(source)).hasStackTraceContaining("Lock wait timeout");
+                assertThatThrownBy(()->replay(source,SCRIPT)).hasStackTraceContaining("Lock wait timeout");
                 writer.rollback();
             }
             assertThat(db.queryForObject(policy,Long.class,ok)).isEqualTo(previous);
             db.update("UPDATE iam_resource_ui SET route_path='/supply-chain/crm/stores/public' WHERE route_key='supply.crm.menu'");
-            assertThatThrownBy(()->replay(source)).hasStackTraceContaining("ck_nav183");
+            assertThatThrownBy(()->replay(source,SCRIPT)).hasStackTraceContaining("ck_nav183");
             db.update("UPDATE iam_resource_ui SET route_path=NULL WHERE route_key='supply.crm.menu'");
             db.execute("CREATE TRIGGER fail183 BEFORE UPDATE ON iam_tenant FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='forced183'");
-            assertThatThrownBy(()->replay(source)).hasStackTraceContaining("forced183");
+            assertThatThrownBy(()->replay(source,SCRIPT)).hasStackTraceContaining("forced183");
             db.execute("DROP TRIGGER fail183");
             String labels="SELECT display_name FROM iam_app_menu_node WHERE tenant_id=? AND node_type='PAGE'";
             assertThat(db.queryForList(labels,String.class,ok)).containsExactlyInAnyOrder("全部门店","历史合作","公海","我的客户");
@@ -79,7 +119,7 @@ class StoreNavigationMigrationTest {
             var upgrade=IamTestMigrations.configuration(source).locations("classpath:db/bootstrap","classpath:db/migration").target("183").load();
             assertThat(upgrade.migrate().migrationsExecuted).isOne();
             assertThat(upgrade.migrate().migrationsExecuted).isZero();
-            replay(source);
+            replay(source,SCRIPT);
             assertThat(snapshot(db)).isEqualTo(topology);
             assertThat(db.queryForObject(policy,Long.class,ok)).isEqualTo(previous+1);
             assertThat(db.queryForObject(policy,Long.class,hidden)).isEqualTo(previous);

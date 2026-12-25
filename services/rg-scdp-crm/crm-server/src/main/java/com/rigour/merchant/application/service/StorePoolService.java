@@ -55,7 +55,9 @@ public class StorePoolService {
         return store.publishPolicy(scope("crm:store:manage"),c);
     }
     public Context maintenanceContext(String id){id(id);return scopeForStore("crm:store:manage",id).context();}
-    public List<Event> events(String id,String view){id(id);listView(view);store.detail(scope(action(view)),id);return store.events(scope("crm:store:history-read"),id);}
+    public List<Event> events(String id,String view){
+        return history(id,view,s->store.events(s,id).stream().map(e->StoreDetailRead.event(e,view)).toList());
+    }
     public void update(String id,Update c){
         id(id);request(c.requestId());
         if (c.amapPoiId()!=null && !c.amapPoiId().matches("[A-Za-z0-9]{1,64}")) throw new RequestValidationException("高德门店编码无效");
@@ -200,16 +202,41 @@ public class StorePoolService {
                 ||window.west()>window.east()||window.south()>window.north()))throw new RequestValidationException("地图范围无效");
         if(window.zoom()!=null&&(!Double.isFinite(window.zoom())||window.zoom()<2||window.zoom()>20))throw new RequestValidationException("地图缩放级别无效");
     }
+    @org.springframework.beans.factory.annotation.Value("${crm.store-detail.read-enabled:false}")
+    private boolean profileEnabled;
+    @org.springframework.beans.factory.annotation.Value("${crm.store-detail.sources-enabled:false}")
+    private boolean sourcesEnabled;
+
     public Row detail(String id,String view) {
         id(id);listView(view);
-        var scope=scope(action(view));
-        var row=store.detail(scope,id);
-        if ("MINE".equals(view) && lifecycle.refreshIfDue(scope.access().tenantId(), row)) {
-            return store.detail(scope,id);
-        }
-        return row;
+        var s=scope(action(view));
+        if("TEAM".equals(view) && !s.access().permissions().contains("crm:pool:private-read"))
+            throw new AuthorizationDeniedException("store-not-visible");
+        return store.detail(s,id);
     }
-    public List<Ownership> ownerships(String id,String view) {id(id);listView(view);store.detail(scope(action(view)),id);return store.ownerships(scope("crm:store:history-read"),id);}
+    public StoreProfile profile(String id,String view){
+        if(!profileEnabled)throw new AuthorizationDeniedException("store-not-visible");
+        id(id);listView(view);
+        return new StoreDetailRead(store,this::scope,id,view).profile();
+    }
+    public StoreSources sources(String id,String view){
+        if(!profileEnabled || !sourcesEnabled || !"ALL".equals(view))throw new AuthorizationDeniedException("store-not-visible");
+        id(id);
+        new StoreDetailRead(store,this::scope,id,view,"crm:store:manage","crm:store:source-read").confirm();
+        return new StoreSources(id,"NOT_CONNECTED");
+    }
+    <T> T contactRead(String id,String view,java.util.function.Function<StoreScope,T> query){
+        id(id);
+        String[] actions="ALL".equals(view)?new String[]{"crm:store:manage"}:new String[0];
+        return new StoreDetailRead(store,this::scope,id,view,actions).read(query);
+    }
+    <T> T history(String id,String view,java.util.function.Function<StoreScope,T> query){
+        id(id);listView(view);
+        return new StoreDetailRead(store,this::scope,id,view,"crm:store:history-read").read(query);
+    }
+    public List<Ownership> ownerships(String id,String view) {
+        return history(id,view,s->store.ownerships(s,id).stream().map(o->StoreDetailRead.ownership(o,view)).toList());
+    }
     public void claim(String id,Claim command) {
         id(id);request(command.requestId());if(command.revision()<1)throw new RequestValidationException("记录版本无效");
         var scope=scope("crm:pool:claim");employee(scope);store.claim(scope,id,command);

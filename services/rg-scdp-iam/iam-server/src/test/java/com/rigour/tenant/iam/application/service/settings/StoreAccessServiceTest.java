@@ -32,8 +32,26 @@ class StoreAccessServiceTest {
         when(authorization.reviewSeat(eq(t),eq("E"),anyList())).thenReturn(List.of());
         assertThat(service.reviewSeat(new StoreAccessService.SeatQuery(t,"E","E","V",List.of("610100"),true))).isEmpty();
     }
+    @org.junit.jupiter.api.Test void sourceRequiresExactRegisteredActionAndCustomerScope(){
+        var auth=mock(AppAuthorizationService.class);
+        var territories=mock(StoreTerritoryStore.class);
+        var service=new StoreAccessService(auth,null,territories,null);
+        String source="crm:store:source-read";
+        UUID tenant=UUID.randomUUID(),user=UUID.randomUUID();
+        var all=new Limit("ALL",List.of());
+        when(territories.personal(anyString(),anyString())).thenReturn(new StoreTerritoryStore.Ceiling(false,List.of()));
+        for(String action:List.of("crm:store:unregistered","crm:store:sorce-read",source))
+            assertThatThrownBy(()->service.access(null,action)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        for(var actions:List.of(Set.of("crm:store:library-read"),Set.of(source))){
+            var invalid=new Clause(UUID.randomUUID(),"EMPLOYEE","ALL",all,all,all,false);
+            when(auth.authorization(null,source)).thenReturn(new AppAuthorizationSnapshot("ACTIVE",tenant,user,null,1,1,1,1,
+                    actions,source,true,List.of(invalid),all,all));
+            assertThatThrownBy(()->service.access(null,source)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        }
+    }
+
     @ParameterizedTest
-    @ValueSource(strings={"crm:wecom-customer:read-all","crm:wecom-customer:write","crm:person:read-all","crm:person:write","crm:person:read:extra"})
+    @ValueSource(strings={"crm:store:source","crm:store:sources-read","crm:store:source-read-all","crm:store:source:read","crm:store:source-write","crm:wecom-customer:read-all","crm:wecom-customer:write","crm:person:read-all","crm:person:write","crm:person:read:extra"})
     void rejectsLookalikes(String action) {
         var service = new StoreAccessService(null,null,null,null);
         assertThatThrownBy(() -> service.access(null,action))
@@ -41,7 +59,7 @@ class StoreAccessServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings={"crm:wecom-customer:read","crm:person:read","crm:match:correct-preview","crm:match:correct","crm:match:correct-replay","crm:match:case-read","crm:match:case-decide","crm:match:batch-preview","crm:match:batch-decide","crm:match:case-export","crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
+    @ValueSource(strings={"crm:store:source-read","crm:wecom-customer:read","crm:person:read","crm:match:correct-preview","crm:match:correct","crm:match:correct-replay","crm:match:case-read","crm:match:case-decide","crm:match:batch-preview","crm:match:batch-decide","crm:match:case-export","crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
     void includesChildDepartmentTerritoriesOnlyWhenExplicitlyAuthorized(String action) {
         var authorization = mock(AppAuthorizationService.class);
         var employees = mock(AppEmployeeClient.class);

@@ -4,6 +4,8 @@ import com.rigour.merchant.application.service.StoreWorkService;
 import com.rigour.shared.core.api.ApiResponse;
 import java.util.List;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
 @RestController
 @RequestMapping("/api/v1/crm/stores/{store}")
 public class StoreWorkController {
@@ -27,7 +29,9 @@ public class StoreWorkController {
     @PostMapping("/visits/{visit}/cancel") public ApiResponse<Visit> cancel(@PathVariable String store,@PathVariable String visit,@RequestBody CancelVisit c){return ApiResponse.success(service.cancel(store,visit,c));}
     @PostMapping("/visits/{visit}/invalidate") public ApiResponse<Visit> invalidate(@PathVariable String store,@PathVariable String visit,@RequestBody InvalidateVisit c){return ApiResponse.success(service.invalidate(store,visit,c));}
     @PostMapping("/visits/{visit}/review") public ApiResponse<Visit> review(@PathVariable String store,@PathVariable String visit,@RequestBody ReviewVisit c){return ApiResponse.success(service.review(store,visit,c));}
-    @GetMapping("/visits") public ApiResponse<List<Visit>> visits(@PathVariable String store,@RequestParam(defaultValue="MINE") String view){return ApiResponse.success(service.visits(store,view));}
+    @GetMapping("/visits") public ResponseEntity<ApiResponse<List<Visit>>> visits(@PathVariable String store,@RequestParam(defaultValue="MINE") String view){
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ApiResponse.success(service.visits(store,view)));
+    }
     @PostMapping("/order-authorization") public ApiResponse<OrderPermit> authorize(@PathVariable String store,@RequestBody OrderAuthorization c){return ApiResponse.success(service.authorize(store,c));}
     @PostMapping("/refresh-protection") public ApiResponse<RefreshResult> refresh(@PathVariable String store){return ApiResponse.success(service.refresh(store));}
 }
