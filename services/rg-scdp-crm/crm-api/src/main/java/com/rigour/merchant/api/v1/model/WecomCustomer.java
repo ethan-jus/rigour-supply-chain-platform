@@ -10,7 +10,9 @@ public final class WecomCustomer {
                         String addedFrom, String addedTo, String cursor, Integer size) {
         @Override public String toString() { return "[customer query]"; }
     }
-    public record Ref(String id, String name) {}
+    public record Ref(String id, String name, String ownershipState) {
+        public Ref(String id, String name) { this(id,name,null); }
+    }
     public record Interval(boolean mine, String employeeName, long addedAt, Long endedAt, String state,
                            WecomStatus.Follow fields) {}
     public record Row(String identityId, WecomStatus.Profile profile, String myNoteSummary,

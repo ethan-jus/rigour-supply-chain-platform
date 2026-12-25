@@ -23,9 +23,10 @@ class WecomCustomerServiceTest {
     private final String mine="crm:pool:private-read";
     private final String key=Base64.getEncoder().encodeToString(new byte[32]);
     private final WecomCustomerService service=new WecomCustomerService(pools,store,clock,true,key);
+    private String employee="2";
     private StoreScope scope(String action,long version){
-        return new StoreScope(new StoreAccessView(t.toString(),u.toString(),action,version,"2","E2",null,"1",
-                Set.of(READ,mine,"crm:store:wecom-status","crm:store:wecom-identity"),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),
+        return new StoreScope(new StoreAccessView(t.toString(),u.toString(),action,version,employee,employee==null?null:"E2",null,"1",
+                Set.of(READ,"crm:store:library-read",mine,"crm:store:wecom-status","crm:store:wecom-identity"),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),
                 new AdminDivisionCatalog("V","fixture","test",List.of()),Map.of());
     }
     private Query query(String term,String cursor){
@@ -71,5 +72,22 @@ class WecomCustomerServiceTest {
             new Query("MINE",null,null,null,"bad",null,null,null,20),
             new Query("MINE",null,null,null,null,null,null,null,51)))
             assertThatThrownBy(()->WecomCustomerService.normalize(q)).isInstanceOf(RequestValidationException.class);
+    }
+    @Test void companyCursorToleratesDataChangesButRevalidatesAccessWithoutEmployee(){
+        employee=null;
+        try(var auth=mockStatic(AuthorizationContext.class)){
+            auth.when(AuthorizationContext::requireCurrent).thenReturn(actor);
+            auth.when(()->AuthorizationContext.hasPermission(READ)).thenReturn(true);
+            when(pools.scope(anyString())).thenAnswer(i->scope(i.getArgument(0),1));
+            when(clock.millis()).thenReturn(1000L);
+            when(store.read(any(),any(),isNull(),any(),anyLong())).thenReturn(result("first"),result("changed"));
+            var all=new Query("ALL",null,null,null,null,null,null,null,10);
+            var token=service.read(all,null).nextCursor();
+            var next=new Query("ALL",null,null,null,null,null,null,token,10);
+            assertThat(service.read(next,null).total()).isEqualTo(11L);
+            verify(store,times(2)).recheck(eq(t.toString()),any());
+            when(pools.scope(READ)).thenThrow(new AuthorizationDeniedException(READ));
+            assertThatThrownBy(()->service.read(next,null)).isInstanceOf(AuthorizationDeniedException.class);
+        }
     }
 }

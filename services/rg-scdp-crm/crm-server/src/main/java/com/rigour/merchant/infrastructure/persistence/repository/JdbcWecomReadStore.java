@@ -316,9 +316,10 @@ public class JdbcWecomReadStore implements WecomReadStore {
         var allowed=new HashMap<>(rights);
         boolean mine="MINE".equals(q.view());
         if(q.storeId()!=null){
-            base=restrict(base,q.storeId(),mine);
+            boolean allowPublic="ALL".equals(q.view());
+            base=restrict(base,q.storeId(),mine,allowPublic);
             if(base==null)return empty();
-            allowed.replaceAll((name,s)->restrict(s,q.storeId(),mine));
+            allowed.replaceAll((name,s)->restrict(s,q.storeId(),mine,allowPublic));
             allowed.values().removeIf(Objects::isNull);
         }else{
             if(mine?base.access().grants().isEmpty():!nationwide(base))return empty();

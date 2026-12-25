@@ -43,6 +43,7 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                 args.addAll(p.args());
             }
         }
+        int width(){return scope==null?0:scope.access().grants().size();}
         StoreScope get(ResultSet rs,int start) throws SQLException {
             if(scope==null)return null;
             var a=scope.access();
@@ -55,8 +56,8 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                             a.personalLimitEnabled(),a.personalAreas()),scope.catalog(),scope.departmentMembers()));
         }
     }
-    private record Link(long person,long shop,String revision,String city,String owner,String code,StoreScope base,StoreScope status) {}
-    private record Hit(long person,long shop,String state) {
+    private record Link(long person,long shop,String revision,String city,String owner,String code,String ownership,StoreScope base,StoreScope status) {}
+    private record Hit(long person,long shop,String state,String ownership) {
         JdbcContactRoles.Key key(){return new JdbcContactRoles.Key(Long.toString(shop),Long.toString(person));}
     }
 
@@ -64,31 +65,27 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
         if(value!=null){sql.append(" AND ").append(field).append("=?"); args.add(value);}
     }
 
-    private List<Link> scan(Rights r,Query q,String detail,long upper,Link last,Masks base,Masks status,long now) {
+    private record Match(String sql,List<Object> args) {}
+    private Match matching(Rights r,Query q,String detail,long upper,long now) {
         var args=new ArrayList<Object>();
-        var sql=new StringBuilder("""
-                SELECT c.contact_id,c.store_id,CONCAT_WS(':',p.revision,c.revision,m.revision,q.revision,o.revision,
-                  (SELECT COALESCE(SUM(x.revision),0) FROM crm_contact_method x
-                    WHERE x.tenant_id=p.tenant_id AND x.contact_id=p.id AND x.method_type IN ('PHONE'
-                """);
-        sql.append(email?",'EMAIL')))":")))");
-        sql.append(",q.city_code,q.owner_employee_id,q.owner_employee_code");
-        base.select(sql,args);
-        status.select(sql,args);
+        var sql=new StringBuilder();
         sql.append("""
                  FROM crm_store_contact c
                  JOIN crm_contact_person p ON p.tenant_id=c.tenant_id AND p.id=c.contact_id
                  JOIN crm_store_master m ON m.tenant_id=c.tenant_id AND m.id=c.store_id
                  JOIN crm_store_summary q ON q.tenant_id=c.tenant_id AND q.store_id=c.store_id
-                 JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.store_id=q.store_id
+                 LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.store_id=q.store_id
                    AND o.id=q.current_ownership_id AND o.owner_employee_id=q.owner_employee_id
                  WHERE c.tenant_id=? AND c.status_code='ACTIVE' AND m.record_status='ACTIVE'
-                   AND q.record_status='ACTIVE' AND q.pool_type='PRIVATE' AND q.admin_area_version=?
+                   AND q.record_status='ACTIVE' AND q.admin_area_version=?
                    AND m.admin_area_version=q.admin_area_version AND m.admin_area_code=q.admin_area_code
-                   AND o.ended_at IS NULL AND o.hold_reason IS NULL AND o.started_at<=? AND o.deadline_at>? AND q.deadline_at>?
                 """);
-        var time=new Timestamp(now);
-        args.addAll(List.of(r.person().access().tenantId(),r.person().catalog().version(),time,time,time));
+        args.addAll(List.of(r.person().access().tenantId(),r.person().catalog().version()));
+        if(!"ALL".equals(q.view())){
+            sql.append(" AND ").append(StoreScopeSql.ACTIVE_PRIVATE);
+            var time=new Timestamp(now);
+            args.addAll(List.of(time,time,time));
+        }
         for(var scope:List.of(r.person(),r.view())) {
             var predicate=StoreScopeSql.compile(scope);
             sql.append(" AND (").append(predicate.sql()).append(")");
@@ -98,10 +95,6 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
         if(detail!=null)eq(sql,args,"c.contact_id",Long.valueOf(detail));
         sql.append(detail==null?" AND c.contact_id<=?":" AND c.store_id<=?");
         args.add(upper);
-        if(last!=null) {
-            sql.append(" AND (c.contact_id<? OR (c.contact_id=? AND c.store_id<?))");
-            args.addAll(List.of(last.person(),last.person(),last.shop()));
-        }
         eq(sql,args,"q.city_code",q.cityCode());
         if(q.ownerEmployeeId()!=null)eq(sql,args,"q.owner_employee_id",Long.valueOf(q.ownerEmployeeId()));
         if(q.role()!=null){
@@ -124,11 +117,53 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                     """);
             args.add("EMAIL".equals(q.channel())?"EMAIL":"PHONE");
         }
+        return new Match(sql.toString(),args);
+    }
+
+    // Do not pass sensitive bindings to Spring's trace-logging value setter.
+    private <T> List<T> query(String sql,List<Object> args,RowMapper<T> mapper) {
+        return db.query(sql,ps->{for(int i=0;i<args.size();i++)ps.setObject(i+1,args.get(i));},mapper);
+    }
+
+    private List<Link> scan(Match filter,boolean all,List<Long> people,Link last,Masks base,Masks status,long now) {
+        var args=new ArrayList<Object>();
+        var sql=new StringBuilder();
+        if(all)sql.append("SELECT c.contact_id,c.store_id,NULL");
+        else {
+            sql.append("""
+                SELECT c.contact_id,c.store_id,CONCAT_WS(':',p.revision,c.revision,m.revision,q.revision,o.revision,
+                  (SELECT COALESCE(SUM(x.revision),0) FROM crm_contact_method x
+                    WHERE x.tenant_id=p.tenant_id AND x.contact_id=p.id AND x.method_type IN ('PHONE'
+                """);
+            sql.append(email?",'EMAIL')))":")))");
+        }
+        sql.append(",q.city_code,q.owner_employee_id,q.owner_employee_code,");
+        if(all){
+            sql.append(StoreScopeSql.OWNERSHIP_STATE);
+            var time=new Timestamp(now);
+            args.addAll(List.of(time,time,time));
+        } else sql.append("'PRIVATE_ACTIVE'");
+        base.select(sql,args);
+        status.select(sql,args);
+        sql.append(filter.sql());
+        args.addAll(filter.args());
+        if(people!=null) {
+            sql.append(" AND c.contact_id IN (").append(String.join(",",Collections.nCopies(people.size(),"?"))).append(")");
+            args.addAll(people);
+        }
+        if(last!=null) {
+            sql.append(" AND (c.contact_id<? OR (c.contact_id=? AND c.store_id<?))");
+            args.addAll(List.of(last.person(),last.person(),last.shop()));
+        }
         sql.append(" ORDER BY c.contact_id DESC,c.store_id DESC LIMIT ").append(BLOCK);
-        // Do not pass sensitive bindings to Spring's trace-logging value setter.
-        return db.query(sql.toString(),ps->{for(int i=0;i<args.size();i++)ps.setObject(i+1,args.get(i));},
-                (rs,n)->new Link(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6),base.get(rs,7),
-                        status.get(rs,7+r.view().access().grants().size())));
+        return query(sql.toString(),args,(rs,n)->new Link(rs.getLong(1),rs.getLong(2),rs.getString(3),
+                rs.getString(4),rs.getString(5),rs.getString(6),rs.getString(7),base.get(rs,8),status.get(rs,8+base.width())));
+    }
+
+    private static void options(Rights r,Map<String,String> cities,Map<String,String> owners,String code,String id,String owner) {
+        var city=code==null?null:r.view().nodes().get(code);
+        if(city!=null)cities.put(city.code(),city.name());
+        if(id!=null && owner!=null)owners.put(id,owner);
     }
 
     private static final List<String> PRIORITY=List.of("SELF","COLLEAGUE","UNLINKED","STALE","ENDED","NONE","RESTRICTED");
@@ -157,16 +192,38 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
         long upper=window.upper(),prev=0;
         int total=0;
         Long next=null;
-        MessageDigest hash;
-        try { hash=MessageDigest.getInstance("SHA-256"); }
-        catch(NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
-        hash.update((availability+email+roles).getBytes(StandardCharsets.UTF_8));
+        boolean all="ALL".equals(q.view());
+        MessageDigest hash=null;
+        if(!all){
+            try { hash=MessageDigest.getInstance("SHA-256"); }
+            catch(NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+            hash.update((availability+email+roles).getBytes(StandardCharsets.UTF_8));
+        }
         var cities=new TreeMap<String,String>();
         var owners=new TreeMap<String,String>();
         Link last=null;
         boolean first=window.revision()==null;
+        var match=matching(r,q,detail,upper,now);
+        List<Long> people=null;
+        // WeCom status is projected from authorized live leases, so that filter must precede paging.
+        if(all && detail==null && q.wecomStatus()==null && !"WECOM".equals(q.channel())){
+            total=query("SELECT COUNT(DISTINCT c.contact_id)"+match.sql(),match.args(),(rs,i)->rs.getInt(1)).getFirst();
+            query("SELECT DISTINCT q.city_code,q.owner_employee_id,q.owner_employee_code"+match.sql(),match.args(),(rs,i)->{
+                options(r,cities,owners,rs.getString(1),rs.getString(2),rs.getString(3));
+                return null;
+            });
+            var args=new ArrayList<>(match.args());
+            if(!first)args.add(window.before());
+            people=query("SELECT DISTINCT c.contact_id"+match.sql()+(first?"":" AND c.contact_id<?")
+                    +" ORDER BY c.contact_id DESC LIMIT "+(q.size()+1),args,(rs,i)->rs.getLong(1));
+            if(people.size()>q.size()) {
+                people=people.subList(0,q.size());
+                next=people.getLast();
+            }
+        }
         do {
-            var batch=scan(r,q,detail,upper,last,base,status,now);
+            if(people!=null && people.isEmpty())break;
+            var batch=scan(match,all,people,last,base,status,now);
             if(batch.isEmpty())break;
             if(last==null && first)upper=detail==null?batch.getFirst().person():batch.getFirst().shop();
             if(projection!=null)projection.preload(batch.stream().filter(l->l.status()!=null).map(Link::person).distinct().toList());
@@ -175,14 +232,12 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                         projection.state(Long.toString(link.person()),Long.toString(link.shop()),link.base(),link.status());
                 if(q.wecomStatus()!=null && !q.wecomStatus().equals(state)
                         || "WECOM".equals(q.channel()) && !"SELF".equals(state) && !"COLLEAGUE".equals(state))continue;
-                hash.update((link.person()+"/"+link.shop()+"/"+link.revision()+"/"+state+";").getBytes(StandardCharsets.UTF_8));
-                if(detail==null) {
-                    var city=link.city()==null?null:r.view().nodes().get(link.city());
-                    if(city!=null)cities.put(city.code(),city.name());
-                    if(link.code()!=null)owners.put(link.owner(),link.code());
+                if(hash!=null)hash.update((link.person()+"/"+link.shop()+"/"+link.revision()+"/"+state+";").getBytes(StandardCharsets.UTF_8));
+                if(people==null){
+                    if(detail==null)options(r,cities,owners,link.city(),link.owner(),link.code());
+                    if(link.person()!=prev) {total++; prev=link.person();}
                 }
-                if(link.person()!=prev) {total++; prev=link.person();}
-                var hit=new Hit(link.person(),link.shop(),state);
+                var hit=new Hit(link.person(),link.shop(),state,link.ownership());
                 if(detail==null) {
                     if(!first && link.person()>=window.before())continue;
                     if(!page.containsKey(link.person()) && page.size()==q.size()){
@@ -204,7 +259,7 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
             last=batch.getLast();
         } while(true);
         var items=page.isEmpty()?List.<Person>of():expand(r,page,detail!=null);
-        return new Result(items,total,upper,next,HexFormat.of().formatHex(hash.digest()),
+        return new Result(items,total,upper,next,hash==null?"keyset":HexFormat.of().formatHex(hash.digest()),
                 projection==null?Long.MAX_VALUE:projection.expiry(),projection==null?Set.of():projection.batches(),
                 availability,email,cities.entrySet().stream().map(e->new Option(e.getKey(),e.getValue())).toList(),
                 owners.entrySet().stream().map(e->new Option(e.getKey(),e.getValue())).toList());
@@ -235,9 +290,10 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                 (RowCallbackHandler)rs->methods.computeIfAbsent(rs.getLong(1),k->new ArrayList<>())
                         .add(new Method(rs.getString(2),rs.getString(4),rs.getString(3))),args.toArray());
         var hits=page.values().stream().flatMap(c->c.hits.stream()).toList();
-        var states=new HashMap<JdbcContactRoles.Key,String>();
+        if(hits.isEmpty())return List.of();
+        var states=new HashMap<JdbcContactRoles.Key,Hit>();
         args.clear();args.add(tenant);
-        hits.forEach(h->{args.add(h.shop());args.add(h.person());states.put(h.key(),h.state());});
+        hits.forEach(h->{args.add(h.shop());args.add(h.person());states.put(h.key(),h);});
         String pairs="("+String.join(",",Collections.nCopies(hits.size(),"(?,?)"))+")";
         var roleBatch=new JdbcContactRoles(db,tenant,hits.stream().map(Hit::key).toList());
         var changes=new HashMap<String,List<Change>>();
@@ -257,12 +313,13 @@ public class JdbcPersonDirectoryStore implements PersonDirectoryStore {
                 WHERE c.tenant_id=? AND (c.store_id,c.contact_id) IN
                 """+pairs+" ORDER BY c.store_id DESC",rs->{
             String shop=rs.getString(2),person=rs.getString(1),role=rs.getString(5);
+            var hit=states.get(new JdbcContactRoles.Key(shop,person));
             var projected=roleBatch.project(roles,shop,person,role);
             var city=rs.getString(4)==null?null:r.view().nodes().get(rs.getString(4));
             shops.computeIfAbsent(rs.getLong(1),k->new ArrayList<>()).add(new Shop(shop,rs.getString(3),
                     city==null?null:city.name(),projected==null?List.of(role):projected.stream().map(v->v.name()).toList(),
-                    rs.getBoolean(6),rs.getString(7),states.get(new JdbcContactRoles.Key(shop,person)),
-                    changes.getOrDefault(shop,List.of())));
+                    rs.getBoolean(6),"PUBLIC".equals(hit.ownership())?null:rs.getString(7),hit.state(),
+                    changes.getOrDefault(shop,List.of()),hit.ownership()));
         },args.toArray());
         var result=new ArrayList<Person>();
         page.forEach((id,count)->{

@@ -13,6 +13,10 @@ import org.springframework.stereotype.Service;
 public class StorePoolService {
     @org.springframework.beans.factory.annotation.Autowired(required=false)
     private com.rigour.shared.cache.QueryCache queryCache=com.rigour.shared.cache.QueryCache.disabled();
+    @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.read-enabled:false}")
+    private boolean readRoles;
+    @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.write-enabled:false}")
+    private boolean writeRoles;
     private final StoreReferenceClient references;
     private final CrmEmployeeClient employees;
     private final StorePoolStore store;
@@ -109,7 +113,7 @@ public class StorePoolService {
         if ("crm:pool:private-read".equals(scope.access().action())) lifecycle.refreshDueForOwner(scope.access().tenantId(),scope.access().employeeId());
     }
     public Context context(String view) {
-        var context=scope(action(view)).context();
+        var context=scope(action(view)).context(readRoles && writeRoles);
         if (!"LEADS".equals(view) || !context.permissions().contains("crm:lead:review")) return context;
         var reviewer=references.access("crm:lead:review");
         if (reviewer.grants().stream().anyMatch(g -> "ALL".equals(g.ownerScope()) ||

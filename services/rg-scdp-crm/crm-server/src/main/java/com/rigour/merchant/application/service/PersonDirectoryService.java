@@ -145,7 +145,7 @@ public class PersonDirectoryService {
             long now=clock.millis();
             var window=decode(q.cursor(),domain,now);
             var data=store.read(access,q,detail,window,now);
-            if(window.revision()!=null && !window.revision().equals(data.revision())) throw expired();
+            if(!"ALL".equals(q.view()) && window.revision()!=null && !window.revision().equals(data.revision())) throw expired();
             if(detail!=null && data.items().isEmpty()) throw new AuthorizationDeniedException(READ);
             var codes=java.util.stream.Stream.concat(
                     data.items().stream().flatMap(p->p.stores().stream()).map(Shop::ownerDisplayName),
@@ -156,7 +156,7 @@ public class PersonDirectoryService {
             var people=data.items().stream().map(p->new Person(p.contactId(),p.name(),p.contactUpdatedAt(),
                     p.channels(),p.maskedPhone(),p.phoneState(),p.visibleStoreCount(),p.stores().stream()
                     .map(s->new Shop(s.storeId(),s.storeName(),s.city(),s.roles(),s.primary(),
-                            s.ownerDisplayName()==null?null:names.get(s.ownerDisplayName()),s.wecomState(),s.changes()))
+                            s.ownerDisplayName()==null?null:names.get(s.ownerDisplayName()),s.wecomState(),s.changes(),s.ownershipState()))
                     .toList(),p.wecomState(),p.methods())).toList();
             require(domain.equals(binding(actor,rights(actor,q.view()),q,detail)));
             store.recheck(tenant,data.batches());

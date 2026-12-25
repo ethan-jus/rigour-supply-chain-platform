@@ -86,7 +86,9 @@ class JdbcPersonDirectoryTest {
         assertThat(second.items().getFirst().contactId()).isEqualTo(""+(base+3));
         assertThat(second.revision()).isEqualTo(first.revision());
         jdbc.update("UPDATE crm_store_contact SET revision=2,status_code='LEFT',is_primary=0 WHERE contact_id=?",base);
-        assertThat(read(q,null,window).revision()).isNotEqualTo(first.revision());
+        var changed=read(q,null,window);
+        assertThat(changed.revision()).isEqualTo(first.revision());
+        assertThat(changed.items()).hasSize(3);
     }
     @Test void explainCombinedQueryAndBoundedReads(){
         add(91009,"合成姓名不记录");
@@ -116,6 +118,32 @@ class JdbcPersonDirectoryTest {
         assertThat(probe.scans).isOne();
     }
 
+    @Test void companyCanSeeExpiredAndPublicWithoutOpeningStandaloneOrOutOfScopeContacts() {
+        for(int i=0;i<13;i++)add(92000+i,"无号"+i);
+        jdbc.update("UPDATE crm_store_ownership SET deadline_at=UTC_TIMESTAMP()-INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?",f.tenant,fixture.store);
+        var pub=f.create("330105","公海门店");
+        for(int id=93001;id<=93003;id++)
+            jdbc.update("INSERT INTO crm_contact_person VALUES(?,?,?,1,NOW(),NOW(),'a','a')",id,f.tenant,"公海"+id);
+        link(93001,pub,"店长");
+        link(93002,other,"老板");
+        var all=query(null,null,null,"NO_PHONE");
+        access=new Rights(f.national(READ,null),f.national("crm:store:library-read",null),null);
+        assertThat(read(all,null,initial).total()).isEqualTo(15);
+        assertThat(read(all,"93003",initial).items()).isEmpty();
+        var publicShop=read(all,"93001",initial).items().getFirst().stores().getFirst();
+        assertThat(publicShop.ownershipState()).isEqualTo("PUBLIC");
+        assertThat(publicShop.ownerDisplayName()).isNull();
+        var expired=read(query("无号",null,null,"NO_PHONE"),null,initial);
+        assertThat(expired.items()).hasSize(13).allSatisfy(person ->
+                assertThat(person.stores().getFirst().ownershipState()).isEqualTo("PRIVATE_EXPIRED"));
+        access=new Rights(f.hangzhou(READ,"2"),access.view(),null);
+        assertThat(read(all,"93002",initial).items()).isEmpty();
+        for(String view:List.of("MINE","TEAM")){
+            access=new Rights(f.hangzhou(READ,"2"),f.hangzhou("crm:pool:private-read","2"),null);
+            assertThat(read(new Query(view,null,null,null,null,null,null,null,20),null,initial).total()).isZero();
+        }
+    }
+
     @Test void privateOnlyAndLeaseBoundStatusBeforePaging(){
         add(91005,"一"); add(91006,"二");
         var filter=new Query("MINE",null,null,null,null,null,"SELF",null,1);
@@ -134,9 +162,15 @@ class JdbcPersonDirectoryTest {
         assertThat(result.total()).isOne();
         assertThat(result.items().getFirst().contactId()).isEqualTo("91005");
         dao.recheck(f.tenant,result.batches());
+        access=new Rights(f.national(READ,null),f.national("crm:store:library-read",null),f.national(STATUS,null));
+        var colleague=new Query("ALL",null,null,null,null,null,"COLLEAGUE",null,1);
+        assertThat(read(colleague,null,initial).items().getFirst().contactId()).isEqualTo("91005");
         jdbc.update("UPDATE crm_wecom_fence SET paused=1 WHERE tenant_id=?",f.tenant);
         assertThatThrownBy(()->dao.recheck(f.tenant,result.batches())).isInstanceOf(StateConflictException.class);
         jdbc.update("UPDATE crm_store_ownership SET deadline_at=UTC_TIMESTAMP()-INTERVAL 1 HOUR WHERE tenant_id=?",f.tenant);
-        assertThat(read(query(null,null,null,null),null,initial).total()).isZero();
+        access=new Rights(f.national(READ,"2"),f.national("crm:pool:private-read","2"),null);
+        assertThat(read(new Query("MINE",null,null,null,null,null,null,null,10),null,initial).total()).isZero();
+        access=new Rights(f.national(READ,null),f.national("crm:store:library-read",null),f.national(STATUS,null));
+        assertThat(read(query(null,null,null,null),null,initial).total()).isEqualTo(2);
     }
 }

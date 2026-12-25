@@ -157,7 +157,7 @@ public class WecomCustomerService {
                 }catch(RuntimeException e){throw expired();}
             }
             var data=store.read(access,q,detail,after,now);
-            if(revision!=null && !revision.equals(data.revision()))throw expired();
+            if(!"ALL".equals(q.view()) && revision!=null && !revision.equals(data.revision()))throw expired();
             if(detail!=null && data.items().isEmpty())throw new AuthorizationDeniedException(READ);
             require(domain.equals(binding(actor,rights(actor,q),q,detail)));
             store.recheck(access.tenant(),data.batches());

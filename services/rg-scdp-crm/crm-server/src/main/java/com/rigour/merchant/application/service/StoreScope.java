@@ -42,7 +42,8 @@ public final class StoreScope {
         // Team authority follows the submitter, including work away from the department's territory.
         return nodes.containsKey(code) && (!access.personalLimitEnabled() || inside(code,access.personalAreas()));
     }
-    public StoreModels.Context context() {
+    public StoreModels.Context context() { return context(false); }
+    StoreModels.Context context(boolean contactMultiRole) {
         var allowed=catalog.nodes().stream().filter(n->permitsArea(n.code())).toList();
         var visible=new LinkedHashSet<String>();
         allowed.forEach(n->ancestry(n.code()).forEach(a->visible.add(a.code())));
@@ -52,6 +53,6 @@ public final class StoreScope {
         String label=national?"全国":roots.size()==1?roots.getFirst().name():roots.isEmpty()?"未配置地区范围":"已授权的"+roots.size()+"个地区";
         return new StoreModels.Context(catalog.version(),label,national,
                 catalog.nodes().stream().filter(n->visible.contains(n.code())).map(n->new StoreModels.Area(n.code(),n.name(),n.level(),n.parentCode(),n.regionCode())).toList(),
-                new TreeSet<>(access.permissions()),access.employeeId(),allowed.isEmpty()?"尚无可用的门店地区权限，请联系管理员配置部门负责地区或个人范围":null);
+                new TreeSet<>(access.permissions()),access.employeeId(),allowed.isEmpty()?"尚无可用的门店地区权限，请联系管理员配置部门负责地区或个人范围":null,contactMultiRole);
     }
 }

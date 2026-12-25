@@ -26,6 +26,15 @@ class StorePoolServiceTest {
         when(refs.divisions()).thenReturn(new AdminDivisionCatalog("v1","test","test",List.of()));
     }
 
+    @Test void contactMultiRoleRequiresBothExistingSettings(){
+        allow("ALL",false);
+        assertThat(pools.context("ALL").contactMultiRole()).isFalse();
+        org.springframework.test.util.ReflectionTestUtils.setField(pools,"readRoles",true);
+        assertThat(pools.context("ALL").contactMultiRole()).isFalse();
+        org.springframework.test.util.ReflectionTestUtils.setField(pools,"writeRoles",true);
+        assertThat(pools.context("ALL").contactMultiRole()).isTrue();
+    }
+
     @Test void mineRereadsExactlyOnceAfterRefresh(){
         allow("MINE",true);
         when(store.detail(any(),eq("10"))).thenReturn(original,latest);

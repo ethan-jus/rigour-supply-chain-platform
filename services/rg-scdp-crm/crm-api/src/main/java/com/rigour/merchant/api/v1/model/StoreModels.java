@@ -9,7 +9,12 @@ public final class StoreModels {
     private StoreModels() {}
     public record Area(String code, String name, String level, String parentCode, String regionCode) {}
     public record Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
-            Set<String> permissions, String employeeId, String emptyScopeReason) {}
+            Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole) {
+        public Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
+                Set<String> permissions, String employeeId, String emptyScopeReason) {
+            this(areaVersion,scopeLabel,national,areas,permissions,employeeId,emptyScopeReason,false);
+        }
+    }
     public record Row(String id, String name, String address, String publicPhone,
             String storeTypeCode, String primaryPoi, Instant createdAt, String createdBy, Instant updatedAt, String updatedBy,
             String areaCode, String provinceName, String cityName, String countyName,

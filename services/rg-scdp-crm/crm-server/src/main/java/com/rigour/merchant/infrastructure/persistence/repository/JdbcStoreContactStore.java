@@ -83,8 +83,6 @@ public class JdbcStoreContactStore implements StoreContactStore {
         if (next.equals(current) && !reactivating) return current;
         if ((!readRoles || !writeRoles) && (next.size() > 1 || current.size() > 1))
             throw new StateConflictException("多角色编辑暂未开放，请保留现有角色");
-        if (!readRoles && next.stream().anyMatch(role -> role.code().startsWith("D_")))
-            throw new StateConflictException("角色字典写入尚未开放，请稍后重试");
         ContactRoles.validateNew(tenant(scope), next, reactivating ? List.of() : current, reference);
         return next;
     }

@@ -170,6 +170,18 @@ class JdbcWecomStoreTest {
         assertThat(read.read(outside,Map.of("status",outside,"identity",outside),team,true).items()).isEmpty();
         var limited=read.read(boss,Map.of("status",boss,"identity",boss,"notes",outside),team,true);
         assertThat(limited.items().getFirst().identities().getFirst().followRows()).isEmpty();
+        var pub=f.create("330105","公海门店");
+        db.update("""
+                INSERT INTO crm_store_contact
+                SELECT tenant_id,?,contact_id,role_name,0,'ACTIVE',1,NOW(),NOW(),'a','a'
+                FROM crm_store_contact WHERE tenant_id=? AND store_id=?
+                """,pub,f.tenant,store);
+        var publicStatus=new Query("ALL",pub,List.of(),List.of(local),true);
+        var statusOnly=read.read(admin,Map.of("status",admin),publicStatus,false).items().getFirst();
+        assertThat(statusOnly.status()).isEqualTo("COLLEAGUE");
+        assertThat(statusOnly.identities()).isEmpty();
+        for(var view:List.of("TEAM","MINE","PUBLIC"))
+            assertThat(read.read(boss,Map.of("status",boss),new Query(view,pub,List.of(),List.of(local),true),false).items()).isEmpty();
         var personal=new Query("MINE",null,List.of(),List.of(local),false);
         assertThat(read.read(boss,Map.of("status",boss),personal,true).items()).isEmpty();
         var other=b.parts().getFirst().rows().getLast();
@@ -344,6 +356,18 @@ class JdbcWecomStoreTest {
         var linked=customers.read(mine,directoryQuery(true,"ACTIVE","星河",20),null,null,at);
         assertThat(linked.persons()).isEqualTo(1L);
         assertThat(linked.stores()).isEqualTo(1L);
+        var admin=rights(null,false);
+        var pub=f.create("330105","公海门店");
+        db.update("""
+                INSERT INTO crm_store_contact
+                SELECT tenant_id,?,contact_id,role_name,0,'ACTIVE',1,NOW(),NOW(),'a','a'
+                FROM crm_store_contact WHERE tenant_id=? AND store_id=?
+                """,pub,f.tenant,store);
+        db.update("UPDATE crm_store_ownership SET deadline_at=UTC_TIMESTAMP()-INTERVAL 1 HOUR WHERE tenant_id=?",f.tenant);
+        var company=customers.read(admin,both,null,null,at);
+        assertThat(company.items().getFirst().storeRefs()).extracting(WecomCustomer.Ref::ownershipState)
+                .containsExactlyInAnyOrder("PRIVATE_EXPIRED","PUBLIC");
+        assertThat(customers.read(mine,q,null,null,at).items().getFirst().storeRefs()).isEmpty();
         assertThat(customers.read(rights("3",true),q,null,null,at).items().getFirst().linkState()).isEqualTo("RESTRICTED");
         db.update("UPDATE crm_wecom_relation SET active=0,ended_at=observed_at,end_basis='SNAPSHOT_DELETE' WHERE tenant_id=? AND employee_id='2'",f.tenant);
         assertThat(customers.read(mine,q,null,null,at).total()).isEqualTo(0L);

@@ -76,6 +76,8 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
     private Map<Long,Link> links(Access a,List<Long> contacts,boolean mine,long now){
         if(!a.links() || contacts.isEmpty())return Map.of();
         var args=new ArrayList<Object>();
+        var time=new Timestamp(now);
+        args.addAll(List.of(time,time,time));
         var visible=new StringBuilder();
         for(var scope:List.of(a.page(),a.base(),a.rights().get("person"),a.rights().get("identity"),a.rights().get("status"))){
             var predicate=StoreScopeSql.compile(scope);
@@ -83,27 +85,33 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
             args.addAll(predicate.args());
         }
         if(mine){visible.append(" AND q.owner_employee_id=?");args.add(a.self());}
-        Timestamp time=new Timestamp(now);
-        args.addAll(List.of(a.page().catalog().version(),time,time,time,a.tenant()));args.addAll(contacts);
+        visible.append(" AND q.admin_area_version=?");
+        args.add(a.page().catalog().version());
+        if(mine){
+            visible.append(" AND ").append(StoreScopeSql.ACTIVE_PRIVATE);
+            args.addAll(List.of(time,time,time));
+        }
+        args.add(a.tenant());args.addAll(contacts);
         var result=new HashMap<Long,Link>();
         db.query("""
-                SELECT p.id,p.name,m.id,m.name,c.store_id FROM crm_contact_person p
+                SELECT p.id,p.name,m.id,m.name,c.store_id,
+                """+StoreScopeSql.OWNERSHIP_STATE+"""
+                 FROM crm_contact_person p
                 LEFT JOIN crm_store_contact c ON p.tenant_id=c.tenant_id AND p.id=c.contact_id AND c.status_code='ACTIVE'
                 LEFT JOIN crm_store_summary q ON q.tenant_id=c.tenant_id AND q.store_id=c.store_id
                 LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.store_id=q.store_id
                   AND o.id=q.current_ownership_id AND o.owner_employee_id=q.owner_employee_id
                 LEFT JOIN crm_store_master m ON m.tenant_id=q.tenant_id AND m.id=q.store_id
+                  AND m.record_status='ACTIVE' AND q.record_status='ACTIVE'
+                  AND m.admin_area_version=q.admin_area_version AND m.admin_area_code=q.admin_area_code
                 """+visible+"""
-                  AND m.record_status='ACTIVE' AND q.record_status='ACTIVE' AND q.pool_type='PRIVATE'
-                  AND q.admin_area_version=? AND m.admin_area_version=q.admin_area_version AND m.admin_area_code=q.admin_area_code
-                  AND o.ended_at IS NULL AND o.hold_reason IS NULL AND o.started_at<=? AND o.deadline_at>? AND q.deadline_at>?
-                WHERE p.tenant_id=? AND p.id IN (
+                 WHERE p.tenant_id=? AND p.id IN (
                 """+slots(contacts.size())+") ORDER BY p.id,m.id",rs->{
             long key=rs.getLong(1);
             if(rs.getString(3)!=null){
                 var person=new Ref(rs.getString(1),rs.getString(2));
                 result.computeIfAbsent(key,k->new Link("LINKED",person,new ArrayList<>()))
-                        .stores().add(new Ref(rs.getString(3),rs.getString(4)));
+                        .stores().add(new Ref(rs.getString(3),rs.getString(4),rs.getString(6)));
             } else if(!mine && rs.getString(5)==null) {
                 // A-CRM-1 never exposes a standalone person.
                 result.put(key,new Link("NO_STORE",null,List.of()));
@@ -121,13 +129,17 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
         long total,active,expires;
         Long last;
         boolean partial, baselineMissing, hasMore, limited;
-        Scan(long now){
+        final long beforeAdded,beforeId;
+        Scan(long now,boolean mine,String after){
             expires=now+30000;
-            try{digest=MessageDigest.getInstance("SHA-256");}
+            var key=after==null?null:after.split("-");
+            beforeAdded=key==null?Long.MAX_VALUE:Long.parseLong(key[0]);
+            beforeId=key==null?Long.MAX_VALUE:Long.parseLong(key[1]);
+            try{digest=mine?MessageDigest.getInstance("SHA-256"):null;}
             catch(NoSuchAlgorithmException e){throw new IllegalStateException(e);}
         }
-        void add(Object v){digest.update((v+"\n").getBytes(StandardCharsets.UTF_8));}
-        void accept(Candidate c,Query q,String after){
+        void add(Object v){if(digest!=null)digest.update((v+"\n").getBytes(StandardCharsets.UTF_8));}
+        void accept(Candidate c,Query q){
             total++;
             add(c);
             var link=c.link();
@@ -137,11 +149,8 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
                 if(link==HIDDEN || link.state().equals("NO_STORE"))limited=true;
                 active+=c.visible().stream().filter(Segment::current).count();
             }
-            if(after!=null){
-                var parts=after.split("-");
-                long time=Long.parseLong(parts[0]);
-                if(c.added()>time || c.added()==time && c.id()>=Long.parseLong(parts[1]))return;
-            }
+            // The sort key is the latest authorized follow, never a hidden follower's timestamp.
+            if(c.added()>beforeAdded || c.added()==beforeAdded && c.id()>=beforeId)return;
             page.add(c);
             if(page.size()>q.size()){page.poll();hasMore=true;}
         }
@@ -285,8 +294,8 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
     @Override
     @Transactional(isolation=Isolation.REPEATABLE_READ,readOnly=true)
     public Result read(Access a,Query q,String identity,String after,long now){
-        var scan=new Scan(now);
         boolean mine="MINE".equals(q.view()),detail=identity!=null;
+        var scan=new Scan(now,mine,detail?null:after);
         var leases=roster(a,mine,scan,now);
         if(leases.isEmpty()){
             boolean configured=!read.customerScopes(a.tenant()).isEmpty();
@@ -309,7 +318,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
             var links=links(a,contacts,mine,now);
             for(var group:groups.values()){
                 var c=candidate(a,q,group,links,leases,scan,now,start,end);
-                if(c!=null)scan.accept(c,q,detail?null:after);
+                if(c!=null)scan.accept(c,q);
             }
             if(detail || ids.size()<BLOCK)break;
         }while(true);
@@ -326,7 +335,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
         boolean complete=!scan.partial;
         boolean linked=complete && a.links() && !scan.limited;
         String status=complete?"READY":scan.baselineMissing && scan.last==null?"SYNCING":scan.total==0?"STALE":"PARTIAL";
-        return new Result(items,complete?scan.total:null,next,HexFormat.of().formatHex(scan.digest.digest()),
+        return new Result(items,complete?scan.total:null,next,mine?HexFormat.of().formatHex(scan.digest.digest()):"keyset",
                 status,scan.last,scan.expires,scan.batches,linked?(long)scan.people.size():null,
                 complete?scan.active:null,linked?(long)scan.stores.size():null,
                 scan.employees.entrySet().stream().map(e->new Ref(e.getKey(),e.getValue())).toList());

@@ -7,6 +7,13 @@ import java.util.*;
 /** Fixed SQL identifiers only; every external value is a bound parameter. */
 public final class StoreScopeSql {
     private StoreScopeSql() {}
+    // Both directories use the same three bound timestamps for the validity check.
+    static final String ACTIVE_PRIVATE = """
+            q.pool_type='PRIVATE' AND o.ended_at IS NULL AND o.hold_reason IS NULL
+            AND o.started_at<=? AND o.deadline_at>? AND q.deadline_at>?
+            """;
+    static final String OWNERSHIP_STATE = "CASE WHEN q.pool_type='PUBLIC' THEN 'PUBLIC' WHEN "
+            + ACTIVE_PRIVATE + " THEN 'PRIVATE_ACTIVE' ELSE 'PRIVATE_EXPIRED' END";
     public record Predicate(String sql, List<Object> args) { public Predicate { args=List.copyOf(args); } }
     public static Predicate compile(StoreScope scope) {
         return compile(scope,scope.access().grants());
