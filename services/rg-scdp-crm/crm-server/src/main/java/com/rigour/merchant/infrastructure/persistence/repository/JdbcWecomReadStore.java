@@ -38,6 +38,13 @@ public class JdbcWecomReadStore implements WecomReadStore {
         this.db=db;this.delta=delta;this.env=env;this.redact=redact;
         this.enabled=enabled;this.profile=profile;this.notes=notes;this.copy=copy;
     }
+    Set<String> customerScopes(String tenant) {
+        if(!redact) return Set.of();
+        return enabled.stream().filter(profile::contains).filter(d->d.startsWith(tenant+"/"))
+                .map(d->d.substring(tenant.length()+1)).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    }
+    boolean allowCopy(Lease lease) { return copy.contains(lease.domain()); }
+
     private static void require(boolean ok){
         if(!ok)throw new StateConflictException("企微授权已失效，请刷新");
     }
@@ -86,7 +93,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         require(b.expires()>System.currentTimeMillis());
     }
 
-    private record Lease(String tenant,String scope,String identityScope,UUID batch,long expires,boolean complete,
+    record Lease(String tenant,String scope,String identityScope,UUID batch,long expires,boolean complete,
                          Map<String,Employee> staff){
         String domain(){return tenant+"/"+scope;}
         boolean fresh(long now){
@@ -96,16 +103,19 @@ public class JdbcWecomReadStore implements WecomReadStore {
         }
     }
     private Map<String,Lease> leases(String tenant,long now){
+        return leases(tenant,now,true);
+    }
+    Map<String,Lease> leases(String tenant,long now,boolean lock){
         var leases=new LinkedHashMap<String,Lease>();
-        db.query("""
+        if(lock) db.query("""
                 SELECT f.scope_key FROM crm_wecom_fence f WHERE f.tenant_id=? AND f.paused=0 ORDER BY f.scope_key FOR SHARE
                 """,rs->{},tenant);
         db.query("""
-                SELECT h.scope_key,h.identity_scope,h.batch_id,h.expires_ms,h.complete,e.evidence
+                SELECT h.scope_key,h.identity_scope,h.batch_id,h.expires_ms,h.complete,e.evidence,e.employee_id,e.binding_revision
                 FROM crm_wecom_fence f JOIN crm_wecom_read_head h USING(tenant_id,scope_key,generation)
                 JOIN crm_wecom_read_employee e USING(tenant_id,scope_key)
-                WHERE f.tenant_id=? AND f.paused=0 AND h.expires_ms>? ORDER BY h.scope_key,e.employee_id FOR SHARE
-                """,rs->{
+                WHERE f.tenant_id=? AND f.paused=0 AND h.expires_ms>? ORDER BY h.scope_key,e.employee_id
+                """+(lock?" FOR SHARE":""),rs->{
                     String key=rs.getString(1);
                     if(!enabled.contains(tenant+"/"+key))return;
                     var lease=leases.get(key);
@@ -115,6 +125,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                         leases.put(key,lease);
                     }
                     var employee=JSON.readValue(rs.getString(6),Employee.class);
+                    if(!lock) require(employee.id().equals(rs.getString(7)) && employee.binding()==rs.getLong(8));
                     lease.staff().put(employee.id(),employee);
                 },tenant,now);
         return leases;
@@ -144,7 +155,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 a.employeeName(),a.departmentId(),a.permissions(),grants,a.personalLimitEnabled(),a.personalAreas());
         return new StoreScope(limited,s.catalog(),s.departmentMembers());
     }
-    private static boolean nationwide(StoreScope s){
+    static boolean nationwide(StoreScope s){
         return !s.access().personalLimitEnabled() && s.access().grants().stream().anyMatch(g->g.national() && "ALL".equals(g.ownerScope()));
     }
     static boolean managed(StoreScope s,Employee e){
@@ -154,10 +165,13 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 || "DEPARTMENT".equals(g.ownerScope()) && e.code()!=null && g.departmentIds().stream().anyMatch(id->
                 s.departmentMembers().getOrDefault(id+":"+g.descendants(),List.of()).contains(e.code())));
     }
-    private record Fact(String identity,String key,String external,String nickname,String avatar,String identityScope,
+    record Fact(String identity,String key,String external,String nickname,String avatar,String identityScope,
                         String employee,String name,String auth,long binding,boolean active,long added,long observed,
                         String source,String end,String version,byte[] ciphertext,String scope){}
     private Map<String,List<Fact>> facts(String t,Query q,boolean withNotes){
+        return facts(t,q,withNotes,true);
+    }
+    Map<String,List<Fact>> facts(String t,Query q,boolean withNotes,boolean lock){
         boolean people=!q.contacts().isEmpty();
         var args=new ArrayList<Object>();args.add(t);
         String source;
@@ -184,7 +198,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 "i.tenant_id=? "+(q.storeId()==null?"":"""
                 AND EXISTS(SELECT 1 FROM crm_store_contact c WHERE c.tenant_id=i.tenant_id AND c.contact_id=i.contact_id
                 AND c.store_id=? AND c.status_code='ACTIVE')
-                """)+" AND i.id")+" IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+") ORDER BY i.id,r.added_at DESC FOR SHARE",
+                """)+" AND i.id")+" IN ("+String.join(",",Collections.nCopies(ids.size(),"?"))+") ORDER BY i.id,r.added_at DESC"+(lock?" FOR SHARE":""),
                 rs->{
                     var list=found.computeIfAbsent(rs.getString(19),k->new ArrayList<>());
                     if(rs.getString(1)==null)return;
@@ -200,7 +214,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
         return s==null?null:java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\p{Nd}","•");
     }
-    private Follow follow(Lease l,Employee e,Fact f,boolean mine,Map<String,StoreScope> rights){
+    Follow follow(Lease l,Employee e,Fact f,boolean mine,Map<String,StoreScope> rights){
         String account=null;
         if(managed(rights.get("account"),e)){
             var bytes=RecordEnvelope.open(env.getRequiredProperty("WECOM_READ_ACCOUNT_KEY"),

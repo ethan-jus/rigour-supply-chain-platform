@@ -14,6 +14,7 @@ import org.junit.jupiter.api.*;
 import com.rigour.integration.api.v1.model.WecomDelta;
 import com.rigour.integration.api.v1.model.WecomRead;
 import com.rigour.merchant.api.v1.model.WecomScene;
+import com.rigour.merchant.api.v1.model.WecomCustomer;
 import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import com.rigour.shared.core.sync.RecordEnvelope;
 import static com.rigour.integration.api.v1.model.WecomSnapshot.hash;
@@ -280,5 +281,130 @@ class JdbcWecomStoreTest {
         assertThat(read.read(user,rights,q,false).items().getFirst().status()).isEqualTo("STALE");
         assertThat(db.queryForList("SELECT * FROM crm_wecom_read_employee WHERE tenant_id=?",f.tenant)).isEmpty();
         assertThat(db.queryForList("SELECT * FROM crm_wecom_read_audit WHERE tenant_id=?",f.tenant)).isNotEmpty();
+    }
+    private com.rigour.merchant.application.port.out.WecomCustomerStore.Access rights(String employee, boolean mine) {
+        var page=f.national("crm:wecom-customer:read",employee);
+        var base=f.national(mine?"crm:pool:private-read":"crm:store:manage",employee);
+        return new com.rigour.merchant.application.port.out.WecomCustomerStore.Access(page,base,
+                Map.of("identity",page,"status",page,"person",page,"copy",page,"notes",page));
+    }
+
+    private WecomCustomer.Query directoryQuery(boolean mine,String state,String keyword,int size){
+        return new WecomCustomer.Query(mine?"MINE":"ALL",keyword,null,state,null,null,null,null,size);
+    }
+
+    @Test void directoryScopesCurrentAndHistoricFactsByEmployee(){
+        var db=JdbcStorePoolStoreTest.jdbc;
+        var b=grant(1,false);
+        var fence=new JdbcWecomFence(db);
+        var domains=Set.of(b.domain());
+        var env=new org.springframework.mock.env.MockEnvironment().withProperty("WECOM_DETAIL_KEK_TEST",KEY)
+                .withProperty("WECOM_READ_ACCOUNT_KEY",KEY);
+        var delta=new JdbcWecomDeltaStore(db,fence,env,"TEST",Optional.empty());
+        var read=new JdbcWecomReadStore(db,delta,env,true,domains,domains,domains,domains);
+        var customers=new JdbcWecomCustomerStore(db,read);
+        var mine=rights("2",true);
+        var all=rights("1",false);
+        var q=directoryQuery(true,"ACTIVE",null,20);
+        long at=System.currentTimeMillis();
+        assertThat(customers.read(mine,q,null,null,at).total()).isNull();
+        sync("2",1,customer("first","BASELINE"));
+        sync("3",1,customer("first","BASELINE"));
+        var local=rows("2").items().getFirst().id();
+        fence.receive(new Notice(f.tenant,b.scope(),1,false));
+        db.update("UPDATE crm_wecom_relation SET auth_scope=?,binding_revision=1 WHERE tenant_id=?",b.scope(),f.tenant);
+        db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
+        var json=new tools.jackson.databind.ObjectMapper();
+        var context=json.writeValueAsString(List.of(f.tenant,b.scope(),hash(List.of("corp:app","first")),"2",now.minusSeconds(10).getEpochSecond()));
+        db.update("""
+                INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
+                FROM crm_wecom_relation WHERE tenant_id=? AND employee_id='2'
+                """,RecordEnvelope.seal(KEY,context,json.writeValueAsBytes(new WecomDelta.Notes("本人1234",null,null,null))),f.tenant);
+        read.renew(b);
+        var result=customers.read(mine,q,null,null,at);
+        assertThat(result.total()).isEqualTo(1L);
+        var row=result.items().getFirst();
+        assertThat(row.linkState()).isEqualTo("UNBOUND");
+        assertThat(row.myNoteSummary()).isEqualTo("本人••••");
+        assertThat(row.profile().externalUserId()).isNull();
+        assertThat(row.visibleFollowSummary()).hasSize(1);
+        var detail=customers.read(mine,q,local,null,at).items().getFirst();
+        assertThat(detail.profile().externalUserId()).isEqualTo("first");
+        assertThat(detail.followRows()).hasSize(1);
+        var both=directoryQuery(false,"ACTIVE",null,1);
+        var page=customers.read(all,both,local,null,at);
+        assertThat(page.total()).isEqualTo(1L);
+        assertThat(page.follows()).isEqualTo(2L);
+        assertThat(page.items().getFirst().myNoteSummary()).isNull();
+        assertThat(page.next()).isNotNull();
+        assertThat(customers.read(all,both,local,page.next(),at).items().getFirst().followRows()).hasSize(1);
+        legacyPerson(f.hangzhou("crm:store:visit-write","2"),local,"门店联系人");
+        db.update("UPDATE crm_store_ownership SET started_at=UTC_TIMESTAMP()-INTERVAL 1 HOUR,deadline_at=UTC_TIMESTAMP()+INTERVAL 2 HOUR WHERE tenant_id=?",f.tenant);
+        db.update("UPDATE crm_store_summary SET deadline_at=UTC_TIMESTAMP()+INTERVAL 2 HOUR WHERE tenant_id=?",f.tenant);
+        var linked=customers.read(mine,directoryQuery(true,"ACTIVE","星河",20),null,null,at);
+        assertThat(linked.persons()).isEqualTo(1L);
+        assertThat(linked.stores()).isEqualTo(1L);
+        assertThat(customers.read(rights("3",true),q,null,null,at).items().getFirst().linkState()).isEqualTo("RESTRICTED");
+        db.update("UPDATE crm_wecom_relation SET active=0,ended_at=observed_at,end_basis='SNAPSHOT_DELETE' WHERE tenant_id=? AND employee_id='2'",f.tenant);
+        assertThat(customers.read(mine,q,null,null,at).total()).isEqualTo(0L);
+        var history=customers.read(mine,directoryQuery(true,"ENDED",null,20),local,null,at).items().getFirst();
+        assertThat(history.profile()).isNull();
+        assertThat(history.contactRef()).isNull();
+        assertThat(history.followRows().getFirst().fields()).isNull();
+        assertThat(customers.read(all,both,null,null,at).total()).isEqualTo(1L);
+        db.update("UPDATE crm_wecom_relation SET end_basis='NEW_FOLLOW_INTERVAL' WHERE tenant_id=? AND active=0",f.tenant);
+        assertThat(customers.read(mine,directoryQuery(true,"ENDED",null,20),local,null,at).items()).isEmpty();
+        read.renew(grant(2,true));
+        assertThat(customers.read(mine,q,null,null,at).total()).isNull();
+        assertThatThrownBy(()->customers.recheck(f.tenant,result.batches())).isInstanceOf(StateConflictException.class);
+        db.update("UPDATE crm_wecom_read_head SET expires_ms=1 WHERE tenant_id=?",f.tenant);
+        assertThat(customers.read(mine,q,null,null,at).status()).isEqualTo("STALE");
+    }
+    @Test void customerDirectoryPagesByIdentityAcrossChunksAndRejectsCrossTenantAndUnknownDomains(){
+        var db=JdbcStorePoolStoreTest.jdbc;
+        var fence=new JdbcWecomFence(db);
+        var b=grant(1,false);
+        var domains=Set.of(b.domain());
+        var env=new org.springframework.mock.env.MockEnvironment();
+        var delta=new JdbcWecomDeltaStore(db,fence,env,"TEST",Optional.empty());
+        var read=new JdbcWecomReadStore(db,delta,env,true,domains,domains,Set.of(),Set.of());
+        var customers=new JdbcWecomCustomerStore(db,read);
+        var a=rights("2",true);
+        fence.receive(new Notice(f.tenant,b.scope(),1,false));
+        var q=directoryQuery(true,"ACTIVE",null,50);
+        read.renew(b);
+        assertThat(customers.read(a,q,null,null,System.currentTimeMillis()).total()).isEqualTo(0L);
+        db.update("""
+                INSERT INTO crm_wecom_identity(id,tenant_id,identity_key,display_name,created_at,identity_scope)
+                WITH RECURSIVE n AS (SELECT 1 i UNION ALL SELECT i+1 FROM n WHERE i<1000)
+                SELECT 90000000+i,?,SHA2(i,256),CONCAT('客户',i),UTC_TIMESTAMP(),'corp:app' FROM n
+                """,f.tenant);
+        db.update("""
+                INSERT INTO crm_wecom_relation(tenant_id,identity_id,scope_key,employee_id,employee_name,added_at,active,acquisition,
+                    observed_at,auth_scope,binding_revision)
+                SELECT tenant_id,id,?,'2','员工甲',UTC_TIMESTAMP(),1,0,UTC_TIMESTAMP(),?,1
+                FROM crm_wecom_identity WHERE tenant_id=?
+                """,JdbcWecomDeltaStore.hash("corp:app"),b.scope(),f.tenant);
+        var plan=db.queryForObject("""
+                EXPLAIN ANALYZE SELECT id FROM crm_wecom_identity WHERE tenant_id=? AND id>? ORDER BY id LIMIT 400
+                """,String.class,f.tenant,0L);
+        System.out.println("CUSTOMER PLAN "+plan);
+        var first=customers.read(a,q,null,null,System.currentTimeMillis());
+        var second=customers.read(a,q,null,first.next(),System.currentTimeMillis());
+        assertThat(first.total()).isEqualTo(1000L);
+        assertThat(first.revision()).isEqualTo(second.revision());
+        assertThat(first.items()).hasSize(50);
+        assertThat(second.items()).hasSize(50);
+        assertThat(first.items()).extracting(WecomCustomer.Row::identityId)
+                .doesNotContainAnyElementsOf(second.items().stream().map(WecomCustomer.Row::identityId).toList());
+        assertThat(first.items().getFirst().profile().displayId()).isEqualTo("待同步");
+        var otherTenant=new JdbcStorePoolStoreTest();otherTenant.tenant();
+        var scope=otherTenant.national("crm:wecom-customer:read","2");
+        var other=new com.rigour.merchant.application.port.out.WecomCustomerStore.Access(scope,scope,a.rights());
+        assertThat(customers.read(other,q,"90000001",null,System.currentTimeMillis()).items()).isEmpty();
+        db.update("UPDATE crm_wecom_identity SET identity_scope='other' WHERE tenant_id=? AND id=90000001",f.tenant);
+        assertThat(customers.read(a,q,"90000001",null,System.currentTimeMillis()).items()).isEmpty();
+        var mismatch=new WecomCustomer.Query("ALL",null,null,"ACTIVE","3",null,null,null,20);
+        assertThat(customers.read(rights("1",false),mismatch,null,null,System.currentTimeMillis()).items()).isEmpty();
     }
 }

@@ -226,7 +226,7 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
                         bin(actor.principalId()));
         UUID administratorRole = settings.protectedAdministratorRole(actor, null);
         List<AppAuthorizationRole> assigned = List.of();
-        if ((administratorRole == null || actions.contains("crm:person:read"))
+        if ((administratorRole == null || actions.stream().anyMatch(com.rigour.tenant.iam.domain.model.settings.AppScopeRules::explicitDirectory))
                 && actions.stream().anyMatch(context.permissions()::contains)) {
             assigned = roles.authorizationRoles(actor);
         }
@@ -245,7 +245,7 @@ public class JdbcAppAuthorizationStore implements AppAuthorizationStore {
         List<Clause> clauses = new ArrayList<>();
         // 仍先核验动作权限、租户和账号资格；管理员的数据范围随新功能自动生效。
         if (context.permissions().contains(action) && administratorRole != null
-                && !"crm:person:read".equals(action)) {
+                && !com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(action)) {
             String object =
                     com.rigour.tenant.iam.domain.model.settings.AppScopeRules.objectType(action);
             if (object != null)

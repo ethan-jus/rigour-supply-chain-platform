@@ -233,7 +233,7 @@ VALUES(?,?,?,'SUPPLY_BOOTSTRAP_ADMIN','供应链初始化管理员',TRUE)
                             bin(actor.principalId()),
                             bin(role));
                     for (Node node : seed) {
-                        if ("crm:person:read".equals(node.permissionCode())
+                        if (com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(node.permissionCode())
                                 || "supply.section.crm.people".equals(node.routeKey())) continue;
                         jdbc.update(
                                 "INSERT INTO"
@@ -602,10 +602,10 @@ SELECT r.id FROM iam_app_member m
         if (!protectedAdministrator(actor)) return explicitGrantIds(actor);
         // The directory is opt-in even for bootstrap administrators.
         var nodes = rows(actor);
-        var explicit = nodes.stream().anyMatch(n -> "crm:person:read".equals(n.permissionCode()))
+        var explicit = nodes.stream().anyMatch(n -> com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(n.permissionCode()))
                 ? explicitGrantIds(actor) : Set.<UUID>of();
         return nodes.stream()
-                .filter(n -> !"crm:person:read".equals(n.permissionCode()) || explicit.contains(n.id()))
+                .filter(n -> !com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(n.permissionCode()) || explicit.contains(n.id()))
                 .map(Node::id).collect(Collectors.toSet());
     }
 
