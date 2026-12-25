@@ -34,7 +34,7 @@ class WecomScopePermissionTest {
             var init=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").target("171").load();
             init.migrate();
             var migration=IamTestMigrations.configuration(ds).locations("classpath:db/bootstrap","classpath:db/migration").load();
-            assertThat(migration.migrate().migrationsExecuted).isEqualTo(11);
+            assertThat(migration.migrate().migrationsExecuted).isEqualTo(12);
             assertThat(AppScopeRules.objectType("crm:wecom-customer:read")).isEqualTo("CUSTOMER");
             assertThat(AppScopeRules.objectType("crm:person:read")).isEqualTo("CUSTOMER");
             migration.validate();
