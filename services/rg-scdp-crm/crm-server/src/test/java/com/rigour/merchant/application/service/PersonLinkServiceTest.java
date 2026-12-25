@@ -26,6 +26,48 @@ class PersonLinkServiceTest {
                 action,version,"2","E2","测试","1",Set.of(action),List.of(),false,List.of()),
                 new AdminDivisionCatalog("V1","fixture","test",List.of()),Map.of());
     }
+    @Test void noEmployeeCanReadWithoutAnyWriteGrantAndForeignTenantIsRejected(){
+        var cases=mock(ReviewCaseStore.class);
+        var audits=mock(StoreMatchStore.class);
+        var reviews=new ReviewCaseService(cases,audits,service,pools,Set.of());
+        var corrections=mock(CorrectionStore.class);
+        var correction=new CorrectionService(corrections,service,audits);
+        var flags=new HashSet<String>();
+        var matches=new StoreMatchService(audits,null,pools,new MockEnvironment(),flags);
+        var permissions=Set.of("crm:match:read","crm:match:case-read","crm:store:library-read","crm:pool:private-read",
+                "crm:store:wecom-status","crm:store:wecom-identity","crm:match:correct-preview");
+        when(pools.scope(anyString())).thenAnswer(call->{
+            String action=call.getArgument(0);
+            if(!permissions.contains(action))throw new AuthorizationDeniedException(action);
+            var grant=new com.rigour.tenant.iam.api.v1.model.StoreAccessView.Grant("ALL",List.of(),false,true,List.of());
+            return new StoreScope(new com.rigour.tenant.iam.api.v1.model.StoreAccessView(tenant.toString(),actor.toString(),
+                    action,1,null,null,null,null,permissions,List.of(grant),false,List.of()),
+                    new AdminDivisionCatalog("V1","fixture","test",List.of(
+                            new AdminDivisionCatalog.Node("610100","西安市","PREFECTURE","610000",null))),Map.of());
+        });
+        try(var auth=mockStatic(AuthorizationContext.class)){
+            auth.when(AuthorizationContext::requireCurrent).thenReturn(new CallerIdentity("TENANT",actor,tenant,actor,null,
+                    actor,0,0,0,Set.of(),permissions));
+            auth.when(()->AuthorizationContext.hasPermission(anyString())).thenAnswer(c->permissions.contains(c.getArgument(0)));
+            assertThat(service.list("1","ALL","FRIENDS",null,null).message()).contains("未绑定业务员工");
+            service.list("1","ALL","VISITS",null,null);
+            verify(store).options(argThat(r->r.readOnly()),eq("VISITS"),isNull(),isNull());
+            reviews.list("ALL",null,null,"ALL",1,20);
+            verify(cases).list(argThat(r->r.readOnly()),isNull(),isNull(),eq("ALL"),eq(1),eq(20),eq(false));
+            assertThat(reviews.list("MINE",null,null,"ALL",1,20).items()).isEmpty();
+            assertThat(reviews.list("SOURCE",null,"610100","ALL",1,20).status()).isEqualTo("DISABLED");
+            assertThat(matches.list("610100","ALL",1,20).status()).isEqualTo("DISABLED");
+            assertThatThrownBy(()->matches.list("330100","ALL",1,20)).isInstanceOf(AuthorizationDeniedException.class);
+            correction.list("1");
+            verify(corrections).list(argThat(r->r.readOnly()));
+            assertThatThrownBy(()->service.rights("1","ALL")).isInstanceOf(AuthorizationDeniedException.class);
+            assertThatThrownBy(()->reviews.export("ALL",null,null,"ALL")).isInstanceOf(AuthorizationDeniedException.class);
+            auth.when(AuthorizationContext::requireCurrent).thenReturn(new CallerIdentity("TENANT",actor,UUID.randomUUID(),actor,null,
+                    actor,0,0,0,Set.of(),permissions));
+            assertThatThrownBy(()->correction.list("1")).isInstanceOf(AuthorizationDeniedException.class);
+        }
+    }
+
     @Test void secondIamCheckAfterLiveVerificationAndNoLeaseOnlyFallback(){
         var cmd=new Command(UUID.randomUUID().toString(),"7","MINE","12",null,"a".repeat(64),null,null,null,"姓名","经理","本人已核实");
         var proof=new Check(tenant.toString(),"s","d",1,"2","h",1,"cmd",UUID.randomUUID(),System.currentTimeMillis()+20000);

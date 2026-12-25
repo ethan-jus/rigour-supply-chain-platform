@@ -1290,14 +1290,43 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     @Override
     public Coverage coverage(StoreScope scope,Query query,Set<String> typeCodes) {
-        return queryCache.read(scope.access().tenantId(), "coverage", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 30,
+        return queryCache.read(scope.access().tenantId(), "coverage:v2", java.util.Arrays.asList(scope.access(), scope.catalog().version(), scope.departmentMembers(), query, new java.util.TreeSet<>(typeCodes)), 30,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadCoverage(scope, query, typeCodes));
     }
 
     private Coverage loadCoverage(StoreScope scope,Query query,Set<String> typeCodes) {
         var f=filter(scope,query,false,typeCodes);
-        return jdbc.queryForObject("SELECT COUNT(*) AS total,COALESCE(SUM(q.pool_type='PUBLIC'),0) AS public_count,COALESCE(SUM(q.pool_type='PRIVATE'),0) AS private_count,COALESCE(SUM(q.cooperation_status='COOPERATED'),0) AS cooperated,COALESCE(SUM(q.valid_visit_count>0),0) AS visited,COALESCE(SUM(q.wecom_active_contact_count>0),0) AS connected,COALESCE(SUM(q.customer_tier='A'),0) AS a,COALESCE(SUM(q.customer_tier='B'),0) AS b,COALESCE(SUM(q.customer_tier='C'),0) AS c,COALESCE(SUM(q.customer_tier='UNRATED'),0) AS unrated,COALESCE(SUM(q.visit_data_status<>'COMPLETE'),0) AS unknown_visit,COALESCE(SUM(q.wecom_data_status<>'COMPLETE'),0) AS unknown_wecom"+FROM+" WHERE "+f.sql(),
-                (rs,n)->new Coverage(rs.getLong("total"),rs.getLong("public_count"),rs.getLong("private_count"),rs.getLong("cooperated"),rs.getLong("visited"),rs.getLong("connected"),rs.getLong("a"),rs.getLong("b"),rs.getLong("c"),rs.getLong("unrated"),rs.getLong("unknown_visit"),rs.getLong("unknown_wecom")),f.args().toArray());
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) total,SUM(q.pool_type='PUBLIC') public_count,SUM(q.pool_type='PRIVATE') private_count,
+                    SUM(q.cooperation_status='COOPERATED') cooperated,SUM(q.valid_visit_count>0) visited,
+                    SUM(q.wecom_active_contact_count>0) connected,SUM(q.customer_tier='A') a,SUM(q.customer_tier='B') b,
+                    SUM(q.customer_tier='C') c,SUM(q.customer_tier='UNRATED') unrated,
+                    SUM(q.visit_data_status='COMPLETE') visit_known,
+                    SUM(q.visit_data_status='COMPLETE' AND q.valid_visit_count>0) visit_positive,
+                    SUM(q.visit_data_status<>'UNKNOWN') visit_available,MAX(q.visit_synced_at) visit_at,
+                    SUM(q.wecom_data_status='COMPLETE') wecom_known,
+                    SUM(q.wecom_data_status='COMPLETE' AND q.wecom_active_contact_count>0) wecom_positive,
+                    SUM(q.wecom_data_status<>'UNKNOWN') wecom_available,MAX(q.wecom_synced_at) wecom_at,
+                    SUM(q.order_data_status='COMPLETE' AND q.cooperation_status IN ('NEVER','COOPERATED')) cooperation_known,
+                    SUM(q.order_data_status='COMPLETE' AND q.cooperation_status='COOPERATED') cooperation_positive,
+                    SUM(q.order_data_status<>'UNKNOWN') cooperation_available,MAX(q.order_synced_at) cooperation_at
+                """+FROM+" WHERE "+f.sql(), (rs,n)->{
+                    long total=rs.getLong("total");
+                    var visit=source(rs,"visit",total);
+                    var wecom=source(rs,"wecom",total);
+                    var cooperation=source(rs,"cooperation",total);
+                    return new Coverage(total,rs.getLong("public_count"),rs.getLong("private_count"),
+                            rs.getLong("cooperated"),rs.getLong("visited"),rs.getLong("connected"),rs.getLong("a"),
+                            rs.getLong("b"),rs.getLong("c"),rs.getLong("unrated"),visit.unknownCount(),wecom.unknownCount(),
+                            cooperation.unknownCount(),visit,wecom,cooperation);
+                },f.args().toArray());
+    }
+
+    private static CoverageSource source(java.sql.ResultSet rs,String name,long total) throws java.sql.SQLException {
+        long known=rs.getLong(name+"_known");
+        var at=rs.getTimestamp(name+"_at");
+        String status=rs.getLong(name+"_available")==0?"NOT_CONNECTED":known==total?"COMPLETE":"PARTIAL";
+        return new CoverageSource(status,rs.getLong(name+"_positive"),known,total-known,at==null?null:at.toInstant());
     }
 
     private Object mapKey(StoreScope scope,Filter filter,Object partition) {

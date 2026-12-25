@@ -28,6 +28,8 @@ public class JdbcStoreContactStore implements StoreContactStore {
     @Value("${crm.wecom.relation-redaction-enabled:false}") private boolean redactRelations;
     @Autowired private JdbcWecomRedactionFloor floor;
     boolean redacted(StoreScope s){
+        // Library-only readers use the separately scoped WeCom status and identity API.
+        if("crm:store:library-read".equals(s.access().action()) && !s.access().permissions().contains("crm:store:manage"))return true;
         if(!jdbc.queryForList("SELECT 1 FROM crm_wecom_read_floor WHERE tenant_id=? LIMIT 1",tenant(s)).isEmpty())return true;
         if(redactRelations)floor.activate(tenant(s));
         return redactRelations;
@@ -95,6 +97,7 @@ public class JdbcStoreContactStore implements StoreContactStore {
     void access(StoreScope s,String store,boolean write){
         var row=pools.detail(s,store);
         boolean manager="crm:store:manage".equals(s.access().action());
+        if(!write && "crm:store:library-read".equals(s.access().action()))return;
         if(!manager&&!"PRIVATE".equals(row.poolType()))throw new AuthorizationDeniedException("store-contact-private-access");
         if(write&&!manager&&(!Objects.equals(row.ownerEmployeeId(),s.access().employeeId())||s.access().employeeId()==null))throw new AuthorizationDeniedException("store-current-owner");
         if(write&&!manager&&row.deadlineAt()!=null&&!Instant.now().isBefore(row.deadlineAt()))throw new StateConflictException("当前归属已到期，请先刷新归属");

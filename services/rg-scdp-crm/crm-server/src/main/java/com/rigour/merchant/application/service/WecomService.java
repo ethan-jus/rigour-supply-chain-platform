@@ -23,8 +23,9 @@ public class WecomService {
     }
     public StoreSummary storeSummary(String id,String view){
         if(!id(id))bad("门店标识无效");
-        String action=switch(Objects.toString(view,"")){case "MINE"->"crm:pool:private-read";case "TEAM"->"crm:pool:team-read";case "ALL"->"crm:store:manage";default->throw new AuthorizationDeniedException("store-contact-private-access");};
-        return store.storeSummary(pools.scopeForStore(action,id),id);
+        if(!Set.of("ALL","TEAM","MINE").contains(Objects.toString(view,"")))
+            throw new AuthorizationDeniedException("store-contact-private-access");
+        return pools.contactRead(id,view,scope->store.storeSummary(scope,id));
     }
     public Summary summary(String view){
         var now=clock.instant();var from=now.atZone(ZoneId.of("Asia/Shanghai")).withDayOfMonth(1).toLocalDate().atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant();

@@ -205,52 +205,31 @@ class ScdpAdministratorAuthorizationTest {
         return user;
     }
 
-    @Test void directoryNeedsExplicitGrantAndNeverInheritsAutomaticNationalScope() {
+    @ParameterizedTest
+    @ValueSource(strings = {"crm:person:read","crm:wecom-customer:read","crm:store:source-read"})
+    void onlyBootstrapAdministratorInheritsCrmRead(String permission) {
+        jdbc.update("UPDATE iam_app_role SET role_code=IF(protected_role,'SUPPLY_BOOTSTRAP_ADMIN','SYS_ADMIN') WHERE tenant_id=?",
+                bin(admin.tenantId()));
         var node=UUID.randomUUID();
         jdbc.update("""
                 INSERT INTO iam_app_menu_node(tenant_id,application_id,id,resource_id,node_type,display_name)
-                SELECT ?,?,?,id,'PAGE','客户管理' FROM iam_resource WHERE permission_code='crm:person:read'
-                """,bin(admin.tenantId()),bin(app),bin(node));
-        assertThat(settings.permissions(admin)).doesNotContain("crm:person:read");
-        assertThat(authorization.proposed(admin,"crm:person:read").functionAllowed()).isFalse();
-        jdbc.update("INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id) VALUES(?,?,?,?)",
-                bin(admin.tenantId()),bin(app),bin(role),bin(node));
-        jdbc.update("UPDATE iam_app_settings SET version=version+1 WHERE tenant_id=?",bin(admin.tenantId()));
-        var granted=authorization.proposed(admin,"crm:person:read");
+                SELECT ?,?,?,id,resource_type,display_name FROM iam_resource WHERE permission_code=?
+                """,bin(admin.tenantId()),bin(app),bin(node),permission);
+        assertThat(settings.permissions(admin)).contains(permission);
+        assertThat(settings.permissions(ordinary)).doesNotContain(permission);
+        var granted=authorization.proposed(admin,permission);
         assertThat(granted.functionAllowed()).isTrue();
-        assertThat(granted.clauses()).isEmpty(); // no explicit CUSTOMER clause in this role fixture
-    }
-
-    @Test void wecomNeedsExplicitGrantAndNeverInheritsAutomaticNationalScope() {
-        var node=UUID.randomUUID();
+        assertThat(granted.employeeCode()).isNull();
         jdbc.update("""
-                INSERT INTO iam_app_menu_node(tenant_id,application_id,id,resource_id,node_type,display_name)
-                SELECT ?,?,?,id,'PAGE','企微客户' FROM iam_resource WHERE permission_code='crm:wecom-customer:read'
-                """,bin(admin.tenantId()),bin(app),bin(node));
-        assertThat(settings.permissions(admin)).doesNotContain("crm:wecom-customer:read");
-        assertThat(authorization.proposed(admin,"crm:wecom-customer:read").functionAllowed()).isFalse();
-        jdbc.update("INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id) VALUES(?,?,?,?)",
-                bin(admin.tenantId()),bin(app),bin(role),bin(node));
-        jdbc.update("UPDATE iam_app_settings SET version=version+1 WHERE tenant_id=?",bin(admin.tenantId()));
-        var granted=authorization.proposed(admin,"crm:wecom-customer:read");
-        assertThat(granted.functionAllowed()).isTrue();
-        assertThat(granted.clauses()).isEmpty(); // no explicit CUSTOMER clause in this role fixture
-    }
-
-    @Test void sourceNeedsExplicitGrantAndNeverInheritsAutomaticNationalScope() {
-        var node=UUID.randomUUID();
-        jdbc.update("""
-                INSERT INTO iam_app_menu_node(tenant_id,application_id,id,resource_id,node_type,display_name)
-                SELECT ?,?,?,id,'BUTTON','查看门店来源' FROM iam_resource WHERE permission_code='crm:store:source-read'
-                """,bin(admin.tenantId()),bin(app),bin(node));
-        assertThat(settings.permissions(admin)).doesNotContain("crm:store:source-read");
-        assertThat(authorization.proposed(admin,"crm:store:source-read").functionAllowed()).isFalse();
-        jdbc.update("INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id) VALUES(?,?,?,?)",
-                bin(admin.tenantId()),bin(app),bin(role),bin(node));
-        jdbc.update("UPDATE iam_app_settings SET version=version+1 WHERE tenant_id=?",bin(admin.tenantId()));
-        var granted=authorization.proposed(admin,"crm:store:source-read");
-        assertThat(granted.functionAllowed()).isTrue();
-        assertThat(granted.clauses()).isEmpty(); // no explicit CUSTOMER clause in this role fixture
+                INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id)
+                SELECT tenant_id,application_id,id,? FROM iam_app_role WHERE tenant_id=? AND role_code='SYS_ADMIN'
+                """,bin(node),bin(admin.tenantId()));
+        assertThat(settings.permissions(ordinary)).containsExactly(permission);
+        assertThat(settings.permissions(admin).stream().toList()).isSorted();
+        assertThat(granted.clauses()).singleElement().satisfies(c -> {
+            assertThat(c.objectType()).isEqualTo("CUSTOMER");
+            assertThat(c.scopeMode()).isEqualTo("ALL");
+        });
     }
 
     @Test void newFunctionsAreAutomaticForBuiltInAdministratorOnly() {

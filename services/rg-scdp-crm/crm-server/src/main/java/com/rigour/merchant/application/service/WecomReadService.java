@@ -62,7 +62,7 @@ public class WecomReadService {
         var ids=q.contacts().isEmpty()?q.identities():q.contacts();
         if(ids.size()>50 || ids.stream().anyMatch(v->!id(v)) || new HashSet<>(ids).size()!=ids.size())throw invalid();
         String action=switch(Objects.toString(q.view(),"")){
-            case "ALL"->"crm:store:manage";
+            case "ALL"->"crm:store:library-read";
             case "TEAM"->"crm:pool:team-read";
             case "MINE"->"crm:pool:private-read";
             default->throw invalid();

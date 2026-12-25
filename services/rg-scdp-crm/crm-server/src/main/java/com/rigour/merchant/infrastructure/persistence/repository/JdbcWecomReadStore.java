@@ -132,6 +132,9 @@ public class JdbcWecomReadStore implements WecomReadStore {
     }
     // Keep owner and geography on the same grant, even when an action has multiple grants.
     StoreScope restrict(StoreScope s,String store,boolean own){
+        return restrict(s,store,own,false);
+    }
+    StoreScope restrict(StoreScope s,String store,boolean own,boolean allowPublic){
         var a=s.access();
         var cols=new StringJoiner(",");
         var params=new ArrayList<Object>();
@@ -146,8 +149,8 @@ public class JdbcWecomReadStore implements WecomReadStore {
         var grants=new ArrayList<StoreAccessView.Grant>();
         db.query("SELECT "+cols+"""
                  FROM crm_store_summary q WHERE q.tenant_id=? AND q.store_id=?
-                AND q.admin_area_version=? AND q.record_status='ACTIVE' AND q.pool_type='PRIVATE'
-                """+(own?" AND q.owner_employee_id=?":"")+" FOR SHARE",rs->{
+                AND q.admin_area_version=? AND q.record_status='ACTIVE'
+                """+(allowPublic?"":" AND q.pool_type='PRIVATE'")+(own?" AND q.owner_employee_id=?":"")+" FOR SHARE",rs->{
                     for(int i=0;i<a.grants().size();i++)if(rs.getBoolean(i+1))grants.add(a.grants().get(i));
                 },params.toArray());
         if(grants.isEmpty())return null;
@@ -255,7 +258,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 uncertain=true;continue;
             }
             var e=l.staff().get(f.employee());
-            var viewer=l.staff().get(a.self());
+            var viewer=a.self()==null?null:l.staff().get(a.self());
             // Only a personal view requires the viewer to belong to this sales roster.
             // A management view must authorize the actual follower, including for status-only reads.
             if((a.mine() || viewer!=null) && blocked(viewer,f.key()) || blocked(e,f.key()) || f.binding()!=e.binding()

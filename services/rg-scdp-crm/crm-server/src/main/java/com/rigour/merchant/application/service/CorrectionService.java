@@ -60,7 +60,7 @@ public class CorrectionService {
         }
         return rights(storeId,actions.toArray(String[]::new));
     }
-    public List<Subject> list(String storeId){return audit(PREVIEW,null,()->store.list(rights(storeId)));}
+    public List<Subject> list(String storeId){return audit(PREVIEW,null,()->store.list(people.readRights(storeId,"ALL",PREVIEW)));}
     public Preview preview(Change c){
         return audit(PREVIEW,c==null?null:c.requestId(),()->{validate(c);return store.preview(original(c.store(),c.decision()),c);});
     }

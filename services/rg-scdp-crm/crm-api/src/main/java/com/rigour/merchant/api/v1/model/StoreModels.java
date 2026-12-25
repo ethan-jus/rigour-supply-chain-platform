@@ -143,7 +143,9 @@ public final class StoreModels {
             Instant startedAt, Instant endedAt, String endReason, Instant deadlineAt) {}
     public record Coverage(long total, long publicCount, long privateCount, long cooperatedCount,
             long visitedCount, long connectedCount, long tierA, long tierB, long tierC,
-            long unratedCount, long unknownVisitCount, long unknownWecomCount) {}
+            long unratedCount, long unknownVisitCount, long unknownWecomCount,
+            long unknownCooperationCount, CoverageSource visit, CoverageSource wecom, CoverageSource cooperation) {}
+    public record CoverageSource(String status,long knownPositive,long knownTotal,long unknownCount,Instant asOf) {}
 
     public record Transfer(String requestId,long revision,String targetCode) {}
     public record Offer(String id,String name,String address,long revision) {}

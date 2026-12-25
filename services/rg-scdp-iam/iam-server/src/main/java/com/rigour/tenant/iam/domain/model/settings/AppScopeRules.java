@@ -74,9 +74,4 @@ public final class AppScopeRules {
         if ("WAREHOUSE".equals(scope) && "NONE".equals(warehouse))
             throw new RequestValidationException("请配置仓库范围");
     }
-
-    public static boolean explicitDirectory(String action) {
-        return "crm:person:read".equals(action) || "crm:wecom-customer:read".equals(action)
-                || "crm:store:source-read".equals(action);
-    }
 }

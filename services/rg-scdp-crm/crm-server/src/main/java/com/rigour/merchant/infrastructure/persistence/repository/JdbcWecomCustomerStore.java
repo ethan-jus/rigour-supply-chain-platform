@@ -158,7 +158,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
         while(it.hasNext()){
             var l=it.next();
             if(!floors.contains(l.scope()) || l.identityScope()==null || l.identityScope().isBlank())throw changed();
-            var self=l.staff().get(a.self());
+            var self=a.self()==null?null:l.staff().get(a.self());
             if(mine && (self==null || !Objects.equals(self.code(),a.page().access().employeeCode())
                     || !self.employed() || !self.visible())){it.remove();continue;}
             scan.batches.put(l.scope(),l.batch());

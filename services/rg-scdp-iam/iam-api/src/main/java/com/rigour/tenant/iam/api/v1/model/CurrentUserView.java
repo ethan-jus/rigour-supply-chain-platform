@@ -16,6 +16,6 @@ public record CurrentUserView(
 ) {
     public CurrentUserView {
         roles = Set.copyOf(roles);
-        permissions = Set.copyOf(permissions);
+        permissions = java.util.Collections.unmodifiableSet(new java.util.TreeSet<>(permissions));
     }
 }

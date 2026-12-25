@@ -62,7 +62,7 @@ class StoreMatchServiceTest {
     }
     private StoreScope scope(String action,long version,String employee){
         return new StoreScope(new com.rigour.tenant.iam.api.v1.model.StoreAccessView(tenant.toString(),id.toString(),action,
-                version,employee,"E2","测试","1",Set.of(action),List.of(),false,List.of()),catalog,Map.of());
+                version,employee,"E2","测试","1",Set.of(action),List.of(new com.rigour.tenant.iam.api.v1.model.StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),catalog,Map.of());
     }
     @Test void requireExactServicePermissionSignatureTenantAndEnabledDomain(){
         var store=mock(StoreMatchStore.class);

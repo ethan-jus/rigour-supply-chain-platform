@@ -88,11 +88,44 @@ public class PersonLinkService {
         }
         return new Rights(store,view,scopes.getFirst(),List.copyOf(scopes));
     }
+    Rights readRights(String store,String view,String... extra){
+        require((id(store) || store==null && List.of(extra).contains("crm:match:case-read"))
+                && view!=null && Set.of("MINE","TEAM","ALL").contains(view));
+        var actions=new ArrayList<>(List.of(StorePoolService.action(view)));
+        actions.addAll(List.of(extra));
+        var scopes=readScopes(pools,actions);
+        var page=scopes.getFirst();
+        if("TEAM".equals(view))require(page.access().permissions().contains("crm:pool:private-read"));
+        return new Rights(store,view,page,scopes);
+    }
+
+    static List<StoreScope> readScopes(StorePoolService pools,List<String> actions){
+        var a=AuthorizationContext.requireCurrent();
+        require("TENANT".equals(a.principalScope()) && a.tenantId()!=null && a.userId()!=null);
+        var scopes=new ArrayList<StoreScope>();
+        for(String action:actions){
+            var scope=pools.scope(action);
+            var p=scope.access();
+            if(!action.equals(p.action()) || !p.permissions().contains(action)
+                    || !a.tenantId().toString().equals(p.tenantId()) || !a.userId().toString().equals(p.userId()))
+                throw new AuthorizationDeniedException(action);
+            if(!scopes.isEmpty())StoreDetailRead.samePrincipal(scopes.getFirst(),scope);
+            scopes.add(scope);
+        }
+        return List.copyOf(scopes);
+    }
+
     public Options list(String storeId,String view,String source,String cursor,String identity){
         return audit("PERSON_OPTIONS",null,()->{
             require("FRIENDS".equals(source) && (cursor==null || id(cursor)) && (identity==null || id(identity))
                     || "VISITS".equals(source) && identity==null && (cursor==null || cursor.matches("[a-f0-9-]{36}")));
-            return store.options(rights(storeId,view),source,cursor,identity);
+            var access=readRights(storeId,view,"crm:store:wecom-status","crm:store:wecom-identity");
+            if(access.writer().access().employeeId()==null && (access.mine() || "FRIENDS".equals(source))){
+                long now=System.currentTimeMillis();
+                return new Options(List.of(),null,now,now+25000,"FRIENDS".equals(source)?
+                        "未绑定业务员工，无法查看本人好友":"未绑定业务员工，暂无本人拜访");
+            }
+            return store.options(access,source,cursor,identity);
         });
     }
     public Confirmed confirm(Command c){

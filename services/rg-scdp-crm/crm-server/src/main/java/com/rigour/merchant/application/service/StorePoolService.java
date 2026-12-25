@@ -114,7 +114,7 @@ public class StorePoolService {
         var reviewer=references.access("crm:lead:review");
         if (reviewer.grants().stream().anyMatch(g -> "ALL".equals(g.ownerScope()) ||
                 ("DEPARTMENT".equals(g.ownerScope()) && !g.departmentIds().isEmpty()))) return context;
-        var permissions=new HashSet<>(context.permissions());
+        var permissions=new TreeSet<>(context.permissions());
         permissions.remove("crm:lead:review"); permissions.remove("crm:lead:revoke");
         return new Context(context.areaVersion(),context.scopeLabel(),context.national(),context.areas(),
                 permissions,context.employeeId(),context.emptyScopeReason());
@@ -225,13 +225,12 @@ public class StorePoolService {
     public StoreSources sources(String id,String view){
         if(!profileEnabled || !sourcesEnabled || !"ALL".equals(view))throw new AuthorizationDeniedException("store-not-visible");
         id(id);
-        new StoreDetailRead(store,this::scope,id,view,"crm:store:manage","crm:store:source-read").confirm();
+        new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read").confirm();
         return new StoreSources(id,"NOT_CONNECTED");
     }
     <T> T contactRead(String id,String view,java.util.function.Function<StoreScope,T> query){
         id(id);
-        String[] actions="ALL".equals(view)?new String[]{"crm:store:manage"}:new String[0];
-        return new StoreDetailRead(store,this::scope,id,view,actions).read(query);
+        return new StoreDetailRead(store,this::scope,id,view).read(query);
     }
     <T> T evidence(String id,java.util.function.Function<StoreScope,T> query){
         id(id);

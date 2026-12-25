@@ -34,8 +34,8 @@ final class ReviewCaseReader {
             LEFT JOIN crm_store_contact x ON x.tenant_id=c.tenant_id AND x.store_id=c.store_id AND x.contact_id=i.contact_id
                 AND x.status_code='ACTIVE'
             WHERE c.tenant_id=? AND c.kind='PERSON' AND m.record_status='ACTIVE' AND m.business_status<>'CLOSED'
-              AND (a.employee_id=? OR (a.employee_id IS NULL AND ?=0))
             """;
+    private static final String ASSIGNED=" AND (a.employee_id=? OR (a.employee_id IS NULL AND ?=0))";
     private static String safe(String s){
         return Objects.toString(s,"").replaceAll("[\\p{Cntrl}]|(?:\\p{Nd}[ -]*){5,}|\\S+@\\S+","***");
     }
@@ -58,18 +58,21 @@ final class ReviewCaseReader {
         if(CorrectionGuard.blocked(db,a.tenant(),identity,store,person,from))return null;
         if(!closed && !fp.equals(JdbcReviewDispatch.evidence(domain,key,display,Objects.toString(r.get("contact_id"),null),
                 store,name,address,from)))return null;
-        var option=people.review(at(a,store),identity,selection,closed);
+        var option=a.readOnly()?people.reviewRead(at(a,store),identity,selection,closed,
+                Objects.toString(r.get("employee_id"),null),city):people.review(at(a,store),identity,selection,closed);
         if(option==null || option.option().added()!=from || !source.equals(option.option().source()) || option.expires()<=System.currentTimeMillis())return null;
         String version=hash(Arrays.asList(a.tenant(),a.actor(),a.view(),id,rev,fp,option.option().version(),
                 r.get("employee_id"),r.get("route"),state,city));
+        boolean assignedElsewhere=r.get("employee_id")!=null &&
+                !r.get("employee_id").toString().equals(a.writer().access().employeeId());
         var card=new Card(id,store,city,safe(name),safe(address),mask(display),(String)r.get("reason"),state,
-                (String)r.get("route"),version,from,null,0,(String)r.get("parent_id"),
+                (String)r.get("route"),assignedElsewhere?null:version,from,null,0,(String)r.get("parent_id"),
                 option.option().linked(),safe((String)r.get("role_name")),option.expires());
         return new Entry(card,rev,identity,fp,source,domain,key,person,option.option(),
                 r.get("elapsed")==null?null:((Number)r.get("elapsed")).longValue(),((Number)r.get("delivered")).intValue()!=0);
     }
     Entry one(Rights a,UUID id){
-        var rows=db.queryForList(QUERY+" AND c.id=? FOR SHARE",a.tenant(),a.writer().access().employeeId(),a.mine(),id.toString());
+        var rows=db.queryForList(QUERY+ASSIGNED+" AND c.id=? FOR SHARE",a.tenant(),a.writer().access().employeeId(),a.mine(),id.toString());
         var entry=rows.size()==1?project(a,rows.getFirst(),"decide"):null;
         if(entry==null)throw new AuthorizationDeniedException(DECIDE);
         return entry;
@@ -77,8 +80,13 @@ final class ReviewCaseReader {
     Page list(Rights a,String store,String city,String state,int page,int size,boolean export){
         long until=System.currentTimeMillis()+25000;
         var entries=new ArrayList<Entry>();
-        var args=new ArrayList<Object>(List.of(a.tenant(),a.writer().access().employeeId(),a.mine()));
+        var args=new ArrayList<Object>(List.of(a.tenant()));
         String sql=QUERY;
+        if(!a.readOnly() || a.mine()){
+            sql+=ASSIGNED;
+            args.add(a.writer().access().employeeId());
+            args.add(a.mine());
+        }
         if(store!=null){sql+=" AND c.store_id=?";args.add(store);}
         if(city!=null){sql+=" AND c.city=?";args.add(city);}
         if("ACTIVE".equals(state))sql+=" AND c.state IN ('OPEN','HELD','OPERATIONS')";

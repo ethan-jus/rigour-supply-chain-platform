@@ -25,7 +25,11 @@ public final class StoreMatch {
     public record Candidate(String storeId,String name,String address,List<String> reasons,String version){}
     public record Row(String id,String state,String reason,Long fromMs,Long untilMs,
                       Integer orders,String version,List<Candidate> candidates){}
-    public record Page(String rule,String watermark,long total,List<Row> items){}
+    public record Page(String rule,String watermark,long total,List<Row> items,String status){
+        public Page(String rule,String watermark,long total,List<Row> items){
+            this(rule,watermark,total,items,watermark==null?"NO_BATCH":"READY");
+        }
+    }
     public static String digest(byte[] bytes){
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}
         catch(NoSuchAlgorithmException impossible){throw new IllegalStateException(impossible);}

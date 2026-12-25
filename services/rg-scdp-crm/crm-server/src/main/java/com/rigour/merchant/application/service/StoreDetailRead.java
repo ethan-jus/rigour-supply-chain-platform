@@ -78,7 +78,7 @@ final class StoreDetailRead {
         }
         return all;
     }
-    private static void samePrincipal(StoreScope left,StoreScope right){
+    static void samePrincipal(StoreScope left,StoreScope right){
         var a=left.access();var b=right.access();
         require(a.tenantId().equals(b.tenantId()) && a.userId().equals(b.userId()) &&
                 Objects.equals(a.employeeId(),b.employeeId()) && Objects.equals(a.employeeCode(),b.employeeCode()) &&
@@ -119,8 +119,7 @@ final class StoreDetailRead {
         if(!Set.of("MINE","ALL").contains(view))return false;
         boolean all="ALL".equals(view);
         if(all && !nationwide(base))return false;
-        var needed=new ArrayList<>(List.of("crm:store:wecom-status","crm:store:wecom-identity","crm:wecom-customer:read"));
-        if(all)needed.add("crm:store:manage");
+        var needed=List.of("crm:store:wecom-status","crm:store:wecom-identity","crm:wecom-customer:read");
         if(!base.access().permissions().containsAll(needed))return false;
         try{
             for(String action:needed){

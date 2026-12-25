@@ -90,8 +90,6 @@ public final class TenantAdminBootstrapCommand implements ApplicationRunner {
                    AND subscription.tenant_id=? AND subscription.status IN ('ACTIVE','SCHEDULED')
                    AND subscription.effective_from<=UTC_TIMESTAMP(6) AND subscription.effective_to>UTC_TIMESTAMP(6)
                  WHERE r.status='ACTIVE' AND r.deleted_at IS NULL
-                   AND r.resource_code NOT IN ('SUPPLY_CHAIN.SECTION.CRM.PEOPLE','SUPPLY_CHAIN.PAGE.CRM_PEOPLE','SUPPLY_CHAIN.PAGE.CRM_WECOM_CUSTOMERS',
-                       'SUPPLY_CHAIN.ACTION.CRM_STORE_SOURCE_READ')
                 """, tenantId, UuidBinaryCodec.encode(roleId), now, now, tenantId);
         jdbc.update("""
                 INSERT INTO iam_tenant_menu_config

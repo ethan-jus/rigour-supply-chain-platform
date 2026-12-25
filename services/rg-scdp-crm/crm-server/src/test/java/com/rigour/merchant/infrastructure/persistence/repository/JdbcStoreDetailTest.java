@@ -41,6 +41,55 @@ class JdbcStoreDetailTest {
         ReflectionTestUtils.setField(pools,"profileEnabled",true);
         ReflectionTestUtils.setField(pools,"sourcesEnabled",true);
     }
+    @Test void libraryAndSourceReadsNeedNoManagementOrEmployee(){
+        enable();
+        String source="crm:store:source-read";
+        rights(null,Set.of(LIBRARY,source),Set.of());
+        var contacts=new StoreContactService(pools,JdbcWecomStoreTest.contacts,java.time.Clock.systemUTC());
+        String other=f.create("330105","测试公海");
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=UTC_TIMESTAMP()-INTERVAL 1 DAY WHERE tenant_id=? AND store_id=?",f.tenant,id);
+        for(String store:List.of(id,other)){
+            assertThat(pools.sources(store,"ALL")).isNotNull();
+            assertThat(contacts.list(store,"ALL")).isEmpty();
+            var summary=new WecomService(pools,JdbcWecomStoreTest.wecom,java.time.Clock.systemUTC());
+            assertThat(summary.storeSummary(store,"ALL")).isNotNull();
+        }
+        rights("2",Set.of(LIBRARY,source),Set.of(source));
+        assertThatThrownBy(()->pools.sources(id,"ALL")).isInstanceOf(AuthorizationDeniedException.class);
+        verify(refs,never()).access(MANAGE);
+    }
+
+    @Test void coverageSeparatesUnknownRowsFromMeasuredZero(){
+        var scope=f.national("crm:coverage:read",null);
+        var query=f.query("COVERAGE","330100");
+        var store=JdbcStorePoolStoreTest.store;
+        var empty=store.coverage(scope,query,Set.of());
+        assertThat(empty.total()).isOne();
+        for(var source:List.of(empty.visit(),empty.wecom(),empty.cooperation())){
+            assertThat(source.status()).isEqualTo("NOT_CONNECTED");
+            assertThat(source.knownTotal()).isZero();
+            assertThat(source.unknownCount()).isOne();
+        }
+        jdbc.update("""
+                UPDATE crm_store_summary SET visit_data_status='COMPLETE',visit_synced_at=UTC_TIMESTAMP(),
+                wecom_data_status='COMPLETE',order_data_status='COMPLETE',valid_visit_count=1,
+                cooperation_status='COOPERATED' WHERE tenant_id=? AND store_id=?
+                """,f.tenant,id);
+        var complete=store.coverage(scope,query,Set.of());
+        assertThat(complete.wecom().status()).isEqualTo("COMPLETE");
+        assertThat(complete.visit().asOf()).isNotNull();
+        assertThat(complete.wecom().knownPositive()).isZero();
+        assertThat(complete.visit().knownPositive()).isOne();
+        assertThat(complete.cooperation().knownPositive()).isOne();
+        f.create("330105","测试未知");
+        var partial=store.coverage(scope,query,Set.of());
+        for(var source:List.of(partial.visit(),partial.wecom(),partial.cooperation())){
+            assertThat(source.status()).isEqualTo("PARTIAL");
+            assertThat(source.knownTotal()+source.unknownCount()).isEqualTo(partial.total());
+            assertThat(source.knownPositive()).isLessThanOrEqualTo(source.knownTotal());
+        }
+    }
+
     @Test void flagsAndReadOnlyProbes(){
         assertThatThrownBy(()->pools.profile(id,"ALL")).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->pools.sources(id,"ALL")).isInstanceOf(AuthorizationDeniedException.class);

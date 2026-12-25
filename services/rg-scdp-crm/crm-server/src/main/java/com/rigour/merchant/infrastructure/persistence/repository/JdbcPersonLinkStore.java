@@ -58,14 +58,15 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
     }
     private record Context(Rights rights,Shop shop,List<StoreScope> restricted){}
     private Context access(Rights a){
-        contacts.access(a.writer(),a.store(),true);
+        if(!a.readOnly())contacts.access(a.writer(),a.store(),true);
         var grants=new ArrayList<StoreScope>();
         for(var scope:a.scopes()){
-            var limited=read.restrict(scope,a.store(),a.mine());
+            var limited=read.restrict(scope,a.store(),a.mine(),a.readOnly() && "ALL".equals(a.view()));
             require(limited!=null);
             grants.add(limited);
         }
         var current=shop(a.tenant(),a.store());
+        if(a.readOnly())return new Context(a,current,grants);
         require(db.queryForList("""
                 SELECT o.id FROM crm_store_ownership o JOIN crm_store_summary q
                     ON q.tenant_id=o.tenant_id AND q.store_id=o.store_id AND q.current_ownership_id=o.id
@@ -86,10 +87,10 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
         var a=context.rights();
         var chosen=selection==null?null:inbox.find(a.tenant(),selection.toString(),replay);
         if(selection!=null && (chosen==null || !chosen.visit().store().equals(a.store()) || !identity.equals(chosen.identity())
-                || !inbox.eligible(chosen)))return null;
-        String employee=chosen==null?Objects.requireNonNullElse(originalEmployee,a.writer().access().employeeId()):chosen.visit().employee();
+                || !inbox.eligible(chosen,a.readOnly() && !a.mine())))return null;
+        String employee=chosen==null?(originalEmployee!=null?originalEmployee:a.writer().access().employeeId()):chosen.visit().employee();
         String source=chosen==null?Objects.requireNonNullElse(originalSource,"FRIENDS"):chosen.source();
-        if(!enabled(a.tenant(),context.shop(),source,"read") || a.mine() && !employee.equals(a.writer().access().employeeId()))return null;
+        if(employee==null || !enabled(a.tenant(),context.shop(),source,"read") || a.mine() && !employee.equals(a.writer().access().employeeId()))return null;
         var rows=db.query("""
                 SELECT i.identity_key,i.display_name,i.identity_scope,r.auth_scope,i.contact_id,r.employee_id,
                     f.generation,r.binding_revision,r.added_at,r.observation_version,i.observation_version,e.evidence,h.expires_ms,
@@ -126,6 +127,12 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
     record ReviewOption(Option option,long expires){}
     ReviewOption review(Rights rights,String identity,UUID selection,boolean replay){
         var e=evidence(access(rights),identity,selection,replay);
+        return e==null?null:new ReviewOption(e.option(),e.friend().expires());
+    }
+    ReviewOption reviewRead(Rights rights,String identity,UUID selection,boolean closed,String employee,String city){
+        var context=access(rights);
+        require(context.shop().city().equals(city));
+        var e=evidence(context,identity,selection,closed,employee,null);
         return e==null?null:new ReviewOption(e.option(),e.friend().expires());
     }
     Check correction(Rights rights,String identity,String employee,String source,long added,String digest){
@@ -191,6 +198,7 @@ public class JdbcPersonLinkStore implements PersonLinkStore {
     }
     private record Proof(Evidence evidence,String digest,String previous){}
     private Proof resolve(Rights a,Command c){
+        require(!a.readOnly());
         String digest=hash(List.of(a.tenant(),a.actor(),c));
         var prior=db.queryForList("""
                 SELECT command_hash,contact_id FROM crm_match_person_decision WHERE tenant_id=? AND request_id=?

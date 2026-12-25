@@ -11,7 +11,15 @@ public final class ReviewCase {
             String reason,String state,String route,String version,long fromMs,Long untilMs,Integer orders,
             String parent,boolean linked,String role,long expires){}
     public record Metrics(int groups,int delivered,int completed,Long medianMs,Long p90Ms){}
-    public record Page(List<Card> items,int total,Metrics metrics,long serverTime,long until){}
+    public record Page(List<Card> items,int total,Metrics metrics,long serverTime,long until,String status){
+        public Page(List<Card> items,int total,Metrics metrics,long serverTime,long until){
+            this(items,total,metrics,serverTime,until,"READY");
+        }
+        public static Page empty(String status){
+            long now=System.currentTimeMillis();
+            return new Page(List.of(),0,new Metrics(0,0,0,null,null),now,now+25000,status);
+        }
+    }
     public record ExportRow(String category,String city,String name,String address,String contact,String reason,
             long fromMs,Long untilMs,Integer orders){}
     public enum Action { CONFIRM,CHANGE_STORE,SPLIT,NOT_PERSON,DEFER,ESCALATE,CLAIM }

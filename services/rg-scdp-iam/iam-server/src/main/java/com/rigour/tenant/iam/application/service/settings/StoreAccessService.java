@@ -18,7 +18,7 @@ public class StoreAccessService {
 
     public StoreAccessSnapshot access(CallerIdentity caller, String action) {
         if (action == null || (action.startsWith("crm:store:source") && !"crm:store:source-read".equals(action))
-                || (!com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(action) && !action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export|correct-preview|correct|correct-replay)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
+                || (!Set.of("crm:person:read","crm:wecom-customer:read","crm:store:source-read").contains(action) && !action.matches("crm:match:(read|person-confirm|case-read|case-decide|batch-preview|batch-decide|case-export|correct-preview|correct|correct-replay)") && !action.matches("crm:(store|pool|lead|coverage):[a-z-]+")))
             throw new AuthorizationDeniedException("store-action");
         var decision=authorization.authorization(caller,action);
         if (decision==null || !action.equals(decision.action()) || !decision.permissions().contains(action)) throw new AuthorizationDeniedException("store-action");

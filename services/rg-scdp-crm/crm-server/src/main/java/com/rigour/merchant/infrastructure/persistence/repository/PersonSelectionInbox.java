@@ -72,27 +72,30 @@ final class PersonSelectionInbox {
                     r.getLong("added_ms"),r.getString("evidence")),tenant,id,replay);
         return rows.isEmpty()?null:rows.getFirst();
     }
-    boolean eligible(Selection s){
+    boolean eligible(Selection s){return eligible(s,false);}
+    boolean eligible(Selection s,boolean historicalRead){
         var v=s.visit();
         if(s.generation()<1 || s.binding()<1 || s.added()<=0 || s.accountHash()==null || v.cutoff()<=0)return false;
         var versions=db.query("""
                 SELECT r.added_at,r.observation_version,i.observation_version
                 FROM crm_visit v JOIN crm_store_summary q USING(tenant_id,store_id)
                 JOIN crm_store_ownership o ON o.tenant_id=v.tenant_id AND o.store_id=v.store_id AND o.id=v.ownership_id
-                    AND o.owner_employee_id=v.salesperson_id AND o.ended_at IS NULL AND o.hold_reason IS NULL
-                    AND o.deadline_at>UTC_TIMESTAMP(6) AND q.deadline_at>UTC_TIMESTAMP(6)
+                    AND o.owner_employee_id=v.salesperson_id
+                    AND (? OR (o.ended_at IS NULL AND o.hold_reason IS NULL
+                      AND o.deadline_at>UTC_TIMESTAMP(6) AND q.deadline_at>UTC_TIMESTAMP(6)
+                      AND q.current_ownership_id=v.ownership_id AND q.owner_employee_id=v.salesperson_id))
                 JOIN crm_wecom_identity i ON i.tenant_id=v.tenant_id AND i.id=?
                 JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id AND r.employee_id=?
                 JOIN crm_wecom_fence f ON f.tenant_id=r.tenant_id AND f.scope_key=r.auth_scope
                 WHERE v.tenant_id=? AND v.id=? AND v.capture_ref=? AND v.store_id=? AND v.salesperson_id=?
-                AND v.ownership_id=? AND q.current_ownership_id=v.ownership_id AND q.owner_employee_id=v.salesperson_id
+                AND v.ownership_id=?
                 AND q.record_status='ACTIVE' AND v.status_code IN ('IN_PROGRESS','SUBMITTED','EFFECTIVE')
                 AND COALESCE(v.review_source,'')<>'CANCELLED' AND i.identity_scope IS NOT NULL
                 AND f.paused=0 AND f.generation=? AND r.auth_scope=? AND r.binding_revision=? AND r.active=1
                 AND r.ended_at IS NULL AND r.added_at>=? AND r.added_at<TIMESTAMPADD(MICROSECOND,1000,?) FOR SHARE
                 """,(r,n)->hash(List.of(v,s.scope(),s.generation(),s.binding(),s.accountHash(),s.identity(),
                         r.getTimestamp(1).getTime(),r.getLong(2),r.getLong(3),Objects.toString(s.event(),""))),
-                s.identity(),v.employee(),v.tenant(),v.visit(),v.capture().toString(),v.store(),v.employee(),v.ownership(),
+                historicalRead,s.identity(),v.employee(),v.tenant(),v.visit(),v.capture().toString(),v.store(),v.employee(),v.ownership(),
                 s.generation(),s.scope(),s.binding(),new java.sql.Timestamp(s.added()),new java.sql.Timestamp(s.added()));
         return versions.size()==1 && s.evidence().equals(versions.getFirst());
     }

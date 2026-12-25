@@ -23,6 +23,83 @@ class StoreNavigationMigrationTest {
         }
     }
 
+    @Test void fiveGroupsPreserveExistingPagesAndCustomTabs() throws Exception {
+        String url=System.getenv("CRM_GROUPS_TEST_IAM");
+        if(url!=null && !url.matches("jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/people_test_[a-f0-9]+"))
+            throw new IllegalArgumentException("Only disposable local schemas");
+        try(var mysql=new MySQLContainer("mysql:8.4")){
+            if(url==null)mysql.start();
+            var source=url==null?new DriverManagerDataSource(mysql.getJdbcUrl(),mysql.getUsername(),mysql.getPassword())
+                    :new DriverManagerDataSource(url,"root","");
+            var fixture=new WecomNavigationMigrationTest();
+            var db=fixture.db=new JdbcTemplate(source);
+            assertThat(db.queryForList("SHOW TABLES")).isEmpty();
+            IamTestMigrations.configuration(source).locations("classpath:db/bootstrap","classpath:db/migration")
+                    .target("184").load().migrate();
+            var ok=fixture.createTenant("stock",ROOT,STORES);
+            var edited=fixture.createTenant("edited",ROOT,STORES);
+            for(var tenant:java.util.List.of(ok,edited)){
+                db.update("""
+                    UPDATE iam_app_menu_node n JOIN iam_resource r ON r.id=n.resource_id
+                    SET n.display_name=r.display_name,n.sort_order=r.sort_order WHERE n.tenant_id=?
+                    """,tenant);
+                for(int i=0;i<3;i++)db.update("""
+                    INSERT INTO iam_app_menu_node(tenant_id,application_id,id,parent_id,resource_id,node_type,display_name,sort_order)
+                    SELECT n.tenant_id,n.application_id,UUID_TO_BIN(UUID()),n.id,r.id,r.resource_type,r.display_name,r.sort_order
+                    FROM iam_app_menu_node n JOIN iam_resource r ON r.parent_id=n.resource_id
+                    WHERE n.tenant_id=? AND r.resource_type IN ('MENU','PAGE')
+                    AND NOT EXISTS(SELECT 1 FROM iam_app_menu_node x WHERE x.tenant_id=n.tenant_id AND x.resource_id=r.id)
+                    """,tenant);
+                db.update("UPDATE iam_app_menu_node SET version=2 WHERE tenant_id=? AND display_name='门店管理'",tenant);
+                db.update("""
+                    INSERT INTO iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id)
+                    SELECT r.tenant_id,r.application_id,r.id,n.id FROM iam_app_role r JOIN iam_app_menu_node n
+                    ON n.tenant_id=r.tenant_id AND n.application_id=r.application_id
+                    WHERE r.tenant_id=? AND n.node_type='PAGE' AND r.role_code='WORKER'
+                    """,tenant);
+            }
+            db.update("""
+                INSERT INTO iam_app_audit(id,tenant_id,application_id,actor_id,action_code,target_id,result,summary)
+                SELECT UUID_TO_BIN(UUID()),tenant_id,application_id,UUID_TO_BIN(UUID()),'MENU_UPDATE',BIN_TO_UUID(id),'SUCCESS','changed'
+                FROM iam_app_menu_node WHERE tenant_id=? AND display_name='门店管理'
+                """,edited);
+            db.update("UPDATE iam_app_menu_node SET visible=0 WHERE tenant_id=? AND display_name='合作门店'",edited);
+            db.update("UPDATE iam_app_menu_node SET display_name='本地业务区域' WHERE tenant_id=? AND display_name='业务地区'",edited);
+            db.update("""
+                INSERT INTO iam_app_menu_node(tenant_id,application_id,id,parent_id,node_type,display_name)
+                SELECT tenant_id,application_id,UUID_TO_BIN(UUID()),id,'MENU','自定义' FROM iam_app_menu_node
+                WHERE tenant_id=? AND display_name='订货客户'
+                """,edited);
+            String grants="SELECT CONCAT(HEX(tenant_id),HEX(role_id),HEX(menu_node_id)) FROM iam_app_role_grant ORDER BY 1";
+            var before=db.queryForList(grants,String.class);
+            var upgrade=IamTestMigrations.configuration(source).locations("classpath:db/bootstrap","classpath:db/migration")
+                    .target("185").load();
+            assertThat(upgrade.migrate().migrationsExecuted).isOne();
+            String groups="""
+                SELECT CONCAT(g.display_name,'/',GROUP_CONCAT(n.display_name ORDER BY n.sort_order)) FROM iam_app_menu_node n
+                JOIN iam_app_menu_node g ON g.tenant_id=n.tenant_id AND g.application_id=n.application_id AND g.id=n.parent_id
+                WHERE n.tenant_id=? AND n.node_type='PAGE' AND g.visible=1 GROUP BY g.id,g.display_name,g.sort_order ORDER BY g.sort_order
+                """;
+            assertThat(db.queryForList(groups,String.class,ok)).containsExactly("客户经营/客户管理,企微客户",
+                    "门店管理/全部门店,合作门店,公海门店,私海门店,门店提报","经营分析/门店覆盖","基础资料/客户类型",
+                    "订货资料（过渡）/订货客户档案（旧）,收货地址,订货客户归属地区（旧）");
+            String tabs="SELECT COUNT(*) FROM iam_app_menu_node WHERE tenant_id=? AND display_name IN ('门店名录','订货客户') AND visible=1";
+            assertThat(db.queryForObject(tabs,Integer.class,ok)).isZero();
+            assertThat(db.queryForObject(tabs,Integer.class,edited)).isEqualTo(2);
+            assertThat(db.queryForList(groups,String.class,edited)).contains("门店名录/门店管理,合作门店");
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM iam_app_menu_node WHERE tenant_id=? AND display_name='本地业务区域'",Integer.class,edited)).isOne();
+            var after=snapshot(db);
+            replay(source,"db/migration/V185__crm_menu_groups.sql");
+            assertThat(upgrade.migrate().migrationsExecuted).isZero();
+            assertThat(snapshot(db)).isEqualTo(after);
+            assertThat(db.queryForList(grants,String.class)).isEqualTo(before);
+            for(var tenant:java.util.List.of(ok,edited)){
+                assertThat(db.queryForObject("SELECT version FROM iam_app_settings WHERE tenant_id=?",Integer.class,tenant)).isEqualTo(8);
+                assertThat(db.queryForObject("SELECT policy_version FROM iam_tenant WHERE id=?",Integer.class,tenant)).isOne();
+            }
+        }
+    }
+
     @Test void sourceButtonIsExplicitOnlyAndAtomic() throws Exception {
         String url=System.getenv("STORE_DETAIL_TEST_IAM");
         if(url!=null && !url.matches("jdbc:mysql://127[.]0[.]0[.]1:[0-9]+/people_test_[a-f0-9]+"))

@@ -35,8 +35,10 @@ public class JdbcReviewCaseStore implements ReviewCaseStore {
     public Page sources(List<com.rigour.merchant.application.service.StoreScope> scopes,String city,int page,int size,boolean export){
         var t=scopes.getFirst().access().tenantId();
         var prefix=t+"/"+city+"/DINGHUOBAO/";
+        if(!flags.contains(prefix+"read") && !export)return Page.empty("DISABLED");
         if(!flags.contains(prefix+"read") || export && !flags.contains(prefix+"export"))throw new AuthorizationDeniedException(READ);
         var latest=new MatchPageReader(db,scopes.subList(2,scopes.size())).read(scopes.getFirst(),scopes.get(1),city,"ALL",1,Integer.MAX_VALUE);
+        if(latest.watermark()==null)return Page.empty(latest.status());
         var rows=latest.items().stream().filter(r->Set.of("REVIEW","UNMATCHED").contains(r.state())).toList();
         var cards=new ArrayList<Card>();
         for(var row:rows.stream().skip(export?0:(long)(page-1)*size).limit(export?Long.MAX_VALUE:size).toList()){

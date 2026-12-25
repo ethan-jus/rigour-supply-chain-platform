@@ -38,7 +38,11 @@ public final class PersonLink {
     }
     public record Option(String identity,UUID selection,String nickname,String source,long added,
             String version,boolean linked,String currentContact,String visit){}
-    public record Options(List<Option> items,String next,long serverTime,long until){}
+    public record Options(List<Option> items,String next,long serverTime,long until,String message){
+        public Options(List<Option> items,String next,long serverTime,long until){
+            this(items,next,serverTime,until,null);
+        }
+    }
     public record Command(String requestId,String storeId,String view,String identity,UUID selection,String version,
             String contactId,Long personRevision,Long relationRevision,String name,String role,String reason){
         @Override public String toString(){return "[person decision]";}

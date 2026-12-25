@@ -80,7 +80,7 @@ public class PersonDirectoryService {
     }
     private Rights rights(CallerIdentity actor, String view) {
         var page=scope(actor,READ,null);
-        String action="ALL".equals(view)?"crm:store:manage":StorePoolService.action(view);
+        String action=StorePoolService.action(view);
         require(page.access().permissions().contains(action));
         var base=scope(actor,action,page);
         if("MINE".equals(view)) require(base.access().employeeId()!=null);

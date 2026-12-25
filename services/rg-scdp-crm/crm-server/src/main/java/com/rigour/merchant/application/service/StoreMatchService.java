@@ -89,6 +89,14 @@ public class StoreMatchService {
             throw ex;
         }
     }
+    static void requireCity(List<StoreScope> scopes,String city){
+        var catalog=scopes.getFirst();
+        boolean permitted=catalog.nodes().keySet().stream().anyMatch(code->
+                catalog.ancestry(code).stream().anyMatch(n->city.equals(n.code()))
+                && scopes.stream().allMatch(s->s.permitsArea(code)));
+        if(!permitted)throw new AuthorizationDeniedException(READ);
+    }
+
     public Page list(String city,String state,int page,int size){
         var a=AuthorizationContext.requireCurrent();
         try{
@@ -97,14 +105,11 @@ public class StoreMatchService {
             require(city!=null && city.matches("[0-9]{6}") && state!=null &&
                     Set.of("ALL","RECOMMEND","REVIEW","UNMATCHED","STALE","REUSE").contains(state)
                     && page>=1 && page<=5000 && Set.of(20,50,100).contains(size));
-            var match=pools.scope(READ);
-            var library=pools.scope("crm:store:library-read");
-            if(!READ.equals(match.access().action()) || !"crm:store:library-read".equals(library.access().action())
-                    || !a.userId().toString().equals(match.access().userId()) || !a.userId().toString().equals(library.access().userId())
-                    || match.access().version()!=library.access().version() || match.access().employeeId()==null || !match.access().employeeId().equals(library.access().employeeId())
-                    || !a.tenantId().toString().equals(match.access().tenantId()) || !match.access().tenantId().equals(library.access().tenantId())
-                    || !match.catalog().version().equals(library.catalog().version()))throw new AuthorizationDeniedException(READ);
-            Page result=enabled(a.tenantId(),city,"read")?store.read(match,library,city,state,page,size):new Page(RULE,null,0,List.of());
+            var scopes=PersonLinkService.readScopes(pools,List.of(READ,"crm:store:library-read"));
+            var match=scopes.getFirst();
+            var library=scopes.getLast();
+            requireCity(scopes,city);
+            Page result=enabled(a.tenantId(),city,"read")?store.read(match,library,city,state,page,size):new Page(RULE,null,0,List.of(),"DISABLED");
             store.audit(a.tenantId(),a.userId(),READ,null,"READ");
             return result;
         }catch(RuntimeException ex){

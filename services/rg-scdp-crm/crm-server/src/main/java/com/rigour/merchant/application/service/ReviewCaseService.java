@@ -41,26 +41,21 @@ public class ReviewCaseService {
         require((storeId==null || number(storeId)) && (city==null || city.matches("[0-9]{6}"))
                 && Set.of("ACTIVE","ALL","CONFIRMED","PENDING","EXCLUDED","OPERATIONS").contains(state)
                 && page>0 && page<=5000 && size>0 && size<=100);
-        var scopes=export?new String[]{READ,EXPORT}:new String[]{READ};
-        return store.list(people.rights(storeId,view,scopes),storeId,city,state,page,size,export);
+        var rights=export?people.rights(storeId,view,READ,EXPORT):people.readRights(storeId,view,READ);
+        if(rights.mine() && rights.writer().access().employeeId()==null)return Page.empty("NO_EMPLOYEE");
+        return store.list(rights,storeId,city,state,page,size,export);
     }
     private Page sources(String city,int page,int size,boolean export){
         require(city!=null && city.matches("[0-9]{6}") && page>0 && page<=5000 && Set.of(20,50,100).contains(size));
         var a=AuthorizationContext.requireCurrent();
-        if(!sourceFlags.contains(a.tenantId()+"/"+city+"/DINGHUOBAO/read"))throw new AuthorizationDeniedException(READ);
-        var scopes=new ArrayList<StoreScope>();
         var actions=new ArrayList<>(List.of("crm:match:read","crm:store:library-read",READ));
         if(export)actions.add(EXPORT);
-        for(String action:actions){
-            var s=pools.scope(action);
-            var p=s.access();
-            if(!action.equals(p.action()) || !a.tenantId().toString().equals(p.tenantId())
-                    || !a.userId().toString().equals(p.userId()) || p.employeeId()==null
-                    || !scopes.isEmpty() && (scopes.getFirst().access().version()!=p.version()
-                        || !scopes.getFirst().access().employeeId().equals(p.employeeId())
-                        || !scopes.getFirst().catalog().version().equals(s.catalog().version())))
-                throw new AuthorizationDeniedException(READ);
-            scopes.add(s);
+        var scopes=PersonLinkService.readScopes(pools,actions);
+        StoreMatchService.requireCity(scopes,city);
+        if(export && scopes.getFirst().access().employeeId()==null)throw new AuthorizationDeniedException(EXPORT);
+        if(!sourceFlags.contains(a.tenantId()+"/"+city+"/DINGHUOBAO/read")){
+            if(export)throw new AuthorizationDeniedException(EXPORT);
+            return Page.empty("DISABLED");
         }
         return store.sources(scopes,city,page,size,export);
     }

@@ -339,6 +339,20 @@ class JdbcPersonLinkTest {
         assertThat(cards.replay(a,valid)).hasSize(2);
         assertThat(page(a).items()).allMatch(card->"HELD".equals(card.state()));
     }
+    @Test void unboundAdministratorAndTeamCanReadAssignedCardsButCannotDecide(){
+        openCase();
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=UTC_TIMESTAMP()-INTERVAL 1 DAY WHERE tenant_id=? AND store_id=?",f.tenant,fixture.store);
+        for(String view:List.of("ALL","TEAM")){
+            var reader=f.national(com.rigour.merchant.application.service.StorePoolService.action(view),null);
+            var a=new Rights(null,view,reader,List.of(reader,f.national(ReviewCase.READ,null)));
+            assertThat(page(a).items()).singleElement().satisfies(c->assertThat(c.version()).isNull());
+            var restricted=new Rights(null,view,reader,List.of(reader,f.hangzhou(ReviewCase.READ,"3")));
+            assertThat(page(restricted).items()).isEmpty();
+        }
+        assertThat(page(admin("2")).items()).isEmpty();
+        assertThat(count("crm_match_case_decision")).isZero();
+    }
+
     @Test void caseScopeAndSwitchesApplyIndependentlyToListExportAndAction(){
         openCase();
         var a=admin("2");

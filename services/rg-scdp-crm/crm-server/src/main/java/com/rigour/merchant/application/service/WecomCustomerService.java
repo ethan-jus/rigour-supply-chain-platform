@@ -97,7 +97,7 @@ public class WecomCustomerService {
     private Access rights(CallerIdentity actor,Query q){
         boolean all="ALL".equals(q.view());
         var page=scope(actor,READ,null,all);
-        var base=scope(actor,all?"crm:store:manage":"crm:pool:private-read",page,all);
+        var base=scope(actor,all?"crm:store:library-read":"crm:pool:private-read",page,all);
         if(!all) require(page.access().employeeId()!=null && page.access().employeeCode()!=null
                 && (q.employeeId()==null || q.employeeId().equals(page.access().employeeId())));
         var grants=new TreeMap<String,StoreScope>();

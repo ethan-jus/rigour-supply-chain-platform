@@ -233,8 +233,6 @@ VALUES(?,?,?,'SUPPLY_BOOTSTRAP_ADMIN','供应链初始化管理员',TRUE)
                             bin(actor.principalId()),
                             bin(role));
                     for (Node node : seed) {
-                        if (com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(node.permissionCode())
-                                || "supply.section.crm.people".equals(node.routeKey())) continue;
                         jdbc.update(
                                 "INSERT INTO"
                                     + " iam_app_role_grant(tenant_id,application_id,role_id,menu_node_id)"
@@ -434,9 +432,10 @@ SELECT resource_id,display_name_override,icon_key_override,sort_order_override,v
     }
 
     Set<String> grantedPermissions(Actor actor, Set<UUID> grants) {
-        return permissionNodes(actor).stream()
+        var permissions = permissionNodes(actor).stream()
                 .filter(n -> grants.contains(n.id()))
-                .map(Node::permissionCode).collect(Collectors.toUnmodifiableSet());
+                .map(Node::permissionCode).collect(Collectors.toCollection(java.util.TreeSet::new));
+        return java.util.Collections.unmodifiableSet(permissions);
     }
 
     public Set<UUID> enabledActionNodes(Actor actor, String action) {
@@ -600,13 +599,7 @@ SELECT r.id FROM iam_app_member m
 
     private Set<UUID> grantIds(Actor actor) {
         if (!protectedAdministrator(actor)) return explicitGrantIds(actor);
-        // The directory is opt-in even for bootstrap administrators.
-        var nodes = rows(actor);
-        var explicit = nodes.stream().anyMatch(n -> com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(n.permissionCode()))
-                ? explicitGrantIds(actor) : Set.<UUID>of();
-        return nodes.stream()
-                .filter(n -> !com.rigour.tenant.iam.domain.model.settings.AppScopeRules.explicitDirectory(n.permissionCode()) || explicit.contains(n.id()))
-                .map(Node::id).collect(Collectors.toSet());
+        return rows(actor).stream().map(Node::id).collect(Collectors.toSet());
     }
 
     private Set<UUID> explicitGrantIds(Actor actor) {
