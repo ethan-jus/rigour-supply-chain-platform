@@ -47,7 +47,7 @@ class JdbcStoreDetailTest {
         enable();
         for(String v:List.of("MINE","PUBLIC","TEAM","COOPERATED"))
             assertThatThrownBy(()->pools.sources(id,v)).isInstanceOf(AuthorizationDeniedException.class);
-        var row=pools.detail(id,"MINE");
+        var row=JdbcStorePoolStoreTest.store.detail(f.national("crm:pool:private-read","2"),id);
         f.inTx(()->{
             jdbc.execute("SET TRANSACTION READ ONLY");
             var profile=pools.profile(id,"MINE");
@@ -119,5 +119,147 @@ class JdbcStoreDetailTest {
             assertThat(pools.events(store,view)).isNotEmpty().allSatisfy(e->
                     assertThat(e).hasAllNullFieldsOrPropertiesExcept("type","occurredAt"));
         }
+    }
+    private static final String HISTORY="crm:store:history-read",LIBRARY="crm:store:library-read",
+            MANAGE="crm:store:manage",PRIVATE="crm:pool:private-read",TEAM="crm:pool:team-read";
+    private static final Set<String> MULTI=Set.of(HISTORY,LIBRARY,MANAGE,PRIVATE,TEAM);
+
+    private void rights(String employee,Set<String> permissions,Set<String> outside){
+        doAnswer(call->{
+            String action=call.getArgument(0);
+            assertThat(permissions).contains(action);
+            var a=f.national(action,employee).access();
+            var grants=outside.contains(action)?List.of(new StoreAccessView.Grant("ALL",List.of(),false,false,
+                    List.of(new StoreAccessView.Area(JdbcStorePoolStoreTest.VERSION,"320100")))):a.grants();
+            return new StoreAccessView(a.tenantId(),a.userId(),action,a.version(),employee,a.employeeCode(),
+                    a.employeeName(),a.departmentId(),permissions,grants,false,List.of());
+        }).when(refs).access(anyString());
+    }
+
+    private StoreWorkService work(StoreVisitStore visits){
+        return new StoreWorkService(pools,visits,null,lifecycle,java.time.Clock.systemUTC(),null,null,mock(SalesStoreHistory.class));
+    }
+
+    private JdbcStoreVisitStore visitStore(){
+        var pool=JdbcStorePoolStoreTest.store;
+        return new JdbcStoreVisitStore(jdbc,pool,new JdbcStoreLifecycleStore(jdbc,pool));
+    }
+
+    private String seedVisit(){
+        String capture=UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO crm_visit(id,tenant_id,store_id,ownership_id,salesperson_id,visited_at,accepted_at,checkin_accepted_at,
+                  checkin_longitude,checkin_latitude,checkin_coordinate_system,distance_meters,store_snapshot,validation_policy_version,
+                  request_id,created_at,updated_at,created_by,updated_by,capture_ref,status_code)
+                SELECT store_id,tenant_id,store_id,current_ownership_id,'2',NOW(),NOW(),NOW(),120,30,'GCJ02',0,'{}','TEST',
+                  ?,NOW(),NOW(),'test','test',?,'IN_PROGRESS' FROM crm_store_summary WHERE tenant_id=? AND store_id=?
+                """,UUID.randomUUID().toString(),capture,f.tenant,id);
+        return capture;
+    }
+
+    @Test void publicStoreWithVisitRejectsLibraryOnlyAndPublicOrCooperationHistory() throws Exception {
+        String capture=seedVisit();
+        var pool=JdbcStorePoolStoreTest.store;
+        var owner=f.hangzhou("crm:pool:release","2");
+        var row=pool.detail(owner,id);
+        f.inTx(()->{
+            pool.release(owner,id,new com.rigour.merchant.api.v1.model.StoreModels.Release(
+                    UUID.randomUUID().toString(),row.revision(),"退回公海"));
+            return null;
+        });
+        assertThat(pool.detail(f.national("crm:pool:public-read","3"),id).poolType()).isEqualTo("PUBLIC");
+        var visits=spy(visitStore());
+        var mvc=org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(
+                new com.rigour.merchant.api.StoreWorkController(work(visits)))
+                .setControllerAdvice(new com.rigour.shared.core.web.GlobalExceptionHandler()).build();
+        String url="/api/v1/crm/stores/"+id+"/visits/"+id+"/evidence-access";
+        for(var permissions:List.of(Set.of(HISTORY,LIBRARY),Set.of(HISTORY,"crm:pool:public-read"),
+                Set.of(HISTORY,"crm:store:cooperation-read"),Set.of(HISTORY,TEAM),Set.of(HISTORY,PRIVATE,TEAM))){
+            rights("3",permissions,Set.of());
+            var response=mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get(url))
+                    .andReturn().getResponse();
+            assertThat(response.getStatus()).isEqualTo(403);
+            assertThat(response.getContentAsString()).contains("IAM_FORBIDDEN").doesNotContain(capture);
+        }
+        verify(visits,never()).evidenceCapture(any(),anyString(),anyString());
+        verifyNoInteractions(lifecycle);
+    }
+
+    @Test void managementAndTeamCanMissWithoutMaskingValidTeamOrMine(){
+        var capture=seedVisit();
+        var service=work(visitStore());
+        // The store belongs to employee 2 in Hangzhou. The restricted grants cover Nanjing only.
+        rights("3",MULTI,Set.of(LIBRARY,MANAGE));
+        assertThat(service.evidenceAccess(id,id)).isEqualTo(capture);
+        verify(refs,times(2)).access(TEAM);
+        verify(refs,never()).access(PRIVATE);
+        clearInvocations(refs);
+        rights("2",MULTI,Set.of(MANAGE,TEAM));
+        assertThat(service.evidenceAccess(id,id)).isEqualTo(capture);
+        verify(refs,times(2)).access(PRIVATE);
+        rights("3",MULTI,Set.of(MANAGE,TEAM));
+        assertThatThrownBy(()->service.evidenceAccess(id,id)).isInstanceOf(AuthorizationDeniedException.class);
+        rights("2",MULTI,Set.of(HISTORY));
+        assertThatThrownBy(()->service.evidenceAccess(id,id)).isInstanceOf(AuthorizationDeniedException.class);
+        clearInvocations(refs);
+        rights("3",MULTI,Set.of());
+        assertThat(service.evidenceAccess(id,id)).isEqualTo(capture);
+        verify(refs,times(2)).access(MANAGE);
+        verify(refs,never()).access(TEAM);
+        verifyNoInteractions(lifecycle);
+    }
+
+    @Test void evidenceCannotCombineDifferentPolicyVersionsOrRestartAfterRevocation(){
+        rights("2",MULTI,Set.of());
+        var visits=mock(StoreVisitStore.class);
+        var service=work(visits);
+        var a=f.national(MANAGE,"2").access();
+        var changed=new StoreAccessView(a.tenantId(),a.userId(),MANAGE,a.version()+1,"2",a.employeeCode(),
+                a.employeeName(),a.departmentId(),MULTI,a.grants(),false,List.of());
+        doReturn(changed).when(refs).access(MANAGE);
+        assertThatThrownBy(()->service.evidenceAccess(id,id)).isInstanceOf(AuthorizationDeniedException.class);
+        verifyNoInteractions(visits);
+        rights("2",MULTI,Set.of());
+        when(visits.evidenceCapture(any(),eq(id),eq(id))).thenAnswer(call->{
+            doThrow(new AuthorizationDeniedException(MANAGE)).when(refs).access(MANAGE);
+            return "discarded";
+        });
+        assertThatThrownBy(()->service.evidenceAccess(id,id)).isInstanceOf(AuthorizationDeniedException.class);
+        verify(visits).evidenceCapture(any(),eq(id),eq(id));
+        verify(refs,never()).access(TEAM);
+        verify(refs,never()).access(PRIVATE);
+    }
+
+    @Test void evidenceDoesNotRetryAnotherViewAfterReadOrFailedRecheck(){
+        rights("2",MULTI,Set.of());
+        var visits=mock(StoreVisitStore.class);
+        when(visits.evidenceCapture(any(),eq(id),eq(id))).thenAnswer(call->{
+            jdbc.update("UPDATE crm_store_master SET revision=revision+1 WHERE tenant_id=? AND id=?",f.tenant,id);
+            return "discarded";
+        });
+        var service=work(visits);
+        assertThatThrownBy(()->service.evidenceAccess(id,id)).isInstanceOf(AuthorizationDeniedException.class);
+        verify(visits).evidenceCapture(any(),eq(id),eq(id));
+        verify(refs,never()).access(TEAM);
+        verify(refs,never()).access(PRIVATE);
+    }
+
+    @Test void mineRecordsAndContactsAreReadOnlyEvenWhenOverdue(){
+        enable();
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=DATE_SUB(NOW(),INTERVAL 1 DAY) WHERE tenant_id=? AND store_id=?",f.tenant,id);
+        var service=work(visitStore());
+        var contacts=new StoreContactService(pools,new JdbcStoreContactStore(jdbc,JdbcStorePoolStoreTest.store),java.time.Clock.systemUTC());
+        f.inTx(()->{
+            jdbc.execute("SET TRANSACTION READ ONLY");
+            assertThat(pools.profile(id,"MINE").storeId()).isEqualTo(id);
+            assertThatThrownBy(()->pools.sources(id,"MINE")).isInstanceOf(AuthorizationDeniedException.class);
+            assertThat(pools.sources(id,"ALL").status()).isEqualTo("NOT_CONNECTED");
+            assertThat(service.visits(id,"MINE")).isEmpty();
+            assertThat(pools.ownerships(id,"MINE")).isNotEmpty();
+            assertThat(pools.events(id,"MINE")).isNotEmpty();
+            assertThat(contacts.list(id,"MINE")).isEmpty();
+            return null;
+        });
+        verifyNoInteractions(lifecycle);
     }
 }

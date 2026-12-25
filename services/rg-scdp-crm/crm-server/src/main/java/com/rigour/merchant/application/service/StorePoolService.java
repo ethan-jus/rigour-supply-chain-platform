@@ -212,7 +212,10 @@ public class StorePoolService {
         var s=scope(action(view));
         if("TEAM".equals(view) && !s.access().permissions().contains("crm:pool:private-read"))
             throw new AuthorizationDeniedException("store-not-visible");
-        return store.detail(s,id);
+        var row=store.detail(s,id);
+        if("MINE".equals(view) && lifecycle.refreshIfDue(s.access().tenantId(),row))
+            return store.detail(s,id);
+        return row;
     }
     public StoreProfile profile(String id,String view){
         if(!profileEnabled)throw new AuthorizationDeniedException("store-not-visible");
@@ -229,6 +232,11 @@ public class StorePoolService {
         id(id);
         String[] actions="ALL".equals(view)?new String[]{"crm:store:manage"}:new String[0];
         return new StoreDetailRead(store,this::scope,id,view,actions).read(query);
+    }
+    <T> T evidence(String id,java.util.function.Function<StoreScope,T> query){
+        id(id);
+        // Select the scope before loading any evidence. A failed read or recheck is terminal.
+        return StoreDetailRead.evidence(store,this::scope,id).read(query);
     }
     <T> T history(String id,String view,java.util.function.Function<StoreScope,T> query){
         id(id);listView(view);

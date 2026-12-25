@@ -84,13 +84,7 @@ public class StoreWorkService {
     }
     public String evidenceAccess(String store,String visit){
         id(visit);
-        // The internal sales contract carries no view. A public/cooperation grant cannot open evidence.
-        var historyScope=scope(store,"crm:store:history-read");
-        var permissions=historyScope.access().permissions();
-        String view=permissions.contains("crm:store:library-read")?"ALL":
-                permissions.contains("crm:pool:private-read")?(permissions.contains("crm:pool:team-read")?"TEAM":"MINE"):null;
-        if(view==null)throw new com.rigour.shared.context.AuthorizationDeniedException("store-not-visible");
-        return pools.history(store,view,s->visits.evidenceCapture(s,store,visit));
+        return pools.evidence(store,s->visits.evidenceCapture(s,store,visit));
     }
     public Visit submit(String store,String visit,SubmitVisit c){
         id(visit);if(c==null)throw new RequestValidationException("提交参数不能为空");text(c.resultSummary(),2000,"拜访结果");

@@ -19,19 +19,56 @@ final class StoreDetailRead {
     private final StorePoolStore.Snapshot first;
 
     StoreDetailRead(StorePoolStore store,Function<String,StoreScope> resolve,String id,String view,String... extra){
+        this(store,resolve,id,view,null,extra);
+    }
+    private StoreDetailRead(StorePoolStore store,Function<String,StoreScope> resolve,String id,String view,
+                            Map<String,StoreScope> initial,String... extra){
         this.store=store;this.resolve=resolve;this.id=id;this.view=view;
         actions=new ArrayList<>(List.of(StorePoolService.action(view)));
         actions.addAll(List.of(extra));
-        scopes=resolveAll();
+        scopes=resolveAll(initial==null?resolve:initial::get);
         first=store.snapshot(id,view,scopes);
+    }
+    // Sales passes a store and a visit, not a view. Pin every candidate to the same
+    // history decision. TEAM uses the private page gate and the team's data grant.
+    static StoreDetailRead evidence(StorePoolStore store,Function<String,StoreScope> resolve,String id){
+        String historyAction="crm:store:history-read";
+        var history=resolve.apply(historyAction);
+        var permissions=history.access().permissions();
+        require(historyAction.equals(history.access().action()) && permissions.contains(historyAction)
+                && !history.access().grants().isEmpty());
+        for(String view:List.of("ALL","TEAM","MINE")){
+            String page=StorePoolService.action(view);
+            String gate="ALL".equals(view)?"crm:store:manage":"crm:pool:private-read";
+            if(!permissions.contains(page) || !permissions.contains(gate))continue;
+            String[] extra="ALL".equals(view)?new String[]{gate,historyAction}:new String[]{historyAction};
+            var candidate=new HashMap<String,StoreScope>();
+            candidate.put(historyAction,history);
+            try {
+                candidate.put(page,resolve.apply(page));
+                if("ALL".equals(view))candidate.put(gate,resolve.apply(gate));
+            } catch(AuthorizationDeniedException unavailable){
+                continue;
+            }
+            for(var scope:candidate.values()){
+                samePrincipal(history,scope);
+                require(scope.access().permissions().containsAll(List.of(page,gate,historyAction)));
+            }
+            try {
+                return new StoreDetailRead(store,resolve,id,view,candidate,extra);
+            } catch(AuthorizationDeniedException outsideScope){
+                // Only a denied initial probe permits trying the next eligible view.
+            }
+        }
+        throw new AuthorizationDeniedException("store-not-visible");
     }
     private static void require(boolean allowed){
         if(!allowed)throw new AuthorizationDeniedException("store-not-visible");
     }
-    private List<StoreScope> resolveAll(){
+    private List<StoreScope> resolveAll(Function<String,StoreScope> lookup){
         var all=new ArrayList<StoreScope>();
         for(String action:actions){
-            var scope=resolve.apply(action);
+            var scope=lookup.apply(action);
             var a=scope.access();
             require(action.equals(a.action()) && a.permissions().contains(action) && !a.grants().isEmpty());
             if("TEAM".equals(view))require(a.permissions().contains("crm:pool:private-read"));
@@ -48,7 +85,7 @@ final class StoreDetailRead {
                 a.version()==b.version() && left.catalog().version().equals(right.catalog().version()));
     }
     void confirm(){
-        var current=resolveAll();
+        var current=resolveAll(resolve);
         for(int i=0;i<scopes.size();i++){
             var a=scopes.get(i);var b=current.get(i);
             samePrincipal(a,b);

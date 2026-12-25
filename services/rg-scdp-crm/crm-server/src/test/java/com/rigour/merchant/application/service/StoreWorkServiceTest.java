@@ -88,7 +88,7 @@ class StoreWorkServiceTest {
     }
     @Test void evidenceReadMustPassStoreScopeBeforeReadingCapture(){
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);
-        when(pools.scopeForStore("crm:store:history-read","123")).thenThrow(new AuthorizationDeniedException("store-area"));
+        when(pools.evidence(eq("123"),any())).thenThrow(new AuthorizationDeniedException("store-area"));
         var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),Clock.systemUTC(),mock(StoreVisitPolicyStore.class),mock(com.rigour.merchant.application.port.out.StoreRecordingPlaybackCheck.class),mock(com.rigour.merchant.application.port.out.SalesStoreHistory.class));
         assertThatThrownBy(()->service.evidenceAccess("123","456")).isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(visits);
