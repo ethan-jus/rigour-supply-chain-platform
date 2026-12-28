@@ -203,7 +203,16 @@ class RegionalDisplayTest {
             when(admin.tenantId()).thenReturn(TENANT);
             when(admin.userId()).thenReturn(UUID.randomUUID());
             context.when(AuthorizationContext::requireCurrent).thenReturn(admin);
-            assertThat(service.report(null,LocalDate.parse("2026-12-22")).counts().national()).isOne();
+            ready();
+            db.update("INSERT INTO bi_sales_order_fact(tenant_id,order_date,region_name,order_status_code,payable_amount,deleted) VALUES (?,?,?, 'SUBMITTED',10,0)",
+                    TENANT.toString(), Timestamp.from(NOW), "西安");
+            var result = service.report(null,LocalDate.parse("2026-12-22"));
+            assertThat(result.counts().national()).isOne();
+            assertThat(result.quality().ordersIncomplete()).isTrue();
+            assertThat(result.quality().paymentsIncomplete()).isFalse();
+            assertThat(result.quality().syncedAt()).isNotNull();
+            assertThat(service.report(LocalDate.parse("2026-12-01"),LocalDate.parse("2026-12-21"))
+                    .quality().ordersIncomplete()).isFalse();
             verifyNoInteractions(refresh);
             assertThat(service.save(new Plan(1,plan.groups(),Map.of()))).isTrue();
             verify(refresh).requireRefreshAuthority();
@@ -373,6 +382,19 @@ class RegionalDisplayTest {
             assertThat(view.leaders()[0]).containsExactly(0);
             assertThat(view.heights()[0][1]).isZero();
         }
+    }
+
+    @Test void testAccountExclusionRequiresMatchingTenantCodeAndName() {
+        ready();
+        db.update("UPDATE bi_source_hr_hr_employee SET employee_name='测试打卡号' WHERE id=10");
+        for (var code : List.of("E10", "E1", "")) {
+            var feed = new RegionalSource.Snapshot(TENANT, NOW.getEpochSecond(), List.of(), code);
+            when(upstream.snapshot(TENANT)).thenReturn(Optional.of(feed));
+            assertThat(service.read(DEVICE,"month",null,null).totalSales()).isEqualTo(code.equals("E10") ? 10 : 11);
+        }
+        when(upstream.snapshot(TENANT)).thenReturn(Optional.of(new RegionalSource.Snapshot(
+                UUID.randomUUID(), NOW.getEpochSecond(), List.of(), "E10")));
+        assertThat(service.read(DEVICE,"month",null,null).totalSales()).isEqualTo(11);
     }
 
     @Test void hrSnapshotDeduplicatesAcrossUsersCitiesAndGroupsAndRejectsForeignStaleOrMovedRows() {

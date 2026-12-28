@@ -14,7 +14,12 @@ public class RegionalCoverage {
     public record Directory(Map<String,String> cities, Map<String,String> departments, Map<String,String> parents,
                             Map<String,List<String>> parentDepartments, List<String> tradingDepartments, List<Member> members,
                             List<String> unmatched) {}
-    public record Report(Plan plan, Directory directory, boolean configured, Counts counts) {}
+    public record Quality(java.time.Instant syncedAt, boolean ordersIncomplete, boolean paymentsIncomplete) {}
+    public record Report(Plan plan, Directory directory, boolean configured, Counts counts, Quality quality) {
+        Report(Plan plan, Directory directory, boolean configured, Counts counts) {
+            this(plan, directory, configured, counts, null);
+        }
+    }
     public record Caption(String name, String leader, List<String> cities) {}
 
     private final RegionalDisplayStore store;
@@ -133,16 +138,25 @@ public class RegionalCoverage {
         return manual==plan.assignments().size();
     }
 
+    private List<Staff> sales(UUID tenant, Optional<RegionalSource.Snapshot> feed) {
+        var staff = store.staff(tenant.toString());
+        String testCode = feed.filter(f -> tenant.equals(f.tenant())).map(RegionalSource.Snapshot::excludedTestCode)
+                .filter(code -> !code.isBlank()).orElse(null);
+        if (testCode == null) return staff;
+        return staff.stream().filter(s -> !(testCode.equals(s.code()) && "测试打卡号".equals(s.name()))).toList();
+    }
+
     public boolean save(UUID tenant, String actor, Plan plan) {
         organization.refreshOrganization(tenant);
         String id=tenant.toString();
-        return valid(plan,directory(tenant,store.staff(id))) && store.save(id,actor,plan,clock.instant());
+        return valid(plan,directory(tenant,sales(tenant,source.snapshot(tenant)))) && store.save(id,actor,plan,clock.instant());
     }
 
     public Report report(String tenant, java.time.Instant start, java.time.Instant end) {
         UUID id=UUID.fromString(tenant);
         organization.refreshOrganization(id);
-        var staff=store.staff(tenant);
+        var feed=source.snapshot(id);
+        var staff=sales(id,feed);
         var directory=directory(id,staff);
         var plan=store.plan(tenant);
         if (!valid(plan,directory)) return new Report(plan,directory,false,Counts.waiting());
@@ -160,7 +174,6 @@ public class RegionalCoverage {
         if (!sellers.isEmpty()) {
             try {
                 var request=new Request(sellers,start,end);
-                var feed=source.snapshot(id);
                 var result=feed.isPresent() ? WecomPeople.counts(id,feed.get(),request,clock) : source.reach(id,request);
                 if (result!=null && result.observedAt()!=null && result.expiresAt()!=null && result.expiresAt()>clock.millis())
                     counts=includeVacancies(result,directory,sellers.values());

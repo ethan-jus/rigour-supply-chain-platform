@@ -41,8 +41,30 @@ public class RegionalDisplayService {
         var today=LocalDate.now(clock.withZone(ZONE));
         if (to==null || to.isAfter(today) || to.getYear()<1001 || from!=null && (from.getYear()<1001 || from.isAfter(to)))
             throw new IllegalArgumentException("请选择有效的统计日期");
-        return coverage.report(AuthorizationContext.requireCurrent().tenantId().toString(),
-                from==null?null:from.atStartOfDay(ZONE).toInstant(),to.plusDays(1).atStartOfDay(ZONE).toInstant());
+        String tenant = AuthorizationContext.requireCurrent().tenantId().toString();
+        Instant end = to.plusDays(1).atStartOfDay(ZONE).toInstant();
+        var report = coverage.report(tenant, from == null ? null : from.atStartOfDay(ZONE).toInstant(), end);
+        if (!report.configured()) return report;
+        LocalDate first = from != null ? from : Optional.ofNullable(store.firstEvent(tenant))
+                .map(i -> i.atZone(ZONE).toLocalDate()).orElse(to);
+        var totals = store.totals(tenant, first.atStartOfDay(ZONE).toInstant(), end,
+                regions(report, RegionalCoverage.captions(report)));
+        var quality = new Quality(store.syncedAt(tenant), totals.incomplete()[1], totals.incomplete()[3]);
+        return new Report(report.plan(), report.directory(), true, report.counts(), quality);
+    }
+
+    private static List<Set<String>> regions(Report report, List<Caption> captions) {
+        List<Set<String>> regions=new ArrayList<>();
+        var departments=report.directory().tradingDepartments();
+        for (var caption:captions) {
+            var names=new HashSet<>(caption.cities());
+            for (var dep:departments) {
+                var parts=List.of(dep.replace("市","").replace("战区","").split("[/／]"));
+                if (names.containsAll(parts)) names.add(dep);
+            }
+            regions.add(names);
+        }
+        return regions;
     }
 
     public boolean save(Plan plan) {
@@ -123,22 +145,12 @@ public class RegionalDisplayService {
                 end.plusDays(1).atStartOfDay(ZONE).toInstant());
         if (!report.configured()) return Display.status("CONFIGURE");
         var captions=RegionalCoverage.captions(report);
-        List<Set<String>> regions=new ArrayList<>();
-        var departments=report.directory().tradingDepartments();
-        for (var caption:captions) {
-            var names=new HashSet<>(caption.cities());
-            for (var dep:departments) {
-                var parts=List.of(dep.replace("市","").replace("战区","").split("[/／]"));
-                if (names.containsAll(parts)) names.add(dep);
-            }
-            regions.add(names);
-        }
         if ("all".equals(period) && report.counts().firstAdded()!=null) {
             var first=report.counts().firstAdded().atZone(ZONE).toLocalDate();
             if (first.isBefore(start)) start=first;
         }
         var totals = store.totals(tenant, start.atStartOfDay(ZONE).toInstant(),
-                end.plusDays(1).atStartOfDay(ZONE).toInstant(),regions);
+                end.plusDays(1).atStartOfDay(ZONE).toInstant(),regions(report,captions));
         var metrics = totals.metrics();
         var counts=report.counts();
         boolean complete=counts.national()!=null && counts.observedAt()!=null

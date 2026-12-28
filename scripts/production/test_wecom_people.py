@@ -51,6 +51,18 @@ class PeopleTest(unittest.TestCase):
             return {'external_contact_list': []}
         self.assertEqual(sync.contacts(get, 'a'), {})
 
+    @patch.dict(os.environ, WECOM_TEST_EMPLOYEE_CODE='T', WECOM_AGENT_ID='1')
+    @patch.object(sync, 'contacts', return_value={})
+    def test_only_designated_test_record_is_excluded(self, _):
+        other = ['8', 'T', '测试打卡号', '', '8', '深圳市', 1]
+        for code, name, skip in [('T', '测试打卡号', True), ('T', '张四', False), ('R', '测试打卡号', False)]:
+            other[1:3] = code, name
+            with patch.object(sync, 'staff', return_value=[self.row, other]), patch.object(
+                    sync, 'match', wraps=sync.match) as matcher:
+                result = sync.collect(self.api(), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+                self.assertEqual(result.get('excludedTestCode'), 'T' if skip else None)
+                self.assertEqual(len(matcher.call_args.args[0]), 1 if skip else 2)
+
     def test_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'people.json'

@@ -172,14 +172,19 @@ def contacts(get, uid):
 def collect(get, tenant):
     observed = int(time.time())
     rows = staff(tenant)
-    roster = match(rows, get)
+    # 只排除本企业明确指定的测试账号。工号复用或名称变化时不误排正式员工。
+    test_code = os.environ.get('WECOM_TEST_EMPLOYEE_CODE')
+    excluded = [r for r in rows if test_code and r[1] == test_code and r[2] == '测试打卡号']
+    require(len(excluded) <= 1, 'ambiguous test account')
+    sales = [r for r in rows if r not in excluded]
+    roster = match(sales, get)
     require(roster, 'no verified sales')
     indices = {}
     sellers = []
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=3) as pool:
         tasks = {eid: pool.submit(contacts, get, uid) for eid, uid in roster.items()}
-        for eid, code, _, _, did, _, _ in rows:
+        for eid, code, _, _, did, _, _ in sales:
             if eid not in roster:
                 continue
             days = collections.defaultdict(list)
@@ -195,7 +200,10 @@ def collect(get, tenant):
         fetch_child=1)['userlist'] if u['status'] == 1}
     follow = {v.casefold() for v in get('externalcontact/get_follow_user_list')['follow_user']}
     require({uid.casefold() for uid in roster.values()} <= active & follow, 'authorization changed')
-    return dict(tenant=str(uuid.UUID(tenant)), observed=observed, sellers=sellers)
+    result = dict(tenant=str(uuid.UUID(tenant)), observed=observed, sellers=sellers)
+    if excluded:
+        result['excludedTestCode'] = test_code
+    return result
 
 def publish(snapshot, path):
     with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as out:
