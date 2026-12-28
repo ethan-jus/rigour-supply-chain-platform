@@ -49,9 +49,8 @@ class RegionalDisplayTest {
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V38__regional_display.sql")).execute(source);
         db = new JdbcTemplate(source);
         db.execute("CREATE TABLE bi_etl_checkpoint(tenant_id varchar,source_code varchar,last_success_time timestamp)");
-        db.execute("CREATE TABLE bi_sales_order_fact(tenant_id varchar,customer_id bigint,order_date timestamp,region_name varchar,order_status_code varchar,payable_amount decimal(24,6),deleted int)");
+        db.execute("CREATE TABLE bi_sales_order_fact(tenant_id varchar,order_id bigint auto_increment primary key,customer_code varchar,order_date timestamp,region_name varchar,order_status_code varchar,payable_amount decimal(24,6),deleted int)");
         db.execute("CREATE TABLE bi_sales_payment_fact(tenant_id varchar,payment_time timestamp,region_name varchar,paid_amount decimal(24,6),deleted int)");
-        db.execute("CREATE TABLE bi_customer_dim(tenant_id varchar,customer_id bigint,deleted int)");
         store = new JdbcRegionalDisplayStore(source);
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V39__regional_groups.sql")).execute(source);
         db.execute("CREATE TABLE bi_sales_contact_city_dim(tenant_id varchar,department_id bigint,city_name varchar,region_code varchar,department_path varchar)");
@@ -94,16 +93,15 @@ class RegionalDisplayTest {
         assertThat(service.read(DEVICE,"other",null,null).state()).isEqualTo("INVALID");
     }
 
-    @Test void usesWecomAndDistinctOrderingCustomerFilesPerArea() {
+    @Test void usesWecomAndDistinctOrderingCodesPerPeriod() {
         ready();
         var midnight = Timestamp.from(Instant.parse("2026-11-30T16:00:00Z"));
         db.update("""
-                INSERT INTO bi_sales_order_fact VALUES
+                INSERT INTO bi_sales_order_fact(tenant_id,customer_code,order_date,region_name,order_status_code,payable_amount,deleted) VALUES
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',1,?,'南京','COMPLETED',350000,0), ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',1,?,'合肥','SUBMITTED',150000,0),
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',3,?,'上海','COMPLETED',1000000,0), ('B',3,?,'北京','COMPLETED',5000000,0),
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',4,?,'上海','DRAFT',1000000,0), ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',5,?,'上海','COMPLETED',1000000,1)
                 """,midnight,midnight,midnight,midnight,midnight,midnight);
-        db.execute("INSERT INTO bi_customer_dim VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',1,0),('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',3,0),('B',3,0)");
         db.update("""
                 INSERT INTO bi_sales_payment_fact VALUES
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',?,'成都',1000,0), ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',?,'苏州',-200,0), ('B',?,'广州',99999,0),
@@ -123,8 +121,52 @@ class RegionalDisplayTest {
         assertThat(view.heights()[3]).containsExactly(0,0,100,-20,0);
         assertThat(view.leaders()[1]).containsExactly(1,4);
         assertThat(view.leaders()[3]).containsExactly(2);
-        db.execute("DELETE FROM bi_customer_dim WHERE tenant_id='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' AND customer_id=3");
-        assertThat(service.read(DEVICE,"month",null,null).partial()).isTrue();
+        assertThat(view.orderCoverage()).isEqualTo("READY");
+        db.execute("UPDATE bi_sales_order_fact SET customer_code='  ' WHERE customer_code='3'");
+        var partial=service.read(DEVICE,"month",null,null);
+        assertThat(partial.orderCoverage()).isEqualTo("PARTIAL");
+        assertThat(partial.leaders()[1]).isEmpty();
+        assertThat(partial.heights()[2]).containsExactly(view.heights()[2]);
+        db.execute("UPDATE bi_sales_order_fact SET customer_code=NULL");
+        var waiting=service.read(DEVICE,"month",null,null);
+        assertThat(waiting.orderCoverage()).isEqualTo("UNLINKED");
+        assertThat(waiting.leaders()[1]).isEmpty();
+        assertThat(waiting.heights()[2]).containsExactly(view.heights()[2]);
+    }
+
+    @Test void firstValidOrderWithinPeriodChoosesOneGroupAndKeepsEveryAmount() {
+        ready();
+        String t=TENANT.toString();
+        db.update("""
+                INSERT INTO bi_sales_order_fact(tenant_id,customer_code,order_date,region_name,order_status_code,payable_amount,deleted)
+                VALUES (?, '001', '2026-11-01','西安','SUBMITTED',500,0),
+                       (?, '001', '2026-12-01','西安','CANCELLED',500,0),
+                       (?, '001', '2026-12-02','北京','SUBMITTED',200,0),
+                       (?, ' 001 ', '2026-12-03','上海','COMPLETED',100,0),
+                       (?, '1', '2026-12-03','上海','COMPLETED',300,0)
+                """,t,t,t,t,t);
+        var month=service.read(DEVICE,"month",null,null);
+        assertThat(month.heights()[1]).containsExactly(0,100,0,0,100);
+        assertThat(month.heights()[2]).containsExactly(0,50,0,0,100);
+        assertThat(service.read(DEVICE,"custom","2026-12-03","2026-12-03").heights()[1]).containsExactly(0,0,0,0,100);
+        assertThat(service.read(DEVICE,"all",null,null).heights()[1]).containsExactly(100,0,0,0,100);
+    }
+
+    @Test void tangshanFollowsShijiazhuangInTradingOnly() {
+        ready();
+        var updated=new ArrayList<>(names);
+        updated.set(5,"石家庄");
+        var nodes=new ArrayList<AdminDivisionCatalog.Node>();
+        for(int i=0;i<names.size();i++)
+            nodes.add(new AdminDivisionCatalog.Node(codes.get(i),updated.get(i)+"市","PREFECTURE",null,"测试"));
+        when(upstream.catalog(TENANT)).thenReturn(new AdminDivisionCatalog("v2","test","test",nodes));
+        db.update("UPDATE bi_sales_contact_city_dim SET city_name='石家庄市' WHERE department_id=5");
+        db.update("INSERT INTO bi_sales_order_fact(tenant_id,customer_code,order_date,region_name,order_status_code,payable_amount,deleted) VALUES (?, 'H1','2026-12-01','唐山市','COMPLETED',700,0)",TENANT.toString());
+        db.update("INSERT INTO bi_sales_payment_fact VALUES (?, '2026-12-01','唐山',600,0)",TENANT.toString());
+        var view=service.read(DEVICE,"month",null,null);
+        assertThat(view.captions().get(1).cities()).contains("石家庄","唐山");
+        assertThat(view.partial()).isFalse();
+        for(int i : List.of(1,2,3)) assertThat(view.heights()[i]).containsExactly(0,100,0,0,0);
     }
 
     @Test void rejectsDuplicateCityAndStaleRevisionAndDoesNotReadManualHistory() {
@@ -172,7 +214,7 @@ class RegionalDisplayTest {
         for (int j=0;j<5;j++) {
         // 销售额：五区分别为 68万、158万、214万、128万、265万 -> 上限应自动取整为 300 万元（步长 100）
         db.update("""
-                INSERT INTO bi_sales_order_fact VALUES
+                INSERT INTO bi_sales_order_fact(tenant_id,customer_code,order_date,region_name,order_status_code,payable_amount,deleted) VALUES
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',101,?,'西安','COMPLETED',680000,0),
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',102,?,'北京','COMPLETED',1580000,0),
                 ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',103,?,'武汉','COMPLETED',2140000,0),
@@ -199,7 +241,7 @@ class RegionalDisplayTest {
         assertThat(view.axisMax()[3]).isEqualByComparingTo("240");
         assertThat(view.axisStep()[3]).isEqualByComparingTo("60");
         assertThat(view.heights()[3]).containsExactly(20, 51, 58, 93, 77);
-        db.execute("UPDATE bi_sales_order_fact SET payable_amount=528000 WHERE customer_id=101");
+        db.execute("UPDATE bi_sales_order_fact SET payable_amount=528000 WHERE customer_code='101'");
         var near = service.read(DEVICE, "month", null, null);
         assertThat(near.heights()[2]).containsExactly(88, 53, 71, 43, 88);
         assertThat(near.leaders()[2]).containsExactly(4);
@@ -214,7 +256,7 @@ class RegionalDisplayTest {
     @Test void noBusinessPayloadUntilPairingAndSyncAndNoReuseAfterRevocation() throws Exception {
         var controller = new RegionalDisplayController(service);
         var response = new MockHttpServletResponse();
-        var initial = controller.display(null,"month",null,null,"stores",response).data();
+        var initial = controller.display(null,"month",null,null,"stores-v2",response).data();
         assertThat(initial.state()).isEqualTo("PAIRING");
         assertThat(initial.heights()).isNull();
         assertThat(initial.axisMax()).isNull();
@@ -225,13 +267,13 @@ class RegionalDisplayTest {
         var value = cookie.split(";")[0].split("=")[1];
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isTrue();
         assertThat(store.bind("B","admin",initial.code(),"二号屏",NOW)).isFalse();
-        assertThat(controller.display(value,"month",null,null,"stores",response).data().state()).isEqualTo("WAITING");
-        assertThat(controller.display(initial.code(),"month",null,null,"stores",response).data().state()).isEqualTo("PAIRING");
+        assertThat(controller.display(value,"month",null,null,"stores-v2",response).data().state()).isEqualTo("WAITING");
+        assertThat(controller.display(initial.code(),"month",null,null,"stores-v2",response).data().state()).isEqualTo("PAIRING");
         assertThat(store.devices("B")).isEmpty();
         assertThat(store.devices(TENANT.toString()).getFirst().lastSeen()).isEqualTo(NOW);
         assertThat(store.disable("B","admin",initial.code(),NOW)).isFalse();
         assertThat(store.disable(TENANT.toString(),"admin",initial.code(),NOW)).isTrue();
-        assertThat(controller.display(value,"month",null,null,"stores",response).data().state()).isEqualTo("REVOKED");
+        assertThat(controller.display(value,"month",null,null,"stores-v2",response).data().state()).isEqualTo("REVOKED");
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isFalse();
         assertThat(store.devices(TENANT.toString())).isEmpty();
         assertThatThrownBy(() -> service.bind(DEVICE,"展厅")).isInstanceOf(RuntimeException.class);

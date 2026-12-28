@@ -43,8 +43,8 @@ public class RegionalDisplayController {
             return ApiResponse.success(Display.pairing(code(secret)));
         }
         Display result = service.read(code(secret), period, from, to);
-        // 旧版屏仍按人数标注，刷新新版前不允许把门店数当人数展示。
-        if ("READY".equals(result.state()) && !"stores".equals(metric)) return ApiResponse.success(Display.status("WAITING"));
+        // 旧版屏仍按客户人数或户数标注，刷新新版前不混用口径。
+        if ("READY".equals(result.state()) && !"stores-v2".equals(metric)) return ApiResponse.success(Display.status("WAITING"));
         switch (result.state()) {
             case "REVOKED" -> cookie(response, "", Duration.ZERO);
             case "READY", "WAITING", "CONFIGURE" -> cookie(response, secret, Duration.ofDays(30));

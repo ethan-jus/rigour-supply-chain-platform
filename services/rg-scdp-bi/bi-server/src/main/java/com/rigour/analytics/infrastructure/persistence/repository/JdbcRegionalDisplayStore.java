@@ -133,12 +133,18 @@ public class JdbcRegionalDisplayStore implements RegionalDisplayStore {
         return sql.append("ELSE -1 END").toString();
     }
 
+    // 同一订货编码在所选窗口只归首笔有效订单所在区，金额仍逐笔归原区。
     private static final String SALES = """
-            SELECT %s display_area,COUNT(DISTINCT d.customer_id),SUM(o.payable_amount),COUNT(*)-COUNT(d.customer_id),COUNT(*)
-            FROM bi_sales_order_fact o
-            LEFT JOIN bi_customer_dim d ON d.tenant_id=:tenant AND d.customer_id=o.customer_id AND d.deleted=0
-            WHERE o.tenant_id=:tenant AND o.deleted=0 AND o.order_status_code IN ('SUBMITTED','COMPLETED')
-              AND o.order_date>=:start AND o.order_date<:end
+            SELECT display_area, SUM(CASE WHEN store_code IS NOT NULL AND seq=1 THEN 1 ELSE 0 END),
+                   SUM(payable_amount), COUNT(*)-COUNT(store_code), COUNT(*)
+            FROM (
+                SELECT %s display_area, NULLIF(TRIM(o.customer_code),'') store_code, o.payable_amount,
+                       ROW_NUMBER() OVER (PARTITION BY o.tenant_id,TRIM(o.customer_code)
+                                          ORDER BY o.order_date,o.order_id) seq
+                FROM bi_sales_order_fact o
+                WHERE o.tenant_id=:tenant AND o.deleted=0 AND o.order_status_code IN ('SUBMITTED','COMPLETED')
+                  AND o.order_date>=:start AND o.order_date<:end
+            ) orders_in_period
             GROUP BY display_area
             """.formatted(area("o.region_name"));
     private static final String RECEIPTS = """
