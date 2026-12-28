@@ -9,7 +9,7 @@ public final class RegionalReach {
     public record Seller(String code, String city, int group, List<String> departments) {}
     public record Request(Map<String,Seller> roster, Instant start, Instant endExclusive) {}
     public record Stores(Map<String,Integer> sales, Map<String,Integer> cities, Map<Integer,Integer> groups,
-                         Map<String,Integer> departments, Integer national, Integer unlinkedCustomers) {}
+                         Map<String,Integer> departments, Integer national, Integer unlinkedCustomers, Boolean firstOnly) {}
     public record Counts(Map<String,Integer> sales, Map<String,Integer> cities, Map<Integer,Integer> groups,
                          Map<String,Integer> departments, Integer national, Long observedAt, Long expiresAt, Instant firstAdded, Stores stores) {
         public static Counts waiting() { return new Counts(Map.of(), Map.of(), Map.of(), Map.of(), null, null, null, null, null); }

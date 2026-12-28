@@ -471,8 +471,16 @@ class JdbcWecomStoreTest {
         var access=f.hangzhou("crm:store:visit-write","2");
         var contact=f.inTx(()->contacts.create(access,store,new Create(UUID.randomUUID().toString(),"测试老板","老板",true,null,null),now));
         db.update("UPDATE crm_wecom_identity SET contact_id=? WHERE tenant_id=?",contact.id(),f.tenant);
+        // 上期已结束的首次建联仍有效，同店本期新加多名联系人不重复计店。
+        var repeat=query.counts(f.tenant,request);
+        assertThat(repeat.stores().national()).isZero();
+        assertThat(repeat.stores().unlinkedCustomers()).isZero();
+        assertThat(repeat.national()).isEqualTo(3);
+        assertThat(query.counts(f.tenant,new Request(roster,null,start)).stores().national()).isOne();
+        assertThat(query.counts(f.tenant,new Request(roster,null,now)).stores().national()).isOne();
+        db.update("UPDATE crm_wecom_identity SET contact_id=NULL WHERE tenant_id=? AND id IN (SELECT identity_id FROM crm_wecom_relation WHERE tenant_id=? AND added_at<?)",f.tenant,f.tenant,java.sql.Timestamp.from(start));
         result=query.counts(f.tenant,request);
-        assertThat(result.stores().sales()).containsEntry("2",1).containsEntry("3",1);
+        assertThat(result.stores().sales()).containsEntry("2",1).containsEntry("3",0);
         assertThat(result.stores().cities()).containsEntry("610100",1);
         assertThat(result.stores().departments()).containsEntry("P",1);
         assertThat(result.stores().national()).isOne();
@@ -501,7 +509,12 @@ class JdbcWecomStoreTest {
         assertThat(query.counts(f.tenant,request).groups()).containsEntry(0,3);
         roster.put("3",new Seller("E3","620100",1,List.of("C")));
         result=query.counts(f.tenant,request);
-        assertThat(result.stores().groups()).containsEntry(0,2).containsEntry(1,2);
+        assertThat(result.stores().groups()).containsEntry(0,2).containsEntry(1,0);
+        assertThat(result.stores().firstOnly()).isTrue();
+        // 首次销售退出当前统计范围，后续销售也不能把老店重新计为首次。
+        var remaining=query.counts(f.tenant,new Request(Map.of("3",roster.get("3")),start,now));
+        assertThat(remaining.national()).isEqualTo(2);
+        assertThat(remaining.stores().national()).isZero();
         assertThat(result.stores().national()).isEqualTo(2);
         assertThat(result.groups()).containsEntry(0,2).containsEntry(1,2);
         assertThat(result.national()).isEqualTo(3);

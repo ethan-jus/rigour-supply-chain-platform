@@ -55,11 +55,10 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         String identity = leases.values().iterator().next().identityScope();
         String scopeKey = JdbcWecomDeltaStore.hash(identity);
         var first = new java.util.concurrent.atomic.AtomicReference<java.time.Instant>();
-        var args = new ArrayList<Object>();
-        args.add(tenant);
-        args.add(java.sql.Timestamp.from(request.endExclusive()));
-        if (request.start()!=null) args.add(java.sql.Timestamp.from(request.start()));
-        // 添加时间取真实跟进关系，结束后保留历史区间。重复添加在各自时间窗内去重。
+        // 先在本租户同一企微身份域内确定门店首次建联，再按窗口筛选。离岗人员的早期记录只防重复，不向其归功。
+        record First(java.time.Instant at, String seller) {}
+        var earliest = new HashMap<Long,First>();
+        var order = Comparator.comparing(First::at).thenComparing(First::seller);
         db.query("""
                 SELECT r.identity_id,r.employee_id,r.auth_scope,r.scope_key,r.binding_revision,i.identity_scope,r.added_at,m.id
                 FROM crm_wecom_relation r JOIN crm_wecom_identity i ON i.tenant_id=r.tenant_id AND i.id=r.identity_id
@@ -69,28 +68,32 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
                 LEFT JOIN crm_store_master m ON m.tenant_id=q.tenant_id AND m.id=q.store_id AND m.record_status='ACTIVE'
                     AND m.admin_area_version=q.admin_area_version AND m.admin_area_code=q.admin_area_code
                 WHERE r.tenant_id=? AND r.added_at<?
-                """ + (request.start()==null ? "" : " AND r.added_at>=?"), (RowCallbackHandler) rs -> {
+                """, (RowCallbackHandler) rs -> {
             String id = rs.getString(2);
-            if (!covered.contains(id)) return;
+            var added = rs.getTimestamp(7).toInstant();
+            long store = rs.getLong(8);
+            boolean hasStore = !rs.wasNull();
+            boolean sameScope = scopeKey.equals(rs.getString(4)) && identity.equals(rs.getString(6));
+            if (hasStore && sameScope)
+                earliest.merge(store, new First(added,id), java.util.function.BinaryOperator.minBy(order));
+            // 人数和待关联人数仍按本期添加去重。
+            if (!covered.contains(id) || (request.start()!=null && added.isBefore(request.start()))) return;
             var lease = leases.get(rs.getString(3));
             var employee = lease == null ? null : lease.staff().get(id);
-            if (employee == null || !scopeKey.equals(rs.getString(4)) || employee.binding()!=rs.getLong(5)
-                    || !identity.equals(rs.getString(6))) {
+            if (employee == null || !sameScope || employee.binding()!=rs.getLong(5)) {
                 covered.remove(id);
                 return;
             }
             long key = rs.getLong(1);
             var s = roster.get(id);
-            var added = rs.getTimestamp(7).toInstant();
             if (first.get()==null || added.isBefore(first.get())) first.set(added);
             customers.add(id,s,key);
-            // 当前有效的统一门店关联。一人多店和同店多人均按门店主键独立去重。
-            long store=rs.getLong(8);
-            if (!rs.wasNull()) {
-                stores.add(id,s,store);
-                linked.add(key);
-            }
-        }, args.toArray());
+            if (hasStore) linked.add(key);
+        }, tenant, java.sql.Timestamp.from(request.endExclusive()));
+        earliest.forEach((store,entry) -> {
+            if (covered.contains(entry.seller()) && (request.start()==null || !entry.at().isBefore(request.start())))
+                stores.add(entry.seller(),roster.get(entry.seller()),store);
+        });
         if (covered.isEmpty() || System.currentTimeMillis() >= expires) return Counts.waiting();
         roster.forEach((id,s) -> {
             if (!covered.contains(id)) {
@@ -100,7 +103,7 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         });
         boolean full=covered.size()==roster.size();
         var summary=new Stores(sizes(stores.sales),sizes(stores.cities),sizes(stores.groups),sizes(stores.departments),
-                full ? stores.national.size() : null, full ? customers.national.size()-linked.size() : null);
+                full ? stores.national.size() : null, full ? customers.national.size()-linked.size() : null, true);
         return new Counts(sizes(customers.sales), sizes(customers.cities), sizes(customers.groups), sizes(customers.departments),
                 full ? customers.national.size() : null, observed, expires, full ? first.get() : null, summary);
     }

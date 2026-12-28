@@ -70,7 +70,7 @@ class RegionalDisplayTest {
         }
         when(upstream.catalog(TENANT)).thenReturn(new AdminDivisionCatalog("v1","test","test",nodes));
         when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,
-                new Stores(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0)));
+                new Stores(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0,true)));
         assertThat(coverage.save(TENANT,"admin",plan)).isTrue();
     }
 
@@ -265,7 +265,7 @@ class RegionalDisplayTest {
         cities.put("110000",3);
         when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,
                 Map.of(1,3,2,0,3,0,4,0),Map.of(),3,NOW.toEpochMilli(),NOW.toEpochMilli()+1000,null,
-                new Stores(Map.of(),cities,Map.of(1,3,2,0,3,0,4,0),Map.of(),3,0)));
+                new Stores(Map.of(),cities,Map.of(1,3,2,0,3,0,4,0),Map.of(),3,0,true)));
         var counts=coverage.report(t,null,NOW).counts();
         assertThat(counts.national()).isEqualTo(3);
         assertThat(counts.cities()).containsEntry("610100",0);
@@ -290,10 +290,21 @@ class RegionalDisplayTest {
         assertThat(coverage.report(t,null,NOW).configured()).isFalse();
     }
 
+    @Test void oldCrmPeriodCountsCannotBecomeFirstContactCounts() {
+        ready();
+        var old=new Stores(Map.of(),Map.of(),Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0,null);
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
+                Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,old));
+        var view=service.read(DEVICE,"month",null,null);
+        assertThat(view.storeCoverage()).isEqualTo("WAITING");
+        assertThat(view.leaders()[0]).isEmpty();
+        assertThat(coverage.report(TENANT.toString(),null,NOW).counts().stores()).isNull();
+    }
+
     @Test void screenRanksOnlyFullyLinkedStoreCounts() {
         ready();
         for (int n=0;n<=2;n++) {
-            var stores=new Stores(Map.of(),Map.of(),Map.of(0,0,1,n,2,0,3,0,4,0),Map.of(),n,2-n);
+            var stores=new Stores(Map.of(),Map.of(),Map.of(0,0,1,n,2,0,3,0,4,0),Map.of(),n,2-n,true);
             when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
                     Map.of(0,2,1,0,2,0,3,0,4,0),Map.of(),2,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,stores));
             var view=service.read(DEVICE,"month",null,null);

@@ -193,6 +193,7 @@ public class RegionalCoverage {
         emptyDepartments.forEach(k->departments.put(k,0));
         combined.forEach(cities::remove);
         Stores stores=result.stores();
+        if (stores!=null && !Boolean.TRUE.equals(stores.firstOnly())) stores=null; // 旧版 CRM 的期间添加数不可当首次建联数
         if (stores!=null) {
             var byCity=new HashMap<>(stores.cities());
             var byGroup=new HashMap<>(stores.groups());
@@ -201,7 +202,7 @@ public class RegionalCoverage {
             emptyGroups.forEach(k->byGroup.put(k,0));
             emptyDepartments.forEach(k->byDept.put(k,0));
             combined.forEach(byCity::remove);
-            stores=new Stores(stores.sales(),byCity,byGroup,byDept,stores.national(),stores.unlinkedCustomers());
+            stores=new Stores(stores.sales(),byCity,byGroup,byDept,stores.national(),stores.unlinkedCustomers(),true);
         }
         return new Counts(result.sales(),cities,groups,departments,result.national(),result.observedAt(),
                 result.expiresAt(),result.firstAdded(),stores);
