@@ -63,7 +63,7 @@ class RegionalDisplayTest {
         var nodes=new ArrayList<AdminDivisionCatalog.Node>();
         var cities=new HashMap<String,Integer>();
         for(int i=0;i<names.size();i++) {
-            db.update("INSERT INTO bi_sales_contact_city_dim VALUES(?,?,?,?,?)",TENANT.toString(),i,names.get(i)+"市","R"+i,i==9?"[9,3]":"["+i+"]");
+            db.update("INSERT INTO bi_sales_contact_city_dim VALUES(?,?,?,?,?)",TENANT.toString(),i,names.get(i)+"市","R"+i,i==9?"[3,9]":"["+i+"]");
             db.update("INSERT INTO bi_source_hr_hr_employee VALUES(?,?,?,?,?,NULL,'ACTIVE',NULL,NULL)",TENANT.toString(),i,"E"+i,"测试员"+i,i);
             nodes.add(new AdminDivisionCatalog.Node(codes.get(i),names.get(i)+"市",codes.get(i).endsWith("0000")?"PROVINCE":"PREFECTURE",null,"东北"));
             cities.put(codes.get(i),i==0?1:0);
@@ -235,5 +235,44 @@ class RegionalDisplayTest {
         assertThat(store.devices(TENANT.toString())).isEmpty();
         assertThatThrownBy(() -> service.bind(DEVICE,"展厅")).isInstanceOf(RuntimeException.class);
         assertThat(store.devices(TENANT.toString())).isEmpty();
+    }
+
+    @Test void unorderedTreeInheritsNearestCityAndRetainsNonCityTeam() {
+        String t=TENANT.toString();
+        db.update("UPDATE bi_sales_contact_city_dim SET city_name='西安战区' WHERE department_id=0");
+        db.update("INSERT INTO bi_sales_contact_city_dim VALUES(?,12,'西安一队','R12','[0,12]'),(?,13,'大客户组','R13','[0,13,12]')",t,t);
+        db.update("INSERT INTO bi_source_hr_hr_employee VALUES(?,12,'E12','甲',12,NULL,'ACTIVE',NULL,NULL),(?,13,'E13','乙',13,NULL,'ACTIVE',NULL,NULL)",t,t);
+        assertThat(coverage.save(TENANT,"admin",new Plan(1,plan.groups(),Map.of()))).isTrue();
+        var directory=coverage.report(t,null,NOW).directory();
+        assertThat(directory.unmatched()).isEmpty();
+        assertThat(directory.parentDepartments()).containsKeys("0","12","3").doesNotContainKey("9");
+        assertThat(directory.tradingDepartments()).doesNotContain("西安一队","大客户组");
+        verify(upstream).reach(eq(TENANT),argThat(q->q.roster().get("13").departments().equals(List.of("13","12","0"))
+                && q.roster().get("12").city().equals("610100") && q.roster().get("13").group()==0));
+        db.update("UPDATE bi_sales_contact_city_dim SET department_path='[3,9,10]' WHERE department_id=10");
+        assertThat(coverage.report(t,null,NOW).directory().parents()).containsEntry("440100","320500");
+        db.update("UPDATE bi_sales_contact_city_dim SET city_name='西安/未知' WHERE department_id=12");
+        assertThat(coverage.report(t,null,NOW).directory().unmatched()).contains("西安/未知");
+    }
+
+    @Test void vacantGroupAndCityOnlyCountAsZeroAfterGrantVerification() {
+        ready();
+        String t=TENANT.toString();
+        db.update("DELETE FROM bi_source_hr_hr_employee WHERE department_id=0");
+        var cities=new HashMap<String,Integer>();
+        codes.subList(1,codes.size()).forEach(code->cities.put(code,0));
+        cities.put("110000",3);
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,
+                Map.of(1,3,2,0,3,0,4,0),Map.of(),3,NOW.toEpochMilli(),NOW.toEpochMilli()+1000,null));
+        var counts=coverage.report(t,null,NOW).counts();
+        assertThat(counts.national()).isEqualTo(3);
+        assertThat(counts.cities()).containsEntry("610100",0);
+        assertThat(counts.departments()).containsEntry("0",0);
+        var screen=service.read(DEVICE,"month",null,null);
+        assertThat(screen.observedAt()).isEqualTo(NOW);
+        assertThat(screen.heights()[0]).containsExactly(0,100,0,0,0);
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(Counts.waiting());
+        assertThat(coverage.report(t,null,NOW).counts().cities()).isEmpty();
+        assertThat(service.read(DEVICE,"month",null,null).observedAt()).isNull();
     }
 }

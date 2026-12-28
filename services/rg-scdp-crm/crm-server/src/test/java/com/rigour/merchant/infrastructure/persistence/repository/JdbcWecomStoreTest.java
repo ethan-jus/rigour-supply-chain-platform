@@ -450,6 +450,8 @@ class JdbcWecomStoreTest {
         var read=new JdbcWecomReadStore(db,null,null,true,Set.of(b.domain()),Set.of(),Set.of(),Set.of());
         var query=new JdbcRegionalReachQuery(db,read);
         var roster=new HashMap<String,Seller>();
+        assertThatThrownBy(()->query.counts(f.tenant,null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->query.counts(f.tenant,new Request(null,null,now))).isInstanceOf(IllegalArgumentException.class);
         var xa=new Seller("E2","610100",0,List.of("P","A"));
         roster.put("2",xa);
         roster.put("3",new Seller("E3","610100",0,List.of("P","B")));
@@ -470,6 +472,13 @@ class JdbcWecomStoreTest {
         assertThat(query.counts(f.tenant,new Request(roster,null,start)).national()).isEqualTo(1);
         assertThat(query.counts(f.tenant,new Request(roster,null,now)).national()).isEqualTo(4);
         assertThat(query.counts(f.tenant,new Request(roster,now,now.plusSeconds(5))).national()).isZero();
+        // 西安战区直属销售与西安一队共享客户，空编部门不在 CRM 请求中，不影响全国结果。
+        roster.put("2",new Seller("E2","610100",0,List.of("西安战区")));
+        roster.put("3",new Seller("E3","610100",0,List.of("西安一队","西安战区")));
+        var team=query.counts(f.tenant,request);
+        assertThat(team.departments()).containsEntry("西安战区",3).containsEntry("西安一队",2).doesNotContainKey("空编");
+        assertThat(team.national()).isEqualTo(3);
+        roster.put("2",xa);
         roster.put("3",new Seller("E3","620100",0,List.of("P","B")));
         assertThat(query.counts(f.tenant,request).groups()).containsEntry(0,3);
         roster.put("3",new Seller("E3","620100",1,List.of("C")));

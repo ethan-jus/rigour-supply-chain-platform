@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 @Repository
 public class JdbcRegionalReachQuery implements RegionalReachQuery {
@@ -18,8 +19,9 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         this.read = read;
     }
 
-    @Transactional
+    @Transactional(isolation=Isolation.READ_COMMITTED, readOnly=true)
     public Counts counts(String tenant, Request request) {
+        if (request==null || request.roster()==null) throw new IllegalArgumentException("缺少销售范围");
         var roster = request.roster();
         if (request.endExclusive()==null || request.start()!=null && !request.start().isBefore(request.endExclusive()))
             throw new IllegalArgumentException("企微统计时间不合法");

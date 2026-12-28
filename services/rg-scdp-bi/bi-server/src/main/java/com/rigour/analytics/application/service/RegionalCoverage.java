@@ -10,8 +10,9 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class RegionalCoverage {
-    public record Member(String id, String name, String department, String city, List<String> options, List<String> path) {}
-    public record Directory(Map<String,String> cities, Map<String,String> departments, Map<String,String> parents, List<Member> members,
+    public record Member(String id, String name, String departmentId, String department, String city, List<String> options, List<String> path) {}
+    public record Directory(Map<String,String> cities, Map<String,String> departments, Map<String,String> parents,
+                            Map<String,List<String>> parentDepartments, List<String> tradingDepartments, List<Member> members,
                             List<String> unmatched) {}
     public record Report(Plan plan, Directory directory, boolean configured, Counts counts) {}
     public record Caption(String name, String leader, List<String> cities) {}
@@ -51,44 +52,57 @@ public class RegionalCoverage {
         var unmatched=new ArrayList<String>();
         var departments=store.departments(tenant.toString());
         var names=new LinkedHashMap<String,String>();
-        for (var dept : departments) {
-            String department=dept.name();
-            names.put(dept.id(),department);
-            var codes=new ArrayList<String>();
-            for (String part : department.split("[/／]")) {
-                String name=shortName(part);
-                String code=byName.get(name);
-                if (code==null || code.isBlank()) {
-                    unmatched.add(part);
-                    continue;
-                }
-                cities.put(code,name);
-                codes.add(code);
-            }
-            options.put(dept.id(),codes);
+        // HR 的 JSON_ARRAYAGG 不保证顺序。按祖先数量恢复从自身到销售根的路径。
+        var depth=new HashMap<String,Integer>();
+        for (var dept:departments) {
+            names.put(dept.id(),dept.name());
+            depth.put(dept.id(),dept.path().size());
         }
         var parents=new LinkedHashMap<String,String>();
         var paths=new HashMap<String,List<String>>();
-        for (var dept:departments) {
-            var path=dept.path().stream().filter(names::containsKey).toList();
+        var parentDepartments=new LinkedHashMap<String,List<String>>();
+        var tradingDepartments=new ArrayList<String>();
+        var ordered=departments.stream().sorted(Comparator.comparingInt(d->depth.get(d.id()))).toList();
+        for (var dept:ordered) {
+            var path=dept.path().stream().filter(names::containsKey).distinct()
+                    .sorted(Comparator.<String>comparingInt(depth::get).reversed()).toList();
             paths.put(dept.id(),path);
-            for (String ancestor:path) {
-                if (ancestor.equals(dept.id())) continue;
-                var parent=options.get(ancestor);
-                if (parent.size()!=1) continue;
-                for (String code:options.get(dept.id())) {
-                    if (!code.equals(parent.getFirst())) parents.put(code,parent.getFirst());
+            var ancestors=path.stream().filter(a->!dept.id().equals(a)).toList();
+            var nearest=ancestors.stream().map(options::get).filter(Objects::nonNull)
+                    .filter(c->!c.isEmpty()).findFirst().orElse(List.of());
+            String[] parts=dept.name().split("[/／]",-1);
+            var codes=new ArrayList<String>();
+            for (String part:parts) {
+                String name=shortName(part);
+                String code=byName.get(name);
+                if (code==null || code.isBlank()) continue;
+                cities.put(code,name);
+                codes.add(code);
+            }
+            if (codes.size()==parts.length) {
+                tradingDepartments.add(dept.name());
+                for (String city:codes) {
+                    if (nearest.size()==1 && !nearest.contains(city)) parents.put(city,nearest.getFirst());
                 }
+            } else if (parts.length==1 && !nearest.isEmpty()) {
+                // 西安战区下的“销售一队”继承西安，部门本身仍参与统计。
+                codes.addAll(nearest);
+            } else {
+                unmatched.add(dept.name());
+            }
+            options.put(dept.id(),codes);
+            for (String parent:ancestors) {
+                parentDepartments.put(parent,options.getOrDefault(parent,List.of()));
             }
         }
         var members=new ArrayList<Member>();
         for (var employee : staff) {
             var choices=options.getOrDefault(employee.departmentId(),List.of());
             String code=choices.size()==1 ? choices.getFirst() : byName.get(shortName(employee.city()));
-            members.add(new Member(employee.id(),employee.name(),names.get(employee.departmentId()),
+            members.add(new Member(employee.id(),employee.name(),employee.departmentId(),names.get(employee.departmentId()),
                     code!=null && choices.contains(code) ? code : null,choices,paths.get(employee.departmentId())));
         }
-        return new Directory(cities,names,parents,members,unmatched);
+        return new Directory(cities,names,parents,parentDepartments,tradingDepartments,members,unmatched);
     }
 
     private static boolean valid(Plan plan, Directory d) {
@@ -142,12 +156,33 @@ public class RegionalCoverage {
         if (!sellers.isEmpty()) {
             try {
                 var result=source.reach(id,new Request(sellers,start,end));
-                if (result!=null && result.expiresAt()!=null && result.expiresAt()>clock.millis()) counts=result;
+                if (result!=null && result.observedAt()!=null && result.expiresAt()!=null && result.expiresAt()>clock.millis())
+                    counts=includeVacancies(result,directory,sellers.values());
             } catch (org.springframework.web.client.RestClientException unavailable) {
                 org.slf4j.LoggerFactory.getLogger(RegionalCoverage.class).warn("企微汇总服务暂不可用");
             }
         }
         return new Report(plan,directory,true,counts);
+    }
+
+    // 有效租约下，只有组织中没有在岗销售的范围才补零。未覆盖销售所在的范围仍然缺数。
+    private static Counts includeVacancies(Counts result, Directory directory, Collection<Seller> roster) {
+        var emptyCities=new HashSet<>(directory.cities().keySet());
+        var emptyGroups=new HashSet<>(Set.of(0,1,2,3,4));
+        var emptyDepartments=new HashSet<>(directory.departments().keySet());
+        for (var seller:roster) {
+            emptyCities.remove(seller.city());
+            emptyGroups.remove(seller.group());
+            emptyDepartments.removeAll(seller.departments());
+        }
+        var cities=new HashMap<>(result.cities());
+        var groups=new HashMap<>(result.groups());
+        var departments=new HashMap<>(result.departments());
+        emptyCities.forEach(k->cities.put(k,0));
+        emptyGroups.forEach(k->groups.put(k,0));
+        emptyDepartments.forEach(k->departments.put(k,0));
+        return new Counts(result.sales(),cities,groups,departments,result.national(),result.observedAt(),
+                result.expiresAt(),result.firstAdded());
     }
 
     public static List<Caption> captions(Report report) {

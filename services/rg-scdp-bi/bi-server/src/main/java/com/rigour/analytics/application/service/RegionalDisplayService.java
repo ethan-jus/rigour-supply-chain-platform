@@ -124,7 +124,7 @@ public class RegionalDisplayService {
         if (!report.configured()) return Display.status("CONFIGURE");
         var captions=RegionalCoverage.captions(report);
         List<Set<String>> regions=new ArrayList<>();
-        var departments=report.directory().departments().values();
+        var departments=report.directory().tradingDepartments();
         for (var caption:captions) {
             var names=new HashSet<>(caption.cities());
             for (var dep:departments) {
