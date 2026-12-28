@@ -2,6 +2,8 @@ package com.rigour.integration.infrastructure.domain;
 
 import static com.rigour.hr.api.v1.model.WecomStaff.*;
 import static com.rigour.integration.application.service.wecom.ScopeModels.*;
+import com.rigour.integration.api.v1.model.WecomDelta;
+import com.rigour.integration.api.v1.model.WecomDelta.Tag;
 import com.rigour.integration.application.service.wecom.ScopeConfig;
 import com.rigour.integration.application.service.wecom.ScopeConfig.Domain;
 import com.rigour.integration.application.service.wecom.ScopeSources;
@@ -69,6 +71,30 @@ public final class HttpWecomSources implements ScopeSources {
             this.domain=domain;
             token=call("gettoken",Map.of("corpid",domain.corpId(),"corpsecret",secret),null).path("access_token").asString("");
             if (token.isBlank()) throw new Failure("TOKEN_UNAVAILABLE");
+        }
+        // Official belongs to exactly one authorized domain and one delta or employee snapshot.
+        private Map<String,Tag> labels;
+        Map<String,Tag> corporateTags(){
+            if(labels==null){
+                // Avoid repeated requests in the same snapshot if the dictionary is throttled.
+                labels=Map.of();
+                labels=parseTags(exchange("externalcontact/get_corp_tag_list",Map.of(),Map.of()));
+            }
+            return labels;
+        }
+        static Map<String,Tag> parseTags(JsonNode response){
+            var result=new HashMap<String,Tag>();
+            for(var group:response.path("tag_group")){
+                if(group.path("deleted").asBoolean(false))continue;
+                String title=group.path("group_name").asString("");
+                for(var tag:group.path("tag")){
+                    if(tag.path("deleted").asBoolean(false))continue;
+                    String id=tag.path("id").asString(""),name=tag.path("name").asString("");
+                    if(WecomDelta.identifier(id,192) && WecomDelta.identifier(name,256))
+                        result.put(id,new Tag(id,WecomDelta.identifier(title,256)?title:null,name,1));
+                }
+            }
+            return Map.copyOf(result);
         }
         JsonNode customer(String external,String cursor){
             var params=new HashMap<String,String>();

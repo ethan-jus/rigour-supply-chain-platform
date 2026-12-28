@@ -143,7 +143,7 @@ class JdbcWecomStoreTest {
         db.update("UPDATE crm_wecom_identity SET external_userid='first',identity_scope='corp:app',avatar_url='https://wx.qlogo.cn/x' WHERE tenant_id=?",f.tenant);
         var json=new tools.jackson.databind.ObjectMapper();
         var context=json.writeValueAsString(List.of(f.tenant,b.scope(),hash(List.of("corp:app","first")),"2",now.minusSeconds(10).getEpochSecond()));
-        var note=new WecomDelta.Notes("下属备注",null,null,null);
+        var note=new WecomDelta.Notes("下属备注",null,null,List.of(new WecomDelta.Tag("a","组","类型",1)),201);
         db.update("""
                 INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
                 FROM crm_wecom_relation WHERE tenant_id=?
@@ -164,6 +164,8 @@ class JdbcWecomStoreTest {
             assertThat(identity.profile().externalUserId()).isEqualTo("first");
             assertThat(identity.profile().avatarUrl()).isEqualTo("https://wx.qlogo.cn/x");
             assertThat(identity.followRows().getFirst().remark()).isEqualTo("下属备注");
+            assertThat(identity.followRows().getFirst().addWay()).isEqualTo(201);
+            assertThat(identity.followRows().getFirst().tags()).containsExactly("组 · 类型");
             assertThat(identity.followRows().getFirst().mine()).isFalse();
         }
         var outside=f.scope("crm:pool:team-read","99",List.of(dept),false,List.of(),Map.of("10:false",List.of("E3")));
@@ -251,7 +253,9 @@ class JdbcWecomStoreTest {
         assertThat(read.read(user,Map.of("status",user),detail,true).items().getFirst().identities()).isEmpty();
         var json=new tools.jackson.databind.ObjectMapper();
         var aad=json.writeValueAsString(List.of(f.tenant,b.scope(),hash(List.of("corp:app","first")),"2",now.minusSeconds(10).getEpochSecond()));
-        var note=new WecomDelta.Notes("经理 13800000000","电话 １２３４",List.of("13800000000"),List.of(new WecomDelta.Tag("id","g","客户",1)));
+        var note=new WecomDelta.Notes("经理 13800000000","电话 １２３４",List.of("13800000000"),List.of(
+                new WecomDelta.Tag("id","g","客户",1),new WecomDelta.Tag("abcSecretXYZa",null,null,null),
+                new WecomDelta.Tag(null,null,"私有123",2)),1);
         db.update("""
                 INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
                 FROM crm_wecom_relation WHERE tenant_id=?
@@ -261,7 +265,11 @@ class JdbcWecomStoreTest {
         assertThat(info.profile().externalUserId()).isNull();
         var follow=info.followRows().getFirst();
         assertThat(follow.userid()).isEqualTo("employee-account");
-        assertThat(follow.tags()).containsExactly("客户");
+        assertThat(follow.tags()).containsExactly("g · 客户","标签 ••••XYZa","私有•••");
+        assertThat(follow.addWay()).isOne();
+        var hidden=read.read(user,rights,detail,true).items().getFirst().identities().getFirst().followRows().getFirst();
+        assertThat(hidden.addWay()).isNull();
+        assertThat(hidden.tags()).isNull();
         assertThat(follow.remark()).startsWith("经理").doesNotContain("138");
         assertThat(follow.description()).doesNotContain("１","1");
         assertThat(follow.mobiles().getFirst()).doesNotContain("138");
@@ -331,7 +339,7 @@ class JdbcWecomStoreTest {
         db.update("""
                 INSERT INTO crm_wecom_relation_detail SELECT tenant_id,identity_id,employee_id,added_at,'TEST',?
                 FROM crm_wecom_relation WHERE tenant_id=? AND employee_id='2'
-                """,RecordEnvelope.seal(KEY,context,json.writeValueAsBytes(new WecomDelta.Notes("本人1234",null,null,null))),f.tenant);
+                """,RecordEnvelope.seal(KEY,context,json.writeValueAsBytes(new WecomDelta.Notes("本人1234",null,null,null,202))),f.tenant);
         read.renew(b);
         var result=customers.read(mine,q,null,null,at);
         assertThat(result.total()).isEqualTo(1L);
@@ -343,6 +351,7 @@ class JdbcWecomStoreTest {
         var detail=customers.read(mine,q,local,null,at).items().getFirst();
         assertThat(detail.profile().externalUserId()).isEqualTo("first");
         assertThat(detail.followRows()).hasSize(1);
+        assertThat(detail.followRows().getFirst().fields().addWay()).isEqualTo(202);
         var both=directoryQuery(false,"ACTIVE",null,1);
         var page=customers.read(all,both,local,null,at);
         assertThat(page.total()).isEqualTo(1L);

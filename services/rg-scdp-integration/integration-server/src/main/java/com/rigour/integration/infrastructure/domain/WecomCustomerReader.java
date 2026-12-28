@@ -16,7 +16,29 @@ public class WecomCustomerReader implements DeltaSync.Source {
     public WecomCustomerReader(HttpWecomSources sources){this.sources=sources;}
     @Override public CustomerFactV2 read(Domain d,String external,String user){
         var api=sources.official(d);
-        return pages(external,user,cursor->api.customer(external,cursor));
+        return read(api,external,user);
+    }
+    static CustomerFactV2 read(HttpWecomSources.Official api,String external,String user){
+        var fact=pages(external,user,cursor->api.customer(external,cursor));
+        var notes=fact.notes();
+        var tags=notes.tags();
+        if(tags==null || tags.stream().noneMatch(WecomCustomerReader::needsLabel))return fact;
+        try{
+            var dictionary=api.corporateTags();
+            var enriched=tags.stream().map(t->needsLabel(t)?t.fillFrom(dictionary.get(t.id())):t).toList();
+            return new CustomerFactV2(external,fact.displayName(),fact.avatarUrl(),fact.addedAt(),
+                    new Notes(notes.remark(),notes.description(),notes.mobiles(),enriched,notes.addWay()));
+        }catch(Failure failure){
+            if(Thread.currentThread().isInterrupted())throw failure;
+            return fact;
+        }
+    }
+    private static boolean needsLabel(Tag tag){
+        return tag.id()!=null && (tag.type()==null || tag.type()==1) && (tag.name()==null || tag.group()==null);
+    }
+    private static String label(JsonNode node,String field){
+        String value=optional(node,field);
+        return value==null || value.isBlank()?null:value;
     }
     private static Failure incomplete(){return new Failure("INCOMPLETE_DETAIL");}
     private static String optional(JsonNode node,String field){
@@ -39,7 +61,7 @@ public class WecomCustomerReader implements DeltaSync.Source {
     private static List<Tag> tags(JsonNode row){
         var list=new ArrayList<Tag>();
         var n=row.path("tags");
-        if(n.isMissingNode() || n.isNull()){
+        if(n.isMissingNode() || n.isNull() || n.isArray() && n.isEmpty() && row.path("tag_id").isArray()){
             var ids=strings(row,"tag_id");
             return ids==null?null:ids.stream().map(id->new Tag(id,null,null,null)).toList();
         }
@@ -47,9 +69,9 @@ public class WecomCustomerReader implements DeltaSync.Source {
         for(var v:n){
             var type=v.path("type");
             if(!type.isMissingNode() && !type.isIntegralNumber())throw incomplete();
-            String id=optional(v,"tag_id"),name=optional(v,"tag_name");
+            String id=optional(v,"tag_id"),name=label(v,"tag_name");
             if(id==null && name==null)throw incomplete();
-            list.add(new Tag(id,optional(v,"group_name"),name,type.isMissingNode()?null:type.asInt()));
+            list.add(new Tag(id,label(v,"group_name"),name,type.isMissingNode()?null:type.asInt()));
         }
         return List.copyOf(list);
     }
@@ -73,8 +95,10 @@ public class WecomCustomerReader implements DeltaSync.Source {
                 if(!identifier(id,192) || !followers.add(ScopeConfig.hash(id)))throw incomplete();
                 if(!user.equals(id))continue;
                 var at=row.path("createtime");
-                if(!at.isIntegralNumber() || at.asLong()<1 || at.asLong()>Instant.now().getEpochSecond())throw incomplete();
-                var notes=new Notes(optional(row,"remark"),optional(row,"description"),strings(row,"remark_mobiles"),tags(row));
+                if(!at.isIntegralNumber() || !at.canConvertToLong() || !validFollowTime(at.asLong(),Instant.now()))throw incomplete();
+                var way=row.path("add_way");
+                Integer addWay=way.isIntegralNumber() && way.canConvertToInt()?way.asInt():null;
+                var notes=new Notes(optional(row,"remark"),optional(row,"description"),strings(row,"remark_mobiles"),tags(row),addWay);
                 result=new CustomerFactV2(external,identifier(name,100)?name:null,avatarAllowed(url)?url:null,
                         Instant.ofEpochSecond(at.asLong()),notes);
             }

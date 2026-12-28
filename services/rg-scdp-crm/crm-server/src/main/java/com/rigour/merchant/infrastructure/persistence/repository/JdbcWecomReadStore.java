@@ -217,6 +217,12 @@ public class JdbcWecomReadStore implements WecomReadStore {
         return s==null?null:java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\p{Nd}","•");
     }
+    private static String tagLabel(WecomDelta.Tag tag){
+        if(tag.name()!=null && !tag.name().isBlank())
+            return mask(tag.group()==null || tag.group().isBlank()?tag.name():tag.group()+" · "+tag.name());
+        String id=tag.id();
+        return "标签 ••••"+(id!=null && id.length()>8?mask(id.substring(id.length()-4)):"");
+    }
     Follow follow(Lease l,Employee e,Fact f,boolean mine,Map<String,StoreScope> rights){
         String account=null;
         if(managed(rights.get("account"),e)){
@@ -233,8 +239,8 @@ public class JdbcWecomReadStore implements WecomReadStore {
         if(n==null && account==null && !mine)return null;
         return new Follow(mine,f.name(),account,n==null?null:mask(n.remark()),n==null?null:mask(n.description()),
                 n==null || n.mobiles()==null?null:n.mobiles().stream().map(JdbcWecomReadStore::mask).toList(),
-                n==null || n.tags()==null?null:n.tags().stream().map(v->mask(Objects.requireNonNullElse(v.name(),v.id()))).toList(),
-                f.added());
+                n==null || n.tags()==null?null:n.tags().stream().map(JdbcWecomReadStore::tagLabel).toList(),
+                f.added(),n==null?null:n.addWay());
     }
     private static final String WAIT="STALE",SELF="SELF",OTHER="COLLEAGUE",UNLINKED="UNLINKED";
     static boolean blocked(Employee e,String key){

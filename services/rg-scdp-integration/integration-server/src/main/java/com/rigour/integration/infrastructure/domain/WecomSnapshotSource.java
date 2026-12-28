@@ -24,7 +24,7 @@ public class WecomSnapshotSource implements SnapshotSync.Source {
             }
             public Listing page(String cursor){return parse(api.customers(user,cursor),user,cursor);}
             public WecomDelta.CustomerFactV2 read(String id){
-                return WecomCustomerReader.pages(id,user,cursor->api.customer(id,cursor));
+                return WecomCustomerReader.read(api,id,user);
             }
         };
     }

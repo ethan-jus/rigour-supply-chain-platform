@@ -70,7 +70,7 @@ public class WecomDeltaService {
                 || !"FOLLOW_USER".equals(c.basis()) || f==null || f.notes()==null || f.presence()!=c.presence()
                 || !identifier(f.externalUserId(),192) || f.displayName()!=null && !identifier(f.displayName(),100)
                 || f.avatarUrl()!=null && !avatarAllowed(f.avatarUrl()) || f.addedAt()==null || f.addedAt().getNano()!=0
-                || !f.addedAt().isAfter(Instant.EPOCH) || f.addedAt().isAfter(c.observedAt()))throw conflict();
+                || !validFollowTime(f.addedAt().getEpochSecond(),c.observedAt()))throw conflict();
         var n=f.notes();
         if(n.remark()!=null && n.remark().length()>4096 || n.description()!=null && n.description().length()>8192
                 || n.mobiles()!=null && (n.mobiles().size()>100 || n.mobiles().stream().anyMatch(v->!identifier(v,128)))

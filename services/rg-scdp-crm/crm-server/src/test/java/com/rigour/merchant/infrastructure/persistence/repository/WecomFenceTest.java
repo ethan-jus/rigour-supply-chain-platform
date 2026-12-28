@@ -93,7 +93,7 @@ class WecomFenceTest {
         String identity=JdbcWecomDeltaStore.hash(json.writeValueAsString(List.of("scope","00Ab")));
         db.update("INSERT INTO crm_wecom_identity(id,tenant_id,identity_key,display_name,created_at) VALUES(11,?,?,'旧昵称',UTC_TIMESTAMP(6))",
                 tenant,identity);
-        var notes=new Notes("甲店 000000","说明",List.of("000000"),List.of(new Tag("id","组","名称",1)));
+        var notes=new Notes("甲店 000000","说明",List.of("000000"),List.of(new Tag("id","组","名称",1)),201);
         var empty=new Notes(null,null,null,null);
         String url="https://wx.qlogo.cn/test";
         var first=command(tenant,key,"1","00Ab",1,100,url,notes);
@@ -112,16 +112,21 @@ class WecomFenceTest {
         assertThat(db.queryForObject("SELECT avatar_version FROM crm_wecom_identity WHERE id=11",Long.class)).isOne();
         assertThat(db.queryForObject("SELECT external_userid FROM crm_wecom_identity WHERE id=11",String.class)).isEqualTo("00Ab");
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE active=1",Integer.class)).isEqualTo(2);
-        var third=command(tenant,key,"1","00Ab",3,100,null,new Notes(null,null,null,List.of()));
-        tx.executeWithoutResult(t->rotated.apply(third,expires,"three"));
+        var degraded=command(tenant,key,"1","00Ab",3,100,null,
+                new Notes(null,null,null,List.of(new Tag("id",null,null,null))));
+        tx.executeWithoutResult(t->rotated.apply(degraded,expires,"degraded"));
         String aad=json.writeValueAsString(List.of(tenant,key,identity,"1",100));
-        var data=db.queryForObject("SELECT ciphertext FROM crm_wecom_relation_detail WHERE employee_id='1'",byte[].class);
+        String select="SELECT ciphertext FROM crm_wecom_relation_detail WHERE employee_id='1'";
+        assertThat(rotated.open("B",aad,db.queryForObject(select,byte[].class))).isEqualTo(notes);
+        var third=command(tenant,key,"1","00Ab",4,100,null,new Notes(null,null,null,List.of()));
+        tx.executeWithoutResult(t->rotated.apply(third,expires,"three"));
+        var data=db.queryForObject(select,byte[].class);
         assertThat(new String(data,java.nio.charset.StandardCharsets.UTF_8)).doesNotContain("甲店","000000");
-        assertThat(rotated.open("B",aad,data)).isEqualTo(new Notes("甲店 000000","说明",List.of("000000"),List.of()));
+        assertThat(rotated.open("B",aad,data)).isEqualTo(new Notes("甲店 000000","说明",List.of("000000"),List.of(),201));
         assertThatThrownBy(()->rotated.open("B",aad+"different",data)).hasMessage("KEY_UNAVAILABLE");
         var stale=command(tenant,key,"2","00Ab",2,120,"https://wx.qlogo.cn/late",empty);
         assertThatThrownBy(()->tx.execute(t->store.apply(stale,expires,"late"))).isInstanceOf(StateConflictException.class);
-        var again=command(tenant,key,"1","00Ab",4,200,url+"2",empty);
+        var again=command(tenant,key,"1","00Ab",5,200,url+"2",empty);
         tx.executeWithoutResult(t->store.apply(again,expires,"four"));
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE active=0",Long.class)).isOne();
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE acquisition=1",Long.class)).isZero();
@@ -133,9 +138,9 @@ class WecomFenceTest {
         assertThat(plan.get("key")).isEqualTo("uk_wecom_original");
         assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_contact_method",Long.class)).isZero();
         db.update("UPDATE crm_wecom_identity SET external_userid='bad' WHERE id=11");
-        var mismatch=command(tenant,key,"1","00Ab",5,200,null,empty);
+        var mismatch=command(tenant,key,"1","00Ab",6,200,null,empty);
         assertThatThrownBy(()->tx.execute(t->store.apply(mismatch,expires,"conflict"))).isInstanceOf(StateConflictException.class);
-        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delta_receipt",Integer.class)).isEqualTo(5);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_delta_receipt",Integer.class)).isEqualTo(6);
     }
     private void snapshots(JdbcTemplate db,TransactionTemplate tx,JdbcWecomFence fence,String key){
         var tenant=UUID.randomUUID().toString();

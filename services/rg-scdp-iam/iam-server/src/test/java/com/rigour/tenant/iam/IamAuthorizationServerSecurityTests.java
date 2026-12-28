@@ -680,9 +680,8 @@ class IamAuthorizationServerSecurityTests {
         assertThat(hash).isEqualTo(digest);
         var day=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
         var history=new com.rigour.tenant.iam.infrastructure.persistence.auth.WorkbenchLoginHistory(jdbcTemplate);
-        var query=new com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery("DEVICE-TEST",day);
         String number=com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.number(tenant,digest);
-        assertThat(history.read(tenant,query)).extracting(e->e.deviceNumber()).contains(number);
+        assertThat(history.read(tenant,"DEVICE-TEST",day)).extracting(e->e.deviceNumber()).contains(number);
         String path="/internal/v1/iam/workbench-device-logins";
         var body=toJson(java.util.Map.of("employeeCode","DEVICE-TEST","date",day.toString()));
         var signed=post(path).contentType("application/json").content(body);
@@ -694,8 +693,8 @@ class IamAuthorizationServerSecurityTests {
         com.rigour.shared.context.OutboundContextHeaders.service(contextSigner,"POST",route,"unrelated-service",
                 tenant.toString(),"iam:workbench:device-history").forEach(unrelated::header);
         mockMvc.perform(unrelated).andExpect(status().isForbidden());
-        assertThat(history.read(UUID.randomUUID(),query)).isEmpty();
-        assertThat(history.read(tenant,new com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.LoginQuery("UNRELATED",day))).isEmpty();
+        assertThat(history.read(UUID.randomUUID(),"DEVICE-TEST",day)).isEmpty();
+        assertThat(history.read(tenant,"UNRELATED",day)).isEmpty();
         assertThat(com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.number(tenant,
                 com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation.punchHash(instance,null))).isEqualTo(number);
         } finally {

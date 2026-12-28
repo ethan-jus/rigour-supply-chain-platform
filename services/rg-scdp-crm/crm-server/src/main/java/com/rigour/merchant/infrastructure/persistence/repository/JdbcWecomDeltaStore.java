@@ -167,7 +167,8 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
         var n=c.fact().notes();
         var old=prior.isEmpty()?new Notes(null,null,null,null):prior.getFirst();
         var merged=new Notes(n.remark()==null?old.remark():n.remark(),n.description()==null?old.description():n.description(),
-                n.mobiles()==null?old.mobiles():n.mobiles(),n.tags()==null?old.tags():n.tags());
+                n.mobiles()==null?old.mobiles():n.mobiles(),mergeTags(n.tags(),old.tags()),
+                n.addWay()==null?old.addWay():n.addWay());
         if(!prior.isEmpty() && merged.equals(old) && "SNAPSHOT".equals(source))
             return prev==null || prev.auth()==null || !c.employeeName().equals(prev.name());
         var sealed=RecordEnvelope.seal(secret(keyVersion),aad,JSON.writeValueAsBytes(merged));
@@ -176,6 +177,14 @@ public class JdbcWecomDeltaStore implements WecomDeltaStore {
                 ON DUPLICATE KEY UPDATE key_version=VALUES(key_version),ciphertext=VALUES(ciphertext)
                 """,t,id,employee,added,keyVersion,sealed);
         return true;
+    }
+    // Membership comes from the current observation. Only fill missing labels for surviving IDs.
+    static List<Tag> mergeTags(List<Tag> current,List<Tag> prior){
+        if(current==null)return prior;
+        if(current.isEmpty() || prior==null || prior.isEmpty())return current;
+        var byId=new HashMap<String,Tag>();
+        for(var tag:prior)if(tag.id()!=null)byId.put(tag.id(),tag);
+        return current.stream().map(t->t.fillFrom(byId.get(t.id()))).toList();
     }
     private String secret(String version){
         if(!version.matches("[A-Z0-9_]{1,32}"))throw new IllegalStateException("KEY_UNAVAILABLE");

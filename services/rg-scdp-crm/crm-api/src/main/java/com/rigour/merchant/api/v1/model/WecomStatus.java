@@ -12,7 +12,7 @@ public final class WecomStatus {
         @Override public String toString(){return "[profile]";}
     }
     public record Follow(boolean mine,String employeeName,String userid,String remark,String description,
-                         List<String> mobiles,List<String> tags,long addedAt){
+                         List<String> mobiles,List<String> tags,long addedAt,Integer addWay){
         @Override public String toString(){return "[follow]";}
     }
 }

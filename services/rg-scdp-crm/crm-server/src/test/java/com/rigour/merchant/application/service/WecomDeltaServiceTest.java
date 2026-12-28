@@ -46,4 +46,15 @@ class WecomDeltaServiceTest {
             verify(store,never()).apply(any(),any(),any());
         }
     }
+
+    @Test void crmAcceptsOnlyTheSameSixtySecondWindowAsTheReader(){
+        for(int offset:List.of(60,61)){
+            var f=new CustomerFactV2("00Ab","名称",null,Instant.ofEpochSecond(c.observedAt().getEpochSecond()+offset),
+                    new Notes(null,null,null,null,201));
+            var cmd=new Command(m,m.eventId(),c.refreshId(),"员工",7,1,c.observedAt(),f.presence(),"FOLLOW_USER",f);
+            if(offset==60)WecomDeltaService.validate(cmd);
+            else assertThatThrownBy(()->WecomDeltaService.validate(cmd))
+                    .isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
+        }
+    }
 }

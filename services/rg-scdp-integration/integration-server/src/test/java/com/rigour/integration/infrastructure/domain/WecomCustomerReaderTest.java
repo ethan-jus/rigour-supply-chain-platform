@@ -3,6 +3,11 @@ package com.rigour.integration.infrastructure.domain;
 import static org.assertj.core.api.Assertions.*;
 import static com.rigour.integration.api.v1.model.WecomDelta.*;
 import java.util.*;
+import java.time.Instant;
+import static org.mockito.Mockito.*;
+import com.rigour.integration.application.service.wecom.ScopeConfig.Domain;
+import com.rigour.integration.application.service.wecom.ScopeModels.Failure;
+import com.rigour.integration.infrastructure.domain.HttpWecomSources.Official;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.*;
 
@@ -53,5 +58,71 @@ class WecomCustomerReaderTest {
         assertThat(fact.notes().tags()).isEmpty();
         assertThat(fact.notes().remark()).isNull();
         assertThat(fact.presence()).isEqualTo(35);
+    }
+
+    @Test void clockBoundaryAndOptionalChannelPreserveOldJson(){
+        var now=Instant.now();
+        assertThat(validFollowTime(now.getEpochSecond()+60,now)).isTrue();
+        assertThat(validFollowTime(now.getEpochSecond()+61,now)).isFalse();
+        for(long bad:List.of(0L,-1L,Long.MAX_VALUE))
+            assertThatThrownBy(()->WecomCustomerReader.pages("e","a",c->page("e","",
+                    entry("a").replace("1700000000",Long.toString(bad))))).hasMessage("INCOMPLETE_DETAIL");
+        String old="""
+                {"remark":"old","description":null,"mobiles":null,"tags":null}
+                """.strip();
+        var parsed=json.readValue(old,Notes.class);
+        assertThat(parsed.addWay()).isNull();
+        assertThat(json.writeValueAsString(parsed)).isEqualTo(old);
+        var fact=WecomCustomerReader.pages("e","a",c->page("e","","""
+                {"userid":"a","createtime":%d,"add_way":0,"state":"secret"}
+                """.formatted(now.getEpochSecond()+60)));
+        assertThat(fact.presence()).isEqualTo(67);
+        assertThat(fact.notes().addWay()).isZero();
+        assertThat(json.writeValueAsString(fact)).doesNotContain("secret");
+    }
+
+    @Test void singleAndSnapshotLookupsAreScopedAndDoNotMixPersonalOrDeletedTags(){
+        var sources=mock(HttpWecomSources.class);
+        UUID tenant=UUID.randomUUID();
+        int i=0;
+        for(var domain:List.of(
+                new Domain(tenant,"xa","西安","Corp","1","10","20",null,false,null),
+                new Domain(UUID.randomUUID(),"xa","西安","Corp","1","10","20",null,false,null),
+                new Domain(tenant,"xa","西安","Corp","2","10","20",null,false,null),
+                new Domain(tenant,"xa","西安","Other","1","10","20",null,false,null))){
+            var api=mock(Official.class);
+            when(sources.official(domain)).thenReturn(api);
+            when(api.customer("e","")).thenReturn(page("e","","""
+                    {"userid":"a","createtime":100,"add_way":201,"tags":[{"tag_id":"x","tag_name":""},
+                     {"tag_id":"y","tag_name":"原名","type":1},{"tag_id":"z","type":2,"tag_name":"个人"}]}
+                    """));
+            String label="名称"+(++i);
+            var dict=Official.parseTags(json.readTree("""
+                    {"tag_group":[{"group_name":"组","tag":[{"id":"x","name":"%s"},{"id":"y","name":"新名"},
+                      {"id":"z","name":"企业"},{"id":"gone","name":"旧","deleted":true}]}]}
+                    """.formatted(label)));
+            assertThat(dict).doesNotContainKey("gone");
+            when(api.corporateTags()).thenReturn(dict);
+            var single=new WecomCustomerReader(sources).read(domain,"e","a");
+            assertThat(single.notes().tags()).containsExactly(new Tag("x","组",label,1),
+                    new Tag("y","组","原名",1),new Tag("z",null,"个人",2));
+            assertThat(single.notes().addWay()).isEqualTo(201);
+            assertThat(new WecomSnapshotSource(sources).connect(domain,"a").read("e")).isEqualTo(single);
+        }
+    }
+
+    @Test void missingOrRateLimitedDictionaryDoesNotLoseTags(){
+        var api=mock(Official.class);
+        when(api.customer("e","")).thenReturn(page("e","",entry("a")),page("e","","""
+                {"userid":"a","createtime":100,"tags":[],"tag_id":["x","y"],"add_way":1}
+                """));
+        WecomCustomerReader.read(api,"e","a");
+        verify(api,never()).corporateTags();
+        when(api.corporateTags()).thenThrow(new Failure("RATE_LIMIT"),new Failure("WECOM_UNAVAILABLE"));
+        for(int i=0;i<2;i++){
+            var notes=WecomCustomerReader.read(api,"e","a").notes();
+            assertThat(notes.tags()).containsExactly(new Tag("x",null,null,null),new Tag("y",null,null,null));
+            assertThat(notes.addWay()).isOne();
+        }
     }
 }
