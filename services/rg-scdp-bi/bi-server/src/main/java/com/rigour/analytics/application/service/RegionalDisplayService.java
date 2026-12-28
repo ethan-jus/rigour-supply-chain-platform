@@ -168,8 +168,8 @@ public class RegionalDisplayService {
         BigDecimal[] axisMax = new BigDecimal[metrics.length];
         BigDecimal[] axisStep = new BigDecimal[metrics.length];
         for (int i = 0; i < metrics.length; i++) {
-            // 累计只看规模。归属不完整的维度不评比，其余维度在展示取整前比较。
-            leaders[i] = "all".equals(period) || totals.incomplete()[i]
+            // 各周期仅按已归属五区的原始值排名，保留并列。无有效销售覆盖时不评企微。
+            leaders[i] = i == 0 && (!complete || matched == 0)
                     ? new int[0] : leaders(metrics[i]);
             var scaled = scaleMetric(metrics[i], i >= 2, totals.sparse()[i]);
             heights[i] = scaled.heights();

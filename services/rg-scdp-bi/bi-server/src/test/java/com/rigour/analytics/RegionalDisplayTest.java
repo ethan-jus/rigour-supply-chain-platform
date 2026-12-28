@@ -131,7 +131,7 @@ class RegionalDisplayTest {
         db.execute("UPDATE bi_sales_order_fact SET customer_code='  ' WHERE customer_code='3'");
         var partial=service.read(DEVICE,"month",null,null);
         assertThat(partial.orderCoverage()).isEqualTo("PARTIAL");
-        assertThat(partial.leaders()[1]).isEmpty();
+        assertThat(partial.leaders()[1]).containsExactly(1);
         assertThat(partial.heights()[2]).containsExactly(view.heights()[2]);
         db.execute("UPDATE bi_sales_order_fact SET customer_code=NULL");
         var waiting=service.read(DEVICE,"month",null,null);
@@ -262,10 +262,11 @@ class RegionalDisplayTest {
         assertThat(near.heights()[2]).containsExactly(88, 53, 71, 43, 88);
         assertThat(near.leaders()[2]).containsExactly(4);
         var all = service.read(DEVICE, "all", null, null);
-        for (int[] leaders : all.leaders()) assertThat(leaders).isEmpty();
-        db.update("INSERT INTO bi_sales_payment_fact VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',?,'未匹配',1000,0)", day);
+        assertThat(all.leaders()[2]).containsExactly(4);
+        assertThat(all.leaders()[3]).containsExactly(3);
+        db.update("INSERT INTO bi_sales_payment_fact VALUES ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',?,'未匹配',90000000,0)", day);
         var partial = service.read(DEVICE, "month", null, null);
-        assertThat(partial.leaders()[3]).isEmpty();
+        assertThat(partial.leaders()[3]).containsExactly(3);
         assertThat(partial.leaders()[2]).containsExactly(4);
     }
 
@@ -417,13 +418,16 @@ class RegionalDisplayTest {
         assertThat(view.peopleCoverage()).isEqualTo("PARTIAL");
         assertThat(view.matchedSales()).isEqualTo(6);
         assertThat(view.totalSales()).isEqualTo(11);
-        assertThat(view.leaders()[0]).isEmpty();
+        assertThat(view.leaders()[0]).containsExactly(3);
+        assertThat(service.read(DEVICE,"all",null,null).leaders()[0]).containsExactly(3);
         assertThat(view.heights()[0]).containsExactly(75,75,75,100,75);
         for (var invalid : List.of(new RegionalSource.Snapshot(UUID.randomUUID(),data.observed(),rows),
                 new RegionalSource.Snapshot(TENANT,data.observed()-10800,rows),
                 new RegionalSource.Snapshot(TENANT,data.observed(),List.of(new RegionalSource.Account("0","E0","1",Map.of()))))) {
             when(upstream.snapshot(TENANT)).thenReturn(Optional.of(invalid));
-            assertThat(service.read(DEVICE,"month",null,null).peopleCoverage()).isEqualTo("WAITING");
+            var pending = service.read(DEVICE,"month",null,null);
+            assertThat(pending.peopleCoverage()).isEqualTo("WAITING");
+            assertThat(pending.leaders()[0]).isEmpty();
         }
         verify(upstream,never()).reach(any(),any());
     }
