@@ -145,7 +145,7 @@ public class RegionalDisplayService {
                 && counts.groups().keySet().containsAll(Set.of(0,1,2,3,4))
                 && counts.expiresAt()!=null && counts.expiresAt()>clock.millis();
         int matched=counts.sales().size(), total=report.directory().members().size();
-        String peopleCoverage=!complete ? "WAITING" : matched>0 && matched<total ? "PARTIAL" : "READY";
+        String peopleCoverage=!complete ? "WAITING" : matched<total ? "PARTIAL" : "READY";
         totals.incomplete()[0]=!"READY".equals(peopleCoverage);
         if (complete)
             for (int i=0;i<5;i++) metrics[0][i]=BigDecimal.valueOf(counts.groups().get(i));

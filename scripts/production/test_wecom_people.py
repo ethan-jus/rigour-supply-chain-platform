@@ -59,3 +59,13 @@ class PeopleTest(unittest.TestCase):
                 sync.publish({'bad': set()}, path)
             self.assertEqual(path.read_text(), '{"ok":true}')
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    @patch.object(sync, 'contacts', return_value={})
+    @patch.object(sync, 'match', return_value={'7':'AbC'})
+    @patch.object(sync, 'staff', return_value=[row])
+    def test_final_authorization_ignores_userid_case(self, *_):
+        def get(path, **kwargs):
+            return {'department/list': {'department':[{'id':2,'name':'销售中心'}]},
+                    'user/list': {'userlist':[{'userid':'ABC','status':1}]},
+                    'externalcontact/get_follow_user_list': {'follow_user':['abc']}}[path]
+        self.assertEqual(len(sync.collect(get,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')['sellers']), 1)

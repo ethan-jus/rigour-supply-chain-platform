@@ -59,10 +59,11 @@ def staff(tenant):
       WHERE d.deleted=0 AND d.status_code='ACTIVE' AND p.depth<12
     )
     SELECT JSON_ARRAY(CAST(e.id AS CHAR),e.employee_code,e.employee_name,e.mobile,
-        CAST(d.id AS CHAR),d.department_name,a.department_id=d.id)
+        CAST(d.id AS CHAR),d.department_name,
+        EXISTS (SELECT 1 FROM hr_employee_assignment a WHERE a.tenant_id=e.tenant_id
+          AND a.employee_code=e.employee_code AND a.department_id=d.id
+          AND a.effective_to IS NULL AND a.effective_from<=UTC_TIMESTAMP(6)))
     FROM hr_employee e JOIN dep d ON d.tenant_id=e.tenant_id AND d.id=e.department_id
-    LEFT JOIN hr_employee_assignment a ON a.tenant_id=e.tenant_id
-      AND a.employee_code=e.employee_code AND a.effective_to IS NULL
     WHERE d.depth>0 AND e.deleted=0 AND e.employment_status='ACTIVE'
       AND (e.leave_date IS NULL OR e.leave_date>UTC_TIMESTAMP())
       AND (e.entry_date IS NULL OR e.entry_date<=UTC_TIMESTAMP()) ORDER BY e.id;
@@ -189,11 +190,11 @@ def collect(get, tenant):
             if len(sellers) % 20 == 0:
                 print('processed', len(sellers), flush=True)
     require(staff(tenant) == rows, 'HR roster changed')
-    active = {u['userid'] for u in get('user/list', department_id=next(
+    active = {u['userid'].casefold() for u in get('user/list', department_id=next(
         d['id'] for d in get('department/list')['department'] if d['name'] == '销售中心'),
         fetch_child=1)['userlist'] if u['status'] == 1}
-    follow = set(get('externalcontact/get_follow_user_list')['follow_user'])
-    require(set(roster.values()) <= active & follow, 'authorization changed')
+    follow = {v.casefold() for v in get('externalcontact/get_follow_user_list')['follow_user']}
+    require({uid.casefold() for uid in roster.values()} <= active & follow, 'authorization changed')
     return dict(tenant=str(uuid.UUID(tenant)), observed=observed, sellers=sellers)
 
 def publish(snapshot, path):

@@ -68,9 +68,15 @@ class RegionalDisplayTest {
             cities.put(codes.get(i),i==0?1:0);
         }
         when(upstream.catalog(TENANT)).thenReturn(new AdminDivisionCatalog("v1","test","test",nodes));
-        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(coveredSales(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,
                 new Stores(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0,true)));
         assertThat(coverage.save(TENANT,"admin",plan)).isTrue();
+    }
+
+    private Map<String,Integer> coveredSales() {
+        var result = new HashMap<String,Integer>();
+        for (var staff : store.staff(TENANT.toString())) result.put(staff.id(), 0);
+        return result;
     }
 
     private void ready() {
@@ -309,7 +315,7 @@ class RegionalDisplayTest {
         var cities=new HashMap<String,Integer>();
         codes.subList(1,codes.size()).forEach(code->cities.put(code,0));
         cities.put("110000",3);
-        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(coveredSales(),cities,
                 Map.of(1,3,2,0,3,0,4,0),Map.of(),3,NOW.toEpochMilli(),NOW.toEpochMilli()+1000,null,
                 new Stores(Map.of(),cities,Map.of(1,3,2,0,3,0,4,0),Map.of(),3,0,true)));
         var counts=coverage.report(t,null,NOW).counts();
@@ -339,7 +345,7 @@ class RegionalDisplayTest {
     @Test void oldCrmPeriodCountsCannotBecomeFirstContactCounts() {
         ready();
         var old=new Stores(Map.of(),Map.of(),Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0,null);
-        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(coveredSales(),Map.of(),
                 Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,old));
         var view=service.read(DEVICE,"month",null,null);
         assertThat(view.peopleCoverage()).isEqualTo("READY");
@@ -347,11 +353,20 @@ class RegionalDisplayTest {
         assertThat(coverage.report(TENANT.toString(),null,NOW).counts().stores()).isNull();
     }
 
+    @Test void noSaleCoveredCannotWinEvenWithGroupSummary() {
+        ready();
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
+                Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,null));
+        var screen=service.read(DEVICE,"month",null,null);
+        assertThat(screen.peopleCoverage()).isEqualTo("PARTIAL");
+        assertThat(screen.leaders()[0]).isEmpty();
+    }
+
     @Test void screenUsesPeopleIndependentlyOfStoreLinks() {
         ready();
         for (int n=0;n<=2;n++) {
             var stores=new Stores(Map.of(),Map.of(),Map.of(0,0,1,n,2,0,3,0,4,0),Map.of(),n,2-n,true);
-            when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
+            when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(coveredSales(),Map.of(),
                     Map.of(0,2,1,0,2,0,3,0,4,0),Map.of(),2,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,stores));
             var view=service.read(DEVICE,"month",null,null);
             assertThat(view.peopleCoverage()).isEqualTo("READY");
