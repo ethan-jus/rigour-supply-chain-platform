@@ -39,7 +39,12 @@ class CurrentTokenValidationFilterTest {
     void publicBootstrapOnlySkipsExactGetPaths() {
         var properties=new GatewaySecurityProperties();properties.setCurrentTokenValidationEnabled(true);
         var filter=new CurrentTokenValidationFilter(RestClient.builder().build(),properties,failureWriter());
-        for(String path:List.of(CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH,CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH,
+        String devices = "/api/v1/analytics/supply/dashboard/regional-devices";
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET",devices))).isFalse();
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest("POST",devices+"/bind"))).isFalse();
+        assertThat(filter.shouldNotFilter(new MockHttpServletRequest("POST",devices+"/disable"))).isFalse();
+        for(String path:List.of("/api/v1/analytics/regional-display",
+                CurrentTokenValidationFilter.PUBLIC_HUOLALA_START_PATH,CurrentTokenValidationFilter.PUBLIC_HUOLALA_CALLBACK_PATH,
                 "/api/v1/sales/mobile-release/android", "/api/v1/sales/mobile-release/ios", "/api/v1/sales/mobile-release/harmony")) {
             assertThat(filter.shouldNotFilter(new MockHttpServletRequest("GET",path))).isTrue();
             assertThat(filter.shouldNotFilter(new MockHttpServletRequest("POST",path))).isFalse();

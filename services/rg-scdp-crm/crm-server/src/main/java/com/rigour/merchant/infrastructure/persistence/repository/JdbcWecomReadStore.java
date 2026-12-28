@@ -43,6 +43,11 @@ public class JdbcWecomReadStore implements WecomReadStore {
         return enabled.stream().filter(profile::contains).filter(d->d.startsWith(tenant+"/"))
                 .map(d->d.substring(tenant.length()+1)).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
+    Set<String> reachScopes(String tenant) {
+        if (!redact) return Set.of();
+        return enabled.stream().filter(d -> d.startsWith(tenant + "/"))
+                .map(d -> d.substring(tenant.length()+1)).collect(java.util.stream.Collectors.toSet());
+    }
     boolean allowCopy(Lease lease) { return copy.contains(lease.domain()); }
 
     private static void require(boolean ok){

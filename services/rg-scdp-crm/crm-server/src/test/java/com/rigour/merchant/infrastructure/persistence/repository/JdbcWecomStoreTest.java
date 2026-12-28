@@ -6,6 +6,8 @@ import com.rigour.merchant.api.v1.model.StoreContactModels.Create;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.time.Instant;
+import com.rigour.merchant.api.v1.model.RegionalReach.Seller;
+import com.rigour.merchant.api.v1.model.RegionalReach.Request;
 import java.util.*;
 import com.rigour.integration.api.v1.model.WecomRead.*;
 import com.rigour.integration.api.v1.model.WecomDelivery.Notice;
@@ -439,5 +441,51 @@ class JdbcWecomStoreTest {
         assertThat(customers.read(a,q,"90000001",null,System.currentTimeMillis()).items()).isEmpty();
         var mismatch=new WecomCustomer.Query("ALL",null,null,"ACTIVE","3",null,null,null,20);
         assertThat(customers.read(rights("1",false),mismatch,null,null,System.currentTimeMillis()).items()).isEmpty();
+    }
+
+    @Test void regionalReachUnionsAtEachLevelAndSuppressesIncompleteTotals() {
+        var db=JdbcStorePoolStoreTest.jdbc;
+        var b=grant(1,false);
+        var fence=new JdbcWecomFence(db);
+        var read=new JdbcWecomReadStore(db,null,null,true,Set.of(b.domain()),Set.of(),Set.of(),Set.of());
+        var query=new JdbcRegionalReachQuery(db,read);
+        var roster=new HashMap<String,Seller>();
+        var xa=new Seller("E2","610100",0,List.of("P","A"));
+        roster.put("2",xa);
+        roster.put("3",new Seller("E3","610100",0,List.of("P","B")));
+        var start=now.minusSeconds(10);
+        var request=new Request(roster,start,now.plusSeconds(1));
+        sync("2",1,customer("a","BASELINE"),customer("b","BASELINE"),new CustomerFact("left","示例",start.minusSeconds(1),"BASELINE"));
+        sync("2",2,customer("a","BASELINE"),customer("b","BASELINE"));
+        sync("3",1,customer("b","BASELINE"),customer("c","BASELINE"));
+        fence.receive(new Notice(f.tenant,b.scope(),1,false));
+        db.update("UPDATE crm_wecom_relation SET auth_scope=?,binding_revision=1 WHERE tenant_id=?",b.scope(),f.tenant);
+        db.update("UPDATE crm_wecom_identity SET identity_scope='corp:app' WHERE tenant_id=?",f.tenant);
+        assertThat(query.counts(f.tenant,request).national()).isNull();
+        read.renew(b);
+        var result=query.counts(f.tenant,request);
+        assertThat(result.sales()).containsEntry("2",2).containsEntry("3",2);
+        assertThat(result.cities()).containsEntry("610100",3);
+        assertThat(result.departments()).containsEntry("P",3).containsEntry("A",2).containsEntry("B",2);
+        assertThat(query.counts(f.tenant,new Request(roster,null,start)).national()).isEqualTo(1);
+        assertThat(query.counts(f.tenant,new Request(roster,null,now)).national()).isEqualTo(4);
+        assertThat(query.counts(f.tenant,new Request(roster,now,now.plusSeconds(5))).national()).isZero();
+        roster.put("3",new Seller("E3","620100",0,List.of("P","B")));
+        assertThat(query.counts(f.tenant,request).groups()).containsEntry(0,3);
+        roster.put("3",new Seller("E3","620100",1,List.of("C")));
+        result=query.counts(f.tenant,request);
+        assertThat(result.groups()).containsEntry(0,2).containsEntry(1,2);
+        assertThat(result.national()).isEqualTo(3);
+        assertThat(query.counts(UUID.randomUUID().toString(),request).sales()).isEmpty();
+        roster.put("4",new Seller("E4","610100",0,List.of("P","A")));
+        result=query.counts(f.tenant,request);
+        assertThat(result.national()).isNull();
+        assertThat(result.cities()).doesNotContainKey("610100");
+        assertThat(result.groups()).doesNotContainKey(0).containsEntry(1,2);
+        roster.remove("4");
+        db.update("UPDATE crm_wecom_relation SET binding_revision=2 WHERE tenant_id=? AND employee_id='2'",f.tenant);
+        assertThat(query.counts(f.tenant,request).national()).isNull();
+        read.renew(grant(2,true));
+        assertThat(query.counts(f.tenant,request).groups()).isEmpty();
     }
 }

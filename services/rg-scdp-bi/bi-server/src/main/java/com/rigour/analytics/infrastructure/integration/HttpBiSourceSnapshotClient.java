@@ -2,6 +2,11 @@ package com.rigour.analytics.infrastructure.integration;
 
 import com.rigour.analytics.application.port.out.BiSourceSnapshotClient;
 import com.rigour.shared.context.*;
+import com.rigour.analytics.application.port.out.RegionalSource;
+import com.rigour.merchant.api.v1.model.RegionalReach.*;
+import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
+import com.rigour.shared.core.api.ApiResponse;
+import org.springframework.core.ParameterizedTypeReference;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -16,7 +21,9 @@ import java.util.*;
 
 /** BI v1 专用源投影客户端。金额和大整数只接受精确文本，避免 JSON 浮点转换损失。 */
 @Component
-public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient {
+public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient, RegionalSource {
+    @Value("${rigour.business-settings.base-url:http://rigour-business-settings-service}")
+    private String settings;
     private final TrustedContextSigner signer;
     private final RestClient client;
     private final Map<String, String> bases;
@@ -89,23 +96,7 @@ public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient 
         if (base == null || !dataset.matches("[A-Z][A-Z0-9_]{1,99}"))
             throw new IllegalArgumentException("未知源投影");
         URI uri = URI.create(base + dataset + suffix);
-        UUID service =
-                UUID.nameUUIDFromBytes(
-                        "rigour-bi-domain-source-projection"
-                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        var actor =
-                new CallerIdentity(
-                        "SERVICE",
-                        service,
-                        tenant,
-                        null,
-                        null,
-                        UUID.randomUUID(),
-                        0,
-                        0,
-                        0,
-                        Set.of(),
-                        Set.of(source.toLowerCase(Locale.ROOT) + ":analytics:source-read"));
+        var actor = caller(tenant, source.toLowerCase(Locale.ROOT) + ":analytics:source-read");
         var result =
                 client.get()
                         .uri(uri)
@@ -119,6 +110,44 @@ public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient 
             result = result.path("data");
         }
         return result;
+    }
+
+    private CallerIdentity caller(UUID tenant, String permission) {
+        UUID service =
+                UUID.nameUUIDFromBytes(
+                        "rigour-bi-domain-source-projection"
+                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return
+                new CallerIdentity(
+                        "SERVICE",
+                        service,
+                        tenant,
+                        null,
+                        null,
+                        UUID.randomUUID(),
+                        0,
+                        0,
+                        0,
+                        Set.of(),
+                        Set.of(permission));
+    }
+
+    public AdminDivisionCatalog catalog(UUID tenant) {
+        URI uri = URI.create(base(settings) + "/internal/v1/business-settings/admin-divisions");
+        var actor = caller(tenant, "settings:admin-division:read");
+        ApiResponse<AdminDivisionCatalog> result = client.get().uri(uri)
+                .headers(h -> signed(actor, uri, "GET").forEach(h::set))
+                .retrieve().body(new ParameterizedTypeReference<>() {});
+        if (result == null || !"OK".equals(result.code()) || result.data() == null)
+            throw new IllegalStateException("行政区划不可用");
+        return result.data();
+    }
+
+    public Counts reach(UUID tenant, Request request) {
+        URI uri = URI.create(bases.get("CRM").replace("/api/v1/crm/", "/internal/v1/crm/") + "wecom-reach");
+        var actor = caller(tenant, "crm:analytics:source-read");
+        return client.post().uri(uri).headers(h -> signed(actor,uri,"POST").forEach(h::set))
+                .body(request).retrieve().body(Counts.class);
     }
 
     private static String required(JsonNode node, String key) {

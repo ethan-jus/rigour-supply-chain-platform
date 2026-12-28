@@ -10,7 +10,7 @@ import java.util.UUID;
 
 /** 当前组织/业务关联变化后原子重建人员和拜访投影；失败拒绝请求，不能返回旧的扩大范围。 */
 @Component
-public class BiPeopleProjector {
+public class BiPeopleProjector implements RegionalOrganization {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.rigour.shared.cache.QueryCache queryCache = com.rigour.shared.cache.QueryCache.disabled();
 
