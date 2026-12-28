@@ -16,6 +16,28 @@ import java.util.concurrent.atomic.*;
 /** 真实 HTTP 响应中的金额与大整数精度，以及跨服务签名契约。 */
 class HttpBiSourceSnapshotClientTest {
     @Test
+    void readsBothWecomSnapshotVersions(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        String base = "http://127.0.0.1";
+        var client = new HttpBiSourceSnapshotClient(null, base, base, base, base, base, base,
+                org.springframework.web.client.RestClient.builder());
+        var path = dir.resolve("people.json");
+        org.springframework.test.util.ReflectionTestUtils.setField(client, "snapshotPath", path.toString());
+        var tenant = UUID.randomUUID();
+        for (String extra : List.of("", ",\"excludedTestCode\":\"T\"")) {
+            java.nio.file.Files.writeString(path, """
+                    {"tenant":"%s","observed":123,"sellers":[{"id":"7","code":"E",
+                    "department":"D","days":{"2026-12-28":[1,2]}}]%s}
+                    """.formatted(tenant, extra));
+            var data = client.snapshot(tenant).orElseThrow();
+            assertThat(data.observed()).isEqualTo(123);
+            assertThat(data.sellers().getFirst().days()).containsEntry("2026-12-28", List.of(1,2));
+            assertThat(data.excludedTestCode()).isEqualTo(extra.isEmpty() ? null : "T");
+            assertThat(client.snapshot(UUID.randomUUID()).orElseThrow().sellers()).isEmpty();
+        }
+    }
+
+    @Test
     void keepsExactTextAndRejectsNumericSourceFields() throws Exception {
         var trust = new ContextTrustProperties();
         trust.setKeysBase64(Map.of("v1", Base64.getEncoder().encodeToString(new byte[32])));

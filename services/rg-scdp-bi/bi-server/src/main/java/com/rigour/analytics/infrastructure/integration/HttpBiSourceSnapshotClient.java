@@ -157,7 +157,7 @@ public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient,
         } catch (RuntimeException unavailable) {
             // 采集文件不存在或不可读，禁止混入旧 CRM 或人工数字。
         }
-        return Optional.of(new Snapshot(tenant, 0, List.of()));
+        return Optional.of(new Snapshot(tenant, 0, List.of(), null));
     }
 
     public Counts reach(UUID tenant, Request request) {

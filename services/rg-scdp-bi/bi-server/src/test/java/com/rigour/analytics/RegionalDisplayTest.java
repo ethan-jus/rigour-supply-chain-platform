@@ -405,7 +405,7 @@ class RegionalDisplayTest {
             rows.add(new RegionalSource.Account(""+i,"E"+i,""+i,
                     Map.of("2026-11-30",List.of(99),"2026-12-01",List.of(1,2,i+3))));
         }
-        var data = new RegionalSource.Snapshot(TENANT,NOW.getEpochSecond(),rows);
+        var data = new RegionalSource.Snapshot(TENANT,NOW.getEpochSecond(),rows,null);
         when(upstream.snapshot(TENANT)).thenReturn(Optional.of(data));
         var report=coverage.report(TENANT.toString(),Instant.parse("2026-11-30T16:00:00Z"),NOW);
         assertThat(report.counts().national()).isEqualTo(8);
@@ -421,9 +421,9 @@ class RegionalDisplayTest {
         assertThat(view.leaders()[0]).containsExactly(3);
         assertThat(service.read(DEVICE,"all",null,null).leaders()[0]).containsExactly(3);
         assertThat(view.heights()[0]).containsExactly(75,75,75,100,75);
-        for (var invalid : List.of(new RegionalSource.Snapshot(UUID.randomUUID(),data.observed(),rows),
-                new RegionalSource.Snapshot(TENANT,data.observed()-10800,rows),
-                new RegionalSource.Snapshot(TENANT,data.observed(),List.of(new RegionalSource.Account("0","E0","1",Map.of()))))) {
+        for (var invalid : List.of(new RegionalSource.Snapshot(UUID.randomUUID(),data.observed(),rows,null),
+                new RegionalSource.Snapshot(TENANT,data.observed()-10800,rows,null),
+                new RegionalSource.Snapshot(TENANT,data.observed(),List.of(new RegionalSource.Account("0","E0","1",Map.of())),null))) {
             when(upstream.snapshot(TENANT)).thenReturn(Optional.of(invalid));
             var pending = service.read(DEVICE,"month",null,null);
             assertThat(pending.peopleCoverage()).isEqualTo("WAITING");
