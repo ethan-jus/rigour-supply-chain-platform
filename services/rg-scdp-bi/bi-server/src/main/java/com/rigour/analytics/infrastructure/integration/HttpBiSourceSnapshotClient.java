@@ -143,6 +143,23 @@ public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient,
         return result.data();
     }
 
+    @Value("${rigour.bi.wecom-snapshot:}")
+    private String snapshotPath;
+
+    private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
+
+    @Override
+    public Optional<Snapshot> snapshot(UUID tenant) {
+        if (snapshotPath == null || snapshotPath.isBlank()) return Optional.empty();
+        try {
+            var data = JSON.readValue(new java.io.File(snapshotPath), Snapshot.class);
+            if (tenant.equals(data.tenant())) return Optional.of(data);
+        } catch (RuntimeException unavailable) {
+            // 采集文件不存在或不可读，禁止混入旧 CRM 或人工数字。
+        }
+        return Optional.of(new Snapshot(tenant, 0, List.of()));
+    }
+
     public Counts reach(UUID tenant, Request request) {
         URI uri = URI.create(bases.get("CRM").replace("/api/v1/crm/", "/internal/v1/crm/") + "wecom-reach");
         var actor = caller(tenant, "crm:analytics:source-read");

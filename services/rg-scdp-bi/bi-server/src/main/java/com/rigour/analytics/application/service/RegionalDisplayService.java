@@ -77,12 +77,12 @@ public class RegionalDisplayService {
      */
     public record Display(String state, String code, LocalDate from, LocalDate to,
             Instant syncedAt, Boolean partial, int[][] heights,
-            BigDecimal[] axisMax, BigDecimal[] axisStep, int[][] leaders, List<Caption> captions, Instant observedAt, String storeCoverage, String orderCoverage) {
+            BigDecimal[] axisMax, BigDecimal[] axisStep, int[][] leaders, List<Caption> captions, Instant observedAt, String peopleCoverage, String orderCoverage, Integer matchedSales, Integer totalSales) {
         public static Display status(String state) {
-            return new Display(state, null, null, null, null, null, null, null, null, null, null, null, null, null);
+            return new Display(state, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
         public static Display pairing(String code) {
-            return new Display("PAIRING", code, null, null, null, null, null, null, null, null, null, null, null, null);
+            return new Display("PAIRING", code, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
         }
     }
 
@@ -141,15 +141,14 @@ public class RegionalDisplayService {
                 end.plusDays(1).atStartOfDay(ZONE).toInstant(),regions);
         var metrics = totals.metrics();
         var counts=report.counts();
-        var stores=counts.stores();
-        boolean complete=stores!=null && stores.national()!=null && stores.unlinkedCustomers()!=null
-                && counts.national()!=null && stores.groups().keySet().containsAll(Set.of(0,1,2,3,4))
+        boolean complete=counts.national()!=null && counts.observedAt()!=null
+                && counts.groups().keySet().containsAll(Set.of(0,1,2,3,4))
                 && counts.expiresAt()!=null && counts.expiresAt()>clock.millis();
-        String storeCoverage=!complete ? "WAITING" : stores.unlinkedCustomers()==0 ? "READY"
-                : stores.national()==0 ? "UNLINKED" : "PARTIAL";
-        totals.incomplete()[0]=!"READY".equals(storeCoverage);
-        if (complete && !"UNLINKED".equals(storeCoverage))
-            for (int i=0;i<5;i++) metrics[0][i]=BigDecimal.valueOf(stores.groups().get(i));
+        int matched=counts.sales().size(), total=report.directory().members().size();
+        String peopleCoverage=!complete ? "WAITING" : matched>0 && matched<total ? "PARTIAL" : "READY";
+        totals.incomplete()[0]=!"READY".equals(peopleCoverage);
+        if (complete)
+            for (int i=0;i<5;i++) metrics[0][i]=BigDecimal.valueOf(counts.groups().get(i));
         String orderCoverage = !totals.incomplete()[1] ? "READY"
                 : Arrays.stream(metrics[1]).anyMatch(v -> v.signum()>0) ? "PARTIAL" : "UNLINKED";
         int[][] leaders = new int[metrics.length][];
@@ -166,7 +165,7 @@ public class RegionalDisplayService {
             axisStep[i] = scaled.axisStep();
         }
         return new Display("READY", null, start, end, synced, totals.partial(),
-                heights, axisMax, axisStep, leaders, captions, complete ? Instant.ofEpochMilli(counts.observedAt()) : null, storeCoverage, orderCoverage);
+                heights, axisMax, axisStep, leaders, captions, complete ? Instant.ofEpochMilli(counts.observedAt()) : null, peopleCoverage, orderCoverage, matched, total);
     }
 
     private static int[] leaders(BigDecimal[] row) {

@@ -159,7 +159,9 @@ public class RegionalCoverage {
         Counts counts=Counts.waiting();
         if (!sellers.isEmpty()) {
             try {
-                var result=source.reach(id,new Request(sellers,start,end));
+                var request=new Request(sellers,start,end);
+                var feed=source.snapshot(id);
+                var result=feed.isPresent() ? WecomPeople.counts(id,feed.get(),request,clock) : source.reach(id,request);
                 if (result!=null && result.observedAt()!=null && result.expiresAt()!=null && result.expiresAt()>clock.millis())
                     counts=includeVacancies(result,directory,sellers.values());
             } catch (org.springframework.web.client.RestClientException unavailable) {

@@ -1,0 +1,61 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+import wecom_people as sync
+
+
+class PeopleTest(unittest.TestCase):
+    row = ['7', 'code', '张三', '13800000000', '8', '深圳市', 1]
+
+    def api(self, mobile=None, names=('深圳张三',), city='深圳'):
+        def get(path, body=None, **kwargs):
+            if path == 'user/getuserid':
+                if mobile:
+                    return {'userid': mobile}
+                raise ValueError('user/getuserid error 46004')
+            users = [dict(userid=str(i), name=n, status=1, department=[3]) for i, n in enumerate(names)]
+            return {'externalcontact/get_follow_user_list': {'follow_user': ['0', '1']},
+                    'department/list': {'department': [dict(id=2, name='销售中心'),
+                                                         dict(id=3, name=city+'事业部', parentid=2)]},
+                    'agent/get': {'allow_partys': {'partyid': [1]}},
+                    'user/list': {'userlist': users}}[path]
+        return get
+
+    @patch.dict(os.environ, WECOM_AGENT_ID='1')
+    def test_unique_fallback(self):
+        self.assertEqual(sync.match([self.row], self.api()), {'7': '0'})
+        for get in (self.api(city='广州'), self.api(names=['张三丰']), self.api(mobile='elsewhere'),
+                    self.api(names=['深圳张三', '张三'])):
+            self.assertFalse(sync.match([self.row], get))
+        self.assertEqual(sync.match([self.row], self.api('1', ['张三','张三'])), {'7':'1'})
+        other = self.row.copy()
+        other[0], other[3] = '8', '13900000000'
+        self.assertFalse(sync.match([self.row, other], self.api()))
+
+    def test_incomplete_page_and_wrong_owner(self):
+        for user, key in [('a', 'b'), ('b', 'a')]:
+            def get(path, body=None, **kwargs):
+                if not body:
+                    return {'external_userid':['a']}
+                return {'external_contact_list': [{'external_contact': {'external_userid': key},
+                          'follow_info': {'userid': user, 'createtime': 1600000000}}]}
+            with self.assertRaises(ValueError):
+                sync.contacts(get, 'a')
+
+    def test_confirm_empty(self):
+        def get(path, body=None, **kwargs):
+            if not body:
+                raise ValueError('externalcontact/list error 84061')
+            return {'external_contact_list': []}
+        self.assertEqual(sync.contacts(get, 'a'), {})
+
+    def test_publication(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'people.json'
+            sync.publish({'ok': True}, path)
+            with self.assertRaises(TypeError):
+                sync.publish({'bad': set()}, path)
+            self.assertEqual(path.read_text(), '{"ok":true}')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)

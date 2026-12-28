@@ -257,7 +257,7 @@ class RegionalDisplayTest {
     @Test void noBusinessPayloadUntilPairingAndSyncAndNoReuseAfterRevocation() throws Exception {
         var controller = new RegionalDisplayController(service);
         var response = new MockHttpServletResponse();
-        var initial = controller.display(null,"month",null,null,"stores-v2",response).data();
+        var initial = controller.display(null,"month",null,null,"people-v3",response).data();
         assertThat(initial.state()).isEqualTo("PAIRING");
         assertThat(initial.heights()).isNull();
         assertThat(initial.axisMax()).isNull();
@@ -268,17 +268,20 @@ class RegionalDisplayTest {
         var value = cookie.split(";")[0].split("=")[1];
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isTrue();
         assertThat(store.bind("B","admin",initial.code(),"二号屏",NOW)).isFalse();
-        assertThat(controller.display(value,"month",null,null,"stores-v2",response).data().state()).isEqualTo("WAITING");
-        assertThat(controller.display(initial.code(),"month",null,null,"stores-v2",response).data().state()).isEqualTo("PAIRING");
+        assertThat(controller.display(value,"month",null,null,"people-v3",response).data().state()).isEqualTo("WAITING");
+        assertThat(controller.display(initial.code(),"month",null,null,"people-v3",response).data().state()).isEqualTo("PAIRING");
         assertThat(store.devices("B")).isEmpty();
         assertThat(store.devices(TENANT.toString()).getFirst().lastSeen()).isEqualTo(NOW);
+        ready();
+        assertThat(controller.display(value,"month",null,null,"stores-v2",response).data().state()).isEqualTo("WAITING");
+        assertThat(controller.display(value,"month",null,null,"people-v3",response).data().state()).isEqualTo("READY");
         assertThat(store.disable("B","admin",initial.code(),NOW)).isFalse();
         assertThat(store.disable(TENANT.toString(),"admin",initial.code(),NOW)).isTrue();
-        assertThat(controller.display(value,"month",null,null,"stores-v2",response).data().state()).isEqualTo("REVOKED");
+        assertThat(controller.display(value,"month",null,null,"people-v3",response).data().state()).isEqualTo("REVOKED");
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isFalse();
-        assertThat(store.devices(TENANT.toString())).isEmpty();
+        assertThat(store.devices(TENANT.toString())).hasSize(1);
         assertThatThrownBy(() -> service.bind(DEVICE,"展厅")).isInstanceOf(RuntimeException.class);
-        assertThat(store.devices(TENANT.toString())).isEmpty();
+        assertThat(store.devices(TENANT.toString())).hasSize(1);
     }
 
     @Test void unorderedTreeInheritsNearestCityAndRetainsNonCityTeam() {
@@ -339,22 +342,52 @@ class RegionalDisplayTest {
         when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
                 Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,old));
         var view=service.read(DEVICE,"month",null,null);
-        assertThat(view.storeCoverage()).isEqualTo("WAITING");
-        assertThat(view.leaders()[0]).isEmpty();
+        assertThat(view.peopleCoverage()).isEqualTo("READY");
+        assertThat(view.leaders()[0]).containsExactly(0);
         assertThat(coverage.report(TENANT.toString(),null,NOW).counts().stores()).isNull();
     }
 
-    @Test void screenRanksOnlyFullyLinkedStoreCounts() {
+    @Test void screenUsesPeopleIndependentlyOfStoreLinks() {
         ready();
         for (int n=0;n<=2;n++) {
             var stores=new Stores(Map.of(),Map.of(),Map.of(0,0,1,n,2,0,3,0,4,0),Map.of(),n,2-n,true);
             when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
                     Map.of(0,2,1,0,2,0,3,0,4,0),Map.of(),2,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,stores));
             var view=service.read(DEVICE,"month",null,null);
-            assertThat(view.storeCoverage()).isEqualTo(List.of("UNLINKED","PARTIAL","READY").get(n));
-            if (n<2) assertThat(view.leaders()[0]).isEmpty();
-            else assertThat(view.leaders()[0]).containsExactly(1);
-            assertThat(view.heights()[0][0]).isZero();
+            assertThat(view.peopleCoverage()).isEqualTo("READY");
+            assertThat(view.leaders()[0]).containsExactly(0);
+            assertThat(view.heights()[0][1]).isZero();
         }
+    }
+
+    @Test void hrSnapshotDeduplicatesAcrossUsersCitiesAndGroupsAndRejectsForeignStaleOrMovedRows() {
+        ready();
+        var rows = new ArrayList<RegionalSource.Account>();
+        for (int i : List.of(0,1,2,3,4,9)) {
+            rows.add(new RegionalSource.Account(""+i,"E"+i,""+i,
+                    Map.of("2026-11-30",List.of(99),"2026-12-01",List.of(1,2,i+3))));
+        }
+        var data = new RegionalSource.Snapshot(TENANT,NOW.getEpochSecond(),rows);
+        when(upstream.snapshot(TENANT)).thenReturn(Optional.of(data));
+        var report=coverage.report(TENANT.toString(),Instant.parse("2026-11-30T16:00:00Z"),NOW);
+        assertThat(report.counts().national()).isEqualTo(8);
+        assertThat(report.counts().groups()).containsEntry(3,4);
+        assertThat(report.counts().departments()).containsEntry("3",4);
+        assertThat(report.counts().cities()).containsEntry("320500",3);
+        assertThat(report.counts().sales()).containsEntry("9",3).doesNotContainKey("10");
+        assertThat(report.counts().stores()).isNull();
+        var view=service.read(DEVICE,"month",null,null);
+        assertThat(view.peopleCoverage()).isEqualTo("PARTIAL");
+        assertThat(view.matchedSales()).isEqualTo(6);
+        assertThat(view.totalSales()).isEqualTo(11);
+        assertThat(view.leaders()[0]).isEmpty();
+        assertThat(view.heights()[0]).containsExactly(75,75,75,100,75);
+        for (var invalid : List.of(new RegionalSource.Snapshot(UUID.randomUUID(),data.observed(),rows),
+                new RegionalSource.Snapshot(TENANT,data.observed()-10800,rows),
+                new RegionalSource.Snapshot(TENANT,data.observed(),List.of(new RegionalSource.Account("0","E0","1",Map.of()))))) {
+            when(upstream.snapshot(TENANT)).thenReturn(Optional.of(invalid));
+            assertThat(service.read(DEVICE,"month",null,null).peopleCoverage()).isEqualTo("WAITING");
+        }
+        verify(upstream,never()).reach(any(),any());
     }
 }
