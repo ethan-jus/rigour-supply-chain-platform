@@ -528,7 +528,14 @@ class JdbcWecomStoreTest {
         assertThat(result.groups()).doesNotContainKey(0).containsEntry(1,2);
         roster.remove("4");
         db.update("UPDATE crm_wecom_relation SET binding_revision=2 WHERE tenant_id=? AND employee_id='2'",f.tenant);
-        assertThat(query.counts(f.tenant,request).national()).isNull();
+        // 错误绑定不能抢占健康销售的首次归属，起点前的异常也不能被日期条件掩盖。
+        var rejected=query.counts(f.tenant,request);
+        assertThat(rejected.national()).isNull();
+        assertThat(rejected.stores().groups()).doesNotContainKey(0).containsEntry(1,2);
+        db.update("UPDATE crm_wecom_relation SET binding_revision=1 WHERE tenant_id=? AND employee_id='2' AND added_at>=?",f.tenant,java.sql.Timestamp.from(start));
+        var historicalConflict=query.counts(f.tenant,request);
+        assertThat(historicalConflict.national()).isNull();
+        assertThat(historicalConflict.stores().groups()).doesNotContainKey(0).containsEntry(1,2);
         read.renew(grant(2,true));
         assertThat(query.counts(f.tenant,request).groups()).isEmpty();
     }

@@ -57,7 +57,8 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         var first = new java.util.concurrent.atomic.AtomicReference<java.time.Instant>();
         // 先在本租户同一企微身份域内确定门店首次建联，再按窗口筛选。离岗人员的早期记录只防重复，不向其归功。
         record First(java.time.Instant at, String seller) {}
-        var earliest = new HashMap<Long,First>();
+        var bySeller = new HashMap<String,Map<Long,First>>();
+        var rejected = new HashSet<String>();
         var order = Comparator.comparing(First::at).thenComparing(First::seller);
         db.query("""
                 SELECT r.identity_id,r.employee_id,r.auth_scope,r.scope_key,r.binding_revision,i.identity_scope,r.added_at,m.id
@@ -74,22 +75,31 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
             long store = rs.getLong(8);
             boolean hasStore = !rs.wasNull();
             boolean sameScope = scopeKey.equals(rs.getString(4)) && identity.equals(rs.getString(6));
+            if (rejected.contains(id)) return;
+            if (covered.contains(id)) {
+                var lease = leases.get(rs.getString(3));
+                var employee = lease == null ? null : lease.staff().get(id);
+                if (employee == null || !sameScope || employee.binding()!=rs.getLong(5)) {
+                    covered.remove(id);
+                    rejected.add(id);
+                    bySeller.remove(id); // 连同先读到的记录一起排除，避免依赖数据库返回顺序。
+                    return;
+                }
+            }
             if (hasStore && sameScope)
-                earliest.merge(store, new First(added,id), java.util.function.BinaryOperator.minBy(order));
+                bySeller.computeIfAbsent(id,k -> new HashMap<>())
+                        .merge(store, new First(added,id), java.util.function.BinaryOperator.minBy(order));
             // 人数和待关联人数仍按本期添加去重。
             if (!covered.contains(id) || (request.start()!=null && added.isBefore(request.start()))) return;
-            var lease = leases.get(rs.getString(3));
-            var employee = lease == null ? null : lease.staff().get(id);
-            if (employee == null || !sameScope || employee.binding()!=rs.getLong(5)) {
-                covered.remove(id);
-                return;
-            }
             long key = rs.getLong(1);
             var s = roster.get(id);
             if (first.get()==null || added.isBefore(first.get())) first.set(added);
             customers.add(id,s,key);
             if (hasStore) linked.add(key);
         }, tenant, java.sql.Timestamp.from(request.endExclusive()));
+        var earliest = new HashMap<Long,First>();
+        bySeller.values().forEach(rows -> rows.forEach((store,entry) ->
+                earliest.merge(store,entry,java.util.function.BinaryOperator.minBy(order))));
         earliest.forEach((store,entry) -> {
             if (covered.contains(entry.seller()) && (request.start()==null || !entry.at().isBefore(request.start())))
                 stores.add(entry.seller(),roster.get(entry.seller()),store);
