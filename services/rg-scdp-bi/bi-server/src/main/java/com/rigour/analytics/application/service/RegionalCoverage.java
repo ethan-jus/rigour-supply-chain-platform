@@ -210,12 +210,7 @@ public class RegionalCoverage {
 
     public static List<Caption> captions(Report report) {
         var d=report.directory();
-        // 交易地区唐山随石家庄参与经营对比，不虚构新部门，也不改变行政区划。
-        boolean separate=d.cities().containsValue("唐山");
-        return report.plan().groups().stream().map(g->{
-            var cities=new ArrayList<>(g.cities().stream().map(d.cities()::get).toList());
-            if (!separate && cities.contains("石家庄")) cities.add("唐山");
-            return new Caption(g.name(),g.leader(),List.copyOf(cities));
-        }).toList();
+        return report.plan().groups().stream().map(g->new Caption(g.name(),g.leader(),
+                g.cities().stream().map(d.cities()::get).toList())).toList();
     }
 }

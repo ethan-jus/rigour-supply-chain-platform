@@ -152,15 +152,16 @@ class RegionalDisplayTest {
         assertThat(service.read(DEVICE,"all",null,null).heights()[1]).containsExactly(100,0,0,0,100);
     }
 
-    @Test void tangshanFollowsShijiazhuangInTradingOnly() {
+    @Test void tangshanSharesTheConfiguredGroupWithShijiazhuang() {
         ready();
-        var updated=new ArrayList<>(names);
-        updated.set(5,"石家庄");
-        var nodes=new ArrayList<AdminDivisionCatalog.Node>();
-        for(int i=0;i<names.size();i++)
-            nodes.add(new AdminDivisionCatalog.Node(codes.get(i),updated.get(i)+"市","PREFECTURE",null,"测试"));
+        var nodes=new ArrayList<>(upstream.catalog(TENANT).nodes());
+        nodes.add(new AdminDivisionCatalog.Node("130100","石家庄市","PREFECTURE",null,"华北"));
+        nodes.add(new AdminDivisionCatalog.Node("130200","唐山市","PREFECTURE",null,"华北"));
         when(upstream.catalog(TENANT)).thenReturn(new AdminDivisionCatalog("v2","test","test",nodes));
-        db.update("UPDATE bi_sales_contact_city_dim SET city_name='石家庄市' WHERE department_id=5");
+        db.update("INSERT INTO bi_sales_contact_city_dim VALUES(?,20,'石家庄战区','R20','[20]'),(?,21,'唐山市','R21','[21,20]')",TENANT.toString(),TENANT.toString());
+        var groups=new ArrayList<>(plan.groups());
+        groups.set(1,new Group("北方战区","海龙",List.of("110000","320100","340100","130100","130200")));
+        assertThat(coverage.save(TENANT,"admin",new Plan(1,groups,Map.of()))).isTrue();
         db.update("INSERT INTO bi_sales_order_fact(tenant_id,customer_code,order_date,region_name,order_status_code,payable_amount,deleted) VALUES (?, 'H1','2026-12-01','唐山市','COMPLETED',700,0)",TENANT.toString());
         db.update("INSERT INTO bi_sales_payment_fact VALUES (?, '2026-12-01','唐山',600,0)",TENANT.toString());
         var view=service.read(DEVICE,"month",null,null);
