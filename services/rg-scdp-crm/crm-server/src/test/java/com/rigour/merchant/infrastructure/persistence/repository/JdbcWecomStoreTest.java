@@ -466,6 +466,24 @@ class JdbcWecomStoreTest {
         assertThat(query.counts(f.tenant,request).national()).isNull();
         read.renew(b);
         var result=query.counts(f.tenant,request);
+        assertThat(result.stores().unlinkedCustomers()).isEqualTo(3);
+        assertThat(result.stores().national()).isZero();
+        var access=f.hangzhou("crm:store:visit-write","2");
+        var contact=f.inTx(()->contacts.create(access,store,new Create(UUID.randomUUID().toString(),"测试老板","老板",true,null,null),now));
+        db.update("UPDATE crm_wecom_identity SET contact_id=? WHERE tenant_id=?",contact.id(),f.tenant);
+        result=query.counts(f.tenant,request);
+        assertThat(result.stores().sales()).containsEntry("2",1).containsEntry("3",1);
+        assertThat(result.stores().cities()).containsEntry("610100",1);
+        assertThat(result.stores().departments()).containsEntry("P",1);
+        assertThat(result.stores().national()).isOne();
+        assertThat(result.stores().unlinkedCustomers()).isZero();
+        var another=f.create("330105","星海门店");
+        db.update("""
+                INSERT INTO crm_store_contact
+                SELECT tenant_id,?,contact_id,role_name,0,'ACTIVE',1,NOW(),NOW(),'a','a'
+                FROM crm_store_contact WHERE tenant_id=? AND store_id=?
+                """,another,f.tenant,store);
+        assertThat(query.counts(f.tenant,request).stores().national()).isEqualTo(2);
         assertThat(result.sales()).containsEntry("2",2).containsEntry("3",2);
         assertThat(result.cities()).containsEntry("610100",3);
         assertThat(result.departments()).containsEntry("P",3).containsEntry("A",2).containsEntry("B",2);
@@ -483,12 +501,16 @@ class JdbcWecomStoreTest {
         assertThat(query.counts(f.tenant,request).groups()).containsEntry(0,3);
         roster.put("3",new Seller("E3","620100",1,List.of("C")));
         result=query.counts(f.tenant,request);
+        assertThat(result.stores().groups()).containsEntry(0,2).containsEntry(1,2);
+        assertThat(result.stores().national()).isEqualTo(2);
         assertThat(result.groups()).containsEntry(0,2).containsEntry(1,2);
         assertThat(result.national()).isEqualTo(3);
         assertThat(query.counts(UUID.randomUUID().toString(),request).sales()).isEmpty();
         roster.put("4",new Seller("E4","610100",0,List.of("P","A")));
         result=query.counts(f.tenant,request);
         assertThat(result.national()).isNull();
+        assertThat(result.stores().national()).isNull();
+        assertThat(result.stores().groups()).doesNotContainKey(0);
         assertThat(result.cities()).doesNotContainKey("610100");
         assertThat(result.groups()).doesNotContainKey(0).containsEntry(1,2);
         roster.remove("4");

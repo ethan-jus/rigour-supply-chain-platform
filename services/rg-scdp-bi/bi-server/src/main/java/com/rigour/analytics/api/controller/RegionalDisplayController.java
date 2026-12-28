@@ -33,7 +33,7 @@ public class RegionalDisplayController {
             @CookieValue(name = COOKIE, required = false) String secret,
             @RequestParam(defaultValue = "month") String period,
             @RequestParam(required = false) String from, @RequestParam(required = false) String to,
-            HttpServletResponse response) throws NoSuchAlgorithmException {
+            @RequestParam(required=false) String metric, HttpServletResponse response) throws NoSuchAlgorithmException {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "private, no-store");
         if (secret == null || !secret.matches("[a-zA-Z0-9_-]{43}")) {
             byte[] bytes = new byte[32];
@@ -43,6 +43,8 @@ public class RegionalDisplayController {
             return ApiResponse.success(Display.pairing(code(secret)));
         }
         Display result = service.read(code(secret), period, from, to);
+        // 旧版屏仍按人数标注，刷新新版前不允许把门店数当人数展示。
+        if ("READY".equals(result.state()) && !"stores".equals(metric)) return ApiResponse.success(Display.status("WAITING"));
         switch (result.state()) {
             case "REVOKED" -> cookie(response, "", Duration.ZERO);
             case "READY", "WAITING", "CONFIGURE" -> cookie(response, secret, Duration.ofDays(30));

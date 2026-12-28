@@ -69,7 +69,8 @@ class RegionalDisplayTest {
             cities.put(codes.get(i),i==0?1:0);
         }
         when(upstream.catalog(TENANT)).thenReturn(new AdminDivisionCatalog("v1","test","test",nodes));
-        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null));
+        when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,
+                new Stores(Map.of(),cities,Map.of(0,1,1,0,2,0,3,0,4,0),Map.of(),1,0)));
         assertThat(coverage.save(TENANT,"admin",plan)).isTrue();
     }
 
@@ -213,7 +214,7 @@ class RegionalDisplayTest {
     @Test void noBusinessPayloadUntilPairingAndSyncAndNoReuseAfterRevocation() throws Exception {
         var controller = new RegionalDisplayController(service);
         var response = new MockHttpServletResponse();
-        var initial = controller.display(null,"month",null,null,response).data();
+        var initial = controller.display(null,"month",null,null,"stores",response).data();
         assertThat(initial.state()).isEqualTo("PAIRING");
         assertThat(initial.heights()).isNull();
         assertThat(initial.axisMax()).isNull();
@@ -224,13 +225,13 @@ class RegionalDisplayTest {
         var value = cookie.split(";")[0].split("=")[1];
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isTrue();
         assertThat(store.bind("B","admin",initial.code(),"二号屏",NOW)).isFalse();
-        assertThat(controller.display(value,"month",null,null,response).data().state()).isEqualTo("WAITING");
-        assertThat(controller.display(initial.code(),"month",null,null,response).data().state()).isEqualTo("PAIRING");
+        assertThat(controller.display(value,"month",null,null,"stores",response).data().state()).isEqualTo("WAITING");
+        assertThat(controller.display(initial.code(),"month",null,null,"stores",response).data().state()).isEqualTo("PAIRING");
         assertThat(store.devices("B")).isEmpty();
         assertThat(store.devices(TENANT.toString()).getFirst().lastSeen()).isEqualTo(NOW);
         assertThat(store.disable("B","admin",initial.code(),NOW)).isFalse();
         assertThat(store.disable(TENANT.toString(),"admin",initial.code(),NOW)).isTrue();
-        assertThat(controller.display(value,"month",null,null,response).data().state()).isEqualTo("REVOKED");
+        assertThat(controller.display(value,"month",null,null,"stores",response).data().state()).isEqualTo("REVOKED");
         assertThat(store.bind(TENANT.toString(),"admin",initial.code(),"一号屏",NOW)).isFalse();
         assertThat(store.devices(TENANT.toString())).isEmpty();
         assertThatThrownBy(() -> service.bind(DEVICE,"展厅")).isInstanceOf(RuntimeException.class);
@@ -263,7 +264,8 @@ class RegionalDisplayTest {
         codes.subList(1,codes.size()).forEach(code->cities.put(code,0));
         cities.put("110000",3);
         when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),cities,
-                Map.of(1,3,2,0,3,0,4,0),Map.of(),3,NOW.toEpochMilli(),NOW.toEpochMilli()+1000,null));
+                Map.of(1,3,2,0,3,0,4,0),Map.of(),3,NOW.toEpochMilli(),NOW.toEpochMilli()+1000,null,
+                new Stores(Map.of(),cities,Map.of(1,3,2,0,3,0,4,0),Map.of(),3,0)));
         var counts=coverage.report(t,null,NOW).counts();
         assertThat(counts.national()).isEqualTo(3);
         assertThat(counts.cities()).containsEntry("610100",0);
@@ -274,5 +276,31 @@ class RegionalDisplayTest {
         when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(Counts.waiting());
         assertThat(coverage.report(t,null,NOW).counts().cities()).isEmpty();
         assertThat(service.read(DEVICE,"month",null,null).observedAt()).isNull();
+    }
+
+    @Test void combinedDepartmentStaysInOneGroupWithoutInventingCity() {
+        String t=TENANT.toString();
+        db.update("UPDATE bi_sales_contact_city_dim SET city_name='广州/上海',department_path='[4,10]' WHERE department_id=10");
+        var report=coverage.report(t,null,NOW);
+        assertThat(report.configured()).isTrue();
+        assertThat(report.counts().cities()).doesNotContainKeys("440100","310000");
+        verify(upstream).reach(eq(TENANT),argThat(q->q.roster().get("10").city().equals("dept:10")
+                && q.roster().get("10").departments().contains("4") && q.roster().get("10").group()==4));
+        db.update("UPDATE bi_sales_contact_city_dim SET city_name='广州/武汉',department_path='[10]' WHERE department_id=10");
+        assertThat(coverage.report(t,null,NOW).configured()).isFalse();
+    }
+
+    @Test void screenRanksOnlyFullyLinkedStoreCounts() {
+        ready();
+        for (int n=0;n<=2;n++) {
+            var stores=new Stores(Map.of(),Map.of(),Map.of(0,0,1,n,2,0,3,0,4,0),Map.of(),n,2-n);
+            when(upstream.reach(eq(TENANT),any(Request.class))).thenReturn(new Counts(Map.of(),Map.of(),
+                    Map.of(0,2,1,0,2,0,3,0,4,0),Map.of(),2,NOW.toEpochMilli(),NOW.toEpochMilli()+10000,null,stores));
+            var view=service.read(DEVICE,"month",null,null);
+            assertThat(view.storeCoverage()).isEqualTo(List.of("UNLINKED","PARTIAL","READY").get(n));
+            if (n<2) assertThat(view.leaders()[0]).isEmpty();
+            else assertThat(view.leaders()[0]).containsExactly(1);
+            assertThat(view.heights()[0][0]).isZero();
+        }
     }
 }

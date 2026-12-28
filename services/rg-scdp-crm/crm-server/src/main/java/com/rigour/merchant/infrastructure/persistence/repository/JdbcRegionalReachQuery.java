@@ -49,17 +49,9 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         if (covered.isEmpty()) return Counts.waiting();
 
         // identity_id 在租户内按企微身份唯一。只在 CRM 内存中做集合并集。
-        var sales = new HashMap<String,Set<Long>>();
-        var cities = new HashMap<String,Set<Long>>();
-        var groups = new HashMap<Integer,Set<Long>>();
-        var departments = new HashMap<String,Set<Long>>();
-        var national = new HashSet<Long>();
-        roster.forEach((id,s) -> {
-            s.departments().forEach(dep -> departments.put(dep,new HashSet<>()));
-            sales.put(id, new HashSet<>());
-            cities.put(s.city(), new HashSet<>());
-            groups.put(s.group(), new HashSet<>());
-        });
+        var customers=new Rollup(roster);
+        var stores=new Rollup(roster);
+        var linked=new HashSet<Long>();
         String identity = leases.values().iterator().next().identityScope();
         String scopeKey = JdbcWecomDeltaStore.hash(identity);
         var first = new java.util.concurrent.atomic.AtomicReference<java.time.Instant>();
@@ -69,8 +61,13 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
         if (request.start()!=null) args.add(java.sql.Timestamp.from(request.start()));
         // 添加时间取真实跟进关系，结束后保留历史区间。重复添加在各自时间窗内去重。
         db.query("""
-                SELECT r.identity_id,r.employee_id,r.auth_scope,r.scope_key,r.binding_revision,i.identity_scope,r.added_at
+                SELECT r.identity_id,r.employee_id,r.auth_scope,r.scope_key,r.binding_revision,i.identity_scope,r.added_at,m.id
                 FROM crm_wecom_relation r JOIN crm_wecom_identity i ON i.tenant_id=r.tenant_id AND i.id=r.identity_id
+                LEFT JOIN crm_store_contact c ON c.tenant_id=i.tenant_id AND c.contact_id=i.contact_id
+                    AND c.status_code='ACTIVE'
+                LEFT JOIN crm_store_summary q ON q.tenant_id=c.tenant_id AND q.store_id=c.store_id AND q.record_status='ACTIVE'
+                LEFT JOIN crm_store_master m ON m.tenant_id=q.tenant_id AND m.id=q.store_id AND m.record_status='ACTIVE'
+                    AND m.admin_area_version=q.admin_area_version AND m.admin_area_code=q.admin_area_code
                 WHERE r.tenant_id=? AND r.added_at<?
                 """ + (request.start()==null ? "" : " AND r.added_at>=?"), (RowCallbackHandler) rs -> {
             String id = rs.getString(2);
@@ -86,23 +83,56 @@ public class JdbcRegionalReachQuery implements RegionalReachQuery {
             var s = roster.get(id);
             var added = rs.getTimestamp(7).toInstant();
             if (first.get()==null || added.isBefore(first.get())) first.set(added);
+            customers.add(id,s,key);
+            // 当前有效的统一门店关联。一人多店和同店多人均按门店主键独立去重。
+            long store=rs.getLong(8);
+            if (!rs.wasNull()) {
+                stores.add(id,s,store);
+                linked.add(key);
+            }
+        }, args.toArray());
+        if (covered.isEmpty() || System.currentTimeMillis() >= expires) return Counts.waiting();
+        roster.forEach((id,s) -> {
+            if (!covered.contains(id)) {
+                customers.exclude(id,s);
+                stores.exclude(id,s);
+            }
+        });
+        boolean full=covered.size()==roster.size();
+        var summary=new Stores(sizes(stores.sales),sizes(stores.cities),sizes(stores.groups),sizes(stores.departments),
+                full ? stores.national.size() : null, full ? customers.national.size()-linked.size() : null);
+        return new Counts(sizes(customers.sales), sizes(customers.cities), sizes(customers.groups), sizes(customers.departments),
+                full ? customers.national.size() : null, observed, expires, full ? first.get() : null, summary);
+    }
+
+    private static final class Rollup {
+        final Map<String,Set<Long>> sales=new HashMap<>(), cities=new HashMap<>(), departments=new HashMap<>();
+        final Map<Integer,Set<Long>> groups=new HashMap<>();
+        final Set<Long> national=new HashSet<>();
+
+        Rollup(Map<String,Seller> roster) {
+            roster.forEach((id,s)->{
+                s.departments().forEach(dep->departments.computeIfAbsent(dep,k->new HashSet<>()));
+                sales.put(id,new HashSet<>());
+                cities.computeIfAbsent(s.city(),k->new HashSet<>());
+                groups.computeIfAbsent(s.group(),k->new HashSet<>());
+            });
+        }
+
+        void add(String id,Seller s,long key) {
             s.departments().forEach(dep -> departments.get(dep).add(key));
             sales.get(id).add(key);
             cities.get(s.city()).add(key);
             groups.get(s.group()).add(key);
             national.add(key);
-        }, args.toArray());
-        if (covered.isEmpty() || System.currentTimeMillis() >= expires) return Counts.waiting();
-        roster.forEach((id,s) -> {
-            if (!covered.contains(id)) {
-                s.departments().forEach(departments::remove);
-                sales.remove(id);
-                cities.remove(s.city());
-                groups.remove(s.group());
-            }
-        });
-        return new Counts(sizes(sales), sizes(cities), sizes(groups), sizes(departments),
-                covered.size()==roster.size() ? national.size() : null, observed, expires, covered.size()==roster.size() ? first.get() : null);
+        }
+
+        void exclude(String id,Seller s) {
+            s.departments().forEach(departments::remove);
+            sales.remove(id);
+            cities.remove(s.city());
+            groups.remove(s.group());
+        }
     }
 
     private static <K> Map<K,Integer> sizes(Map<K,Set<Long>> data) {

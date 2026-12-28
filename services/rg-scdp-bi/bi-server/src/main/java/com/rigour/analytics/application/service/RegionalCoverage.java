@@ -123,8 +123,11 @@ public class RegionalCoverage {
         int manual=0;
         for (var m:d.members()) {
             if (m.city()!=null) continue;
-            manual++;
             String choice=plan.assignments().get(m.id());
+            // 同组的合并部门保留原部门口径，不伪造单城归属。
+            if (choice==null && m.options().size()>1
+                    && plan.groups().stream().anyMatch(g->g.cities().containsAll(m.options()))) continue;
+            manual++;
             if (choice==null || !m.options().contains(choice)) return false;
         }
         return manual==plan.assignments().size();
@@ -150,7 +153,8 @@ public class RegionalCoverage {
         staff.forEach(e->codes.put(e.id(),e.code()));
         for (var m:directory.members()) {
             String city=m.city()==null ? plan.assignments().get(m.id()) : m.city();
-            sellers.put(m.id(),new Seller(codes.get(m.id()),city,indices.get(city),m.path()));
+            int group=indices.get(city==null ? m.options().getFirst() : city);
+            sellers.put(m.id(),new Seller(codes.get(m.id()),city==null ? "dept:"+m.departmentId() : city,group,m.path()));
         }
         Counts counts=Counts.waiting();
         if (!sellers.isEmpty()) {
@@ -170,10 +174,16 @@ public class RegionalCoverage {
         var emptyCities=new HashSet<>(directory.cities().keySet());
         var emptyGroups=new HashSet<>(Set.of(0,1,2,3,4));
         var emptyDepartments=new HashSet<>(directory.departments().keySet());
+        var combinedKeys=new HashSet<String>();
         for (var seller:roster) {
+            if (seller.city().startsWith("dept:")) combinedKeys.add(seller.city());
             emptyCities.remove(seller.city());
             emptyGroups.remove(seller.group());
             emptyDepartments.removeAll(seller.departments());
+        }
+        var combined=new HashSet<String>();
+        for (var member:directory.members()) {
+            if (combinedKeys.contains("dept:"+member.departmentId())) combined.addAll(member.options());
         }
         var cities=new HashMap<>(result.cities());
         var groups=new HashMap<>(result.groups());
@@ -181,8 +191,20 @@ public class RegionalCoverage {
         emptyCities.forEach(k->cities.put(k,0));
         emptyGroups.forEach(k->groups.put(k,0));
         emptyDepartments.forEach(k->departments.put(k,0));
+        combined.forEach(cities::remove);
+        Stores stores=result.stores();
+        if (stores!=null) {
+            var byCity=new HashMap<>(stores.cities());
+            var byGroup=new HashMap<>(stores.groups());
+            var byDept=new HashMap<>(stores.departments());
+            emptyCities.forEach(k->byCity.put(k,0));
+            emptyGroups.forEach(k->byGroup.put(k,0));
+            emptyDepartments.forEach(k->byDept.put(k,0));
+            combined.forEach(byCity::remove);
+            stores=new Stores(stores.sales(),byCity,byGroup,byDept,stores.national(),stores.unlinkedCustomers());
+        }
         return new Counts(result.sales(),cities,groups,departments,result.national(),result.observedAt(),
-                result.expiresAt(),result.firstAdded());
+                result.expiresAt(),result.firstAdded(),stores);
     }
 
     public static List<Caption> captions(Report report) {
