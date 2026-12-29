@@ -51,6 +51,13 @@ public class DirectoryImport {
         if(value==null || value.isBlank())return fallback;
         return value.codePointCount(0,value.length())>100?value.substring(0,value.offsetByCodePoints(0,100)):value;
     }
+    // The customer directory still returns HTTP links for some official avatar hosts.
+    // Upgrade the scheme before validation. Neither the browser nor CRM should load HTTP.
+    static String directoryAvatar(String raw){
+        if(raw==null)return null;
+        String url=raw.regionMatches(true,0,"http://",0,7)?"https://"+raw.substring(7):raw;
+        return WecomDelta.avatarAllowed(url)?url:null;
+    }
     private record Profile(long id,String nickname,String avatar){}
     private record Key(long id,String employee,long added){}
     private record Pending(long id,String uid,long leftAt){}
@@ -94,7 +101,7 @@ public class DirectoryImport {
             check(external!=null && !external.isBlank());
             Profile p=profiles.get(external);
             String name=c==null?"待分配客户":display(c.nickname(),"企微客户");
-            String avatar=c!=null && WecomDelta.avatarAllowed(c.avatar())?c.avatar():null;
+            String avatar=c==null?null:directoryAvatar(c.avatar());
             if(p==null){
                 long id=IdWorker.getId();
                 profiles.put(external,new Profile(id,name,avatar));

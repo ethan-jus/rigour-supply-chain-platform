@@ -23,7 +23,8 @@ public final class WecomDelta {
             URI uri=URI.create(url);
             return "https".equalsIgnoreCase(uri.getScheme()) && uri.getHost()!=null && uri.getRawUserInfo()==null
                     && uri.getPort()==-1 && uri.getRawFragment()==null
-                    && Set.of("wx.qlogo.cn","wework.qpic.cn","thirdwx.qlogo.cn","wx.qpic.cn").contains(uri.getHost().toLowerCase(Locale.ROOT));
+                    && Set.of("wx.qlogo.cn","wework.qpic.cn","thirdwx.qlogo.cn","wx.qpic.cn",
+                              "mmhead.c2c.wechat.com","mmhead.hk.wechat.com").contains(uri.getHost().toLowerCase(Locale.ROOT));
         }catch(IllegalArgumentException invalid){return false;}
     }
     public record Tag(String id,String group,String name,Integer type){
