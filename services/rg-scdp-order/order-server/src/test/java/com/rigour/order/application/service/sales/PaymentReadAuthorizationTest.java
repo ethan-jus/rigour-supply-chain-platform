@@ -39,7 +39,7 @@ class PaymentReadAuthorizationTest {
         var auditService = new PaymentVoucherAuditService(audits, mock(OrderStatusDictionary.class));
         try (var ignored = finance("order:register-payments:read")) {
             registers.payments(0, 20, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
             verify(store).payments(eq(tenant.toString()), eq(0), eq(20), any());
             service.vouchers(1);
             service.checkTransaction("T1");
@@ -67,7 +67,9 @@ class PaymentReadAuthorizationTest {
                 List.of(new Person("E1","张三","BJ")),List.of("创建人"),Set.of(),java.util.Map.of(),List.of(),List.of()));
         try (var ignored = finance("order:register-payments:read")) {
             assertThat(service.options(RegisterPage.PAYMENTS).employees()).extracting(Person::employeeCode).containsExactly("E1");
-            verifyNoInteractions(crm, hr, catalog);
+            verify(hr).historicalLabels(any(), eq(Set.of("E1")));
+            verifyNoMoreInteractions(hr);
+            verifyNoInteractions(crm, catalog);
         }
     }
 }

@@ -71,6 +71,42 @@ class JdbcOrderRegisterStoreMySqlTest {
     }
 
     @Test
+    void settlementDateFiltersWholeOrdersAndAllReceiptsWithoutMultiplyingShares() {
+        var tenant = UUID.randomUUID().toString();
+        var from = Instant.parse("2026-11-30T16:00:00Z");
+        var until = Instant.parse("2026-12-31T16:00:00Z");
+        String cash = "2026-08-19T02:40:54Z";
+        for (String no : List.of("IN", "END", "PENDING")) {
+            long id = order(tenant, no, 1, "C", "门店", "沪", "EMP", "销售", cash, 117, 0);
+            insertPayment(tenant, no + "-1", id, cash, 100, "CHECKED", null);
+            insertPayment(tenant, no + "-2", id, cash, 17, no.equals("PENDING") ? "RECEIVED" : "CHECKED", null);
+            jdbc.update("UPDATE order_sales_order SET order_status_code='COMPLETED',payment_status_code='PAID',"
+                    + "paid_amount=117,settlement_not_before=?,settlement_reduction_amount=741 WHERE id=?",
+                    Timestamp.from(no.equals("END") ? until : from), id);
+        }
+        var orders = store.orders(tenant, 0, 20, new OrderCriteria(
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,null,null,Map.of(),null,from,until));
+        assertThat(orders.total()).isOne();
+        assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo("117");
+        var order = orders.items().getFirst();
+        assertThat(order.orderNo()).isEqualTo("IN");
+        assertThat(order.paymentTime()).isEqualTo(Instant.parse(cash));
+        assertThat(order.settlement().settledAt()).isEqualTo(from);
+        assertThat(order.settlement().method()).isEqualTo("其他调整结清");
+        assertThat(order.settlement().performanceMonth()).isEqualTo("2026-12");
+        var payments = store.payments(tenant, 0, 20, new PaymentCriteria(
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,null,null,Map.of(),from,until));
+        assertThat(payments.total()).isEqualTo(2);
+        assertThat(payments.items()).hasSize(2).allSatisfy(row -> {
+            assertThat(row.settlement()).isEqualTo(order.settlement());
+            assertThat(row.paymentTime()).isEqualTo(Instant.parse(cash));
+        });
+        assertThat(payments.totals().get("relatedOrderAmount")).isEqualByComparingTo("117");
+    }
+
+    @Test
     void orderAndPaymentListsExposeManualReasonsWithoutChangingAmountsOrLeakingOtherTenants() {
         String tenant=UUID.randomUUID().toString(), other=UUID.randomUUID().toString();
         long id=order(tenant,"PROTECTED",1L,"C","门店","REGION","EMP","员工","2026-09-01T00:00:00Z",26,0);
@@ -150,7 +186,7 @@ class JdbcOrderRegisterStoreMySqlTest {
 
     private static PaymentCriteria cancelledCriteria(String orderNo,String customerName) {
         return new PaymentCriteria(orderNo,null,customerName,null,null,null,null,null,null,null,null,null,
-                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of());
+                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of(), null, null);
     }
 
     @Test
@@ -216,7 +252,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='INVALID',payment_owner_name='无效回款人',payment_owner_evidence='核实',deleted=CASE WHEN payment_no='DELETED' THEN 1 ELSE 0 END WHERE tenant_id=? AND payment_no IN ('CANCELLED','DELETED','ZERO')",tenant);
         insertPayment(UUID.randomUUID().toString(),"OTHER-TENANT",a,"2026-09-02T00:00:00Z",10,"RECEIVED",null);
         jdbc.update("UPDATE order_sales_order SET paid_amount=40,unpaid_amount=60 WHERE tenant_id=? AND id=?",tenant,a);
-        var orderCriteria=new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI");
+        var orderCriteria=new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI", null, null);
         var lineCriteria=new LineCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI");
         var orders=store.orders(tenant,0,1,orderCriteria);
         var lines=store.lines(tenant,0,1,lineCriteria);
@@ -238,7 +274,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(lines.totals().get("orderAmount")).isEqualByComparingTo("100");
         assertThat(lines.totals().get("receivedAmount")).isEqualByComparingTo("40");
         for(String code:List.of("ORDER-STAFF","INVALID")) {
-            assertThat(store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code)).total()).isZero();
+            assertThat(store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code, null, null)).total()).isZero();
             assertThat(store.lines(tenant,0,20,new LineCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code)).total()).isZero();
         }
         assertThat(store.findOrder(tenant,"PAY-OWNER-B").orElseThrow().paymentOwnerNames()).isEmpty();
@@ -257,6 +293,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                     register_order_date=order_date,register_department_id=23
                 WHERE tenant_id=? AND id=?
                 """, tenant, orderId);
+        jdbc.update("UPDATE order_sales_order SET payment_status_code='PAID',paid_amount=10000,unpaid_amount=0 WHERE id=?", orderId);
         insertLine(tenant, orderId, 1, "台呢", "10000");
         insertPayment(tenant, "PAYROLL-A", orderId, "2026-09-20T04:00:00Z", 9000, "CHECKED", null);
         insertPayment(tenant, "PAYROLL-UNCHECKED", orderId, "2026-09-25T04:00:00Z", 2000, "RECEIVED", null);
@@ -296,11 +333,19 @@ class JdbcOrderRegisterStoreMySqlTest {
         var octoberEnd = october.plusMonths(1).minusDays(1);
         assertThat(repository.payrollSettlements(tenant, "A", october.minusMonths(1), october.minusDays(1)))
                 .isEmpty();
+        // 仅来源确认、尚未在本地核销时，不能算结清。核销后 A、B 分摊，后续溢收不重复计入。
         assertThat(repository.payrollSettlements(tenant, "A", october, octoberEnd)).isEmpty();
+        assertThat(repository.payrollSettlements(tenant, "B", october, octoberEnd)).isEmpty();
+        jdbc.update("UPDATE order_payment_record SET payment_status_code='CHECKED' WHERE tenant_id=? AND payment_no='PAYROLL-B'", tenant);
+        var first = repository.payrollSettlements(tenant, "A", october, octoberEnd);
+        assertThat(first).singleElement().satisfies(row -> {
+            assertThat(row.orderAmount()).isEqualByComparingTo("9000");
+            assertThat(row.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+        });
         assertThat(repository.payrollSettlements(TENANT, "B", october, octoberEnd)).isEmpty();
         var employees = List.of("A", "B", "C");
         var settlementBatch = repository.payrollSettlementsBatch(tenant, employees, october, octoberEnd);
-        assertThat(settlementBatch).containsEntry("A", List.of()).containsEntry("C", List.of())
+        assertThat(settlementBatch).containsEntry("A", first).containsEntry("C", List.of())
                 .containsEntry("B", repository.payrollSettlements(tenant, "B", october, octoberEnd));
         var lineBatch = repository.payrollLinesBatch(tenant, employees, october, octoberEnd, List.of());
         assertThat(lineBatch).containsEntry("B", List.of()).containsEntry("C", List.of())
@@ -314,7 +359,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 .singleElement()
                 .satisfies(
                         settlement -> {
-                            assertThat(settlement.orderAmount()).isEqualByComparingTo("10000");
+                            assertThat(settlement.orderAmount()).isEqualByComparingTo("1000");
                             assertThat(settlement.orderCityCode()).isEqualTo("HZ");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("A");
                             assertThat(settlement.originalDepartmentId()).isEqualTo(23L);
@@ -376,6 +421,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 WHERE tenant_id=? AND id=?
                 """, "来源业务说明\n订货宝订单未设置业务员，按宁波市城市负责人默认归属：城市负责人", tenant, orderId);
         insertLine(tenant, orderId, 1, "方便面", "156");
+        jdbc.update("UPDATE order_sales_order SET paid_amount=156,unpaid_amount=0,payment_status_code='PAID' WHERE id=?", orderId);
         insertPayment(tenant, "DHB-CLOSED", orderId, "2026-11-18T02:00:00Z", 156, "CHECKED", null);
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='PAYER',payment_owner_name='结清回款人',"
                 + "payment_owner_evidence='人工核实' WHERE tenant_id=? AND order_id=?", tenant, orderId);
@@ -495,11 +541,11 @@ class JdbcOrderRegisterStoreMySqlTest {
             var employees = departments.contains(11L) ? java.util.Set.of("E1") : java.util.Set.<String>of();
             long expected = departments.size()==3 ? 2 : 1;
             var orders = store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,departments,
-                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null));
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null, null, null));
             var lines = store.lines(tenant,0,20,new LineCriteria(null,null,null,null,null,null,departments,
                 null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null));
             var payments = store.payments(tenant,0,20,new PaymentCriteria(null,null,null,null,null,null,departments,
-                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions));
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions, null, null));
             assertThat(orders.total()).isEqualTo(expected);assertThat(lines.total()).isEqualTo(expected);assertThat(payments.total()).isEqualTo(expected);
             String amount = departments.size()==3 ? "180" : departments.contains(11L) ? "100" : "80";
             assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo(amount);
@@ -531,7 +577,7 @@ class JdbcOrderRegisterStoreMySqlTest {
             var lines=store.lines(tenant,0,20,new LineCriteria(null,null,null,null,region,null,depts,
                     null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),null));
             var payments=store.payments(tenant,0,20,new PaymentCriteria(null,null,null,null,region,null,depts,
-                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of()));
+                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(), null, null));
             int count=region.equals("SUZHOU") || region.equals("JS") ? 1 : 0;
             assertThat(orders.total()).isEqualTo(count);
             assertThat(lines.total()).isEqualTo(count);

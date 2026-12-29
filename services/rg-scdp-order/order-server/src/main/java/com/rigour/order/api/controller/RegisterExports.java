@@ -101,6 +101,8 @@ public class RegisterExports extends ExportEndpoints {
             String createdBy,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String paymentOwnerEmployeeCode) {}
 
     @PostMapping("/orders")
@@ -135,6 +137,8 @@ public class RegisterExports extends ExportEndpoints {
                                 q.createdBy(),
                                 q.paymentTimeFrom(),
                                 q.paymentTimeTo(),
+                                q.settledFrom(),
+                                q.settledTo(),
                                 q.paymentOwnerEmployeeCode()));
     }
 
@@ -217,6 +221,8 @@ public class RegisterExports extends ExportEndpoints {
             String confirmationStatusCode,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String createdBy,
             List<Long> productIds,
             String sortBy,
@@ -252,6 +258,8 @@ public class RegisterExports extends ExportEndpoints {
                                 q.confirmationStatusCode(),
                                 q.paymentTimeFrom(),
                                 q.paymentTimeTo(),
+                                q.settledFrom(),
+                                q.settledTo(),
                                 q.createdBy(),
                                 q.productIds(),
                                 q.sortBy(),

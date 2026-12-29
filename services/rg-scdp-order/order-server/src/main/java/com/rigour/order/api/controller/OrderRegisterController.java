@@ -63,7 +63,9 @@ public class OrderRegisterController implements OrderRegisterApi {
             String invoiceStatusCode,
             Boolean dhbLinked,
             String dhbOrderNo,
-            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, String paymentOwnerEmployeeCode) {
+            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo, String paymentOwnerEmployeeCode) {
         return ApiResponse.success(
                 service.orders(
                         begin,
@@ -82,7 +84,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                         paymentStatusCode,
                         hasUnpaid,
                         invoiceStatusCode,
-                        dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, paymentOwnerEmployeeCode));
+                        dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, settledFrom, settledTo, paymentOwnerEmployeeCode));
     }
 
     @Override
@@ -153,6 +155,8 @@ public class OrderRegisterController implements OrderRegisterApi {
             String confirmationStatusCode,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String sortBy,
             String sortDirection, String createdBy,
             List<Long> productIds,
@@ -177,7 +181,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                         transactionNo,
                         PaymentStatusFilter.resolve(paymentStatusCode, receiptStatusCode, confirmationStatusCode),
                         paymentTimeFrom,
-                        paymentTimeTo,
+                        paymentTimeTo, settledFrom, settledTo,
                         sortBy,
                         sortDirection, createdBy, productIds, productVariantId, productVariantIds));
     }
@@ -242,7 +246,9 @@ public class OrderRegisterController implements OrderRegisterApi {
             Boolean hasUnpaid,
             String invoiceStatusCode,
             String dhbOrderNo,
-            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, String paymentOwnerEmployeeCode) {
+            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo, String paymentOwnerEmployeeCode) {
         requireExport("order:export");
         return RegisterCsv.small(
                 "orders.csv",
@@ -270,7 +276,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                 sortDirection,
                                 createdBy,
                                 paymentTimeFrom,
-                                paymentTimeTo,
+                                paymentTimeTo, settledFrom, settledTo,
                                 paymentOwnerEmployeeCode));
     }
 
@@ -298,13 +304,15 @@ public class OrderRegisterController implements OrderRegisterApi {
             String createdBy,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String paymentOwnerEmployeeCode) {
         var orderLabels = statusLabels("SALES_ORDER_STATUS");
         var collectionLabels = statusLabels("ORDER_COLLECTION_STATUS");
         csv.start(
                 new String[] {
                     "订单号", "旧内部订单号", "来源系统", "来源单号", "客户编码", "客户名称", "归属地区", "所属业务员", "回款人", "部门",
-                    "订单状态", "收款状态", "订货金额", "订单金额", "优惠额", "优惠率", "收款金额", "收款日期", "待收金额", "已确认金额",
+                    "订单状态", "收款状态", "订货金额", "订单金额", "优惠额", "优惠率", "收款金额", "收款日期", "实际结清时间", "结清方式", "业绩所属月份", "待收金额", "已确认金额",
                     "下单时间", "创建人", "创建时间", "修改人", "修改时间", "同步人", "同步时间"
                 });
         for (int offset = 0; ; offset += EXPORT_PAGE_STEP) {
@@ -337,7 +345,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                             sortDirection,
                                             createdBy,
                                             paymentTimeFrom,
-                                            paymentTimeTo,
+                                            paymentTimeTo, settledFrom, settledTo,
                                             paymentOwnerEmployeeCode));
             csv.page(
                     page,
@@ -383,6 +391,9 @@ public class OrderRegisterController implements OrderRegisterApi {
                                                     .atZone(ZoneId.of("Asia/Shanghai"))
                                                     .toLocalDate()
                                                     .toString(),
+                                    settlementTime(r.settlement()),
+                                    r.settlement() == null ? "" : r.settlement().method(),
+                                    r.settlement() == null ? "" : r.settlement().performanceMonth(),
                                     dec(r.unpaidAmount()),
                                     dec(r.checkedAmount()),
                                     time(r.orderDate()),
@@ -597,6 +608,8 @@ public class OrderRegisterController implements OrderRegisterApi {
             String confirmationStatusCode,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String createdBy,
             List<Long> productIds,
             String sortBy,
@@ -626,7 +639,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                 receiptStatusCode,
                                 confirmationStatusCode,
                                 paymentTimeFrom,
-                                paymentTimeTo,
+                                paymentTimeTo, settledFrom, settledTo,
                                 createdBy,
                                 productIds,
                                 sortBy,
@@ -655,6 +668,8 @@ public class OrderRegisterController implements OrderRegisterApi {
             String confirmationStatusCode,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String createdBy,
             List<Long> productIds,
             String sortBy,
@@ -667,7 +682,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                 new ArrayList<>(
                         List.of(
                                 "收款编码", "来源付款编码", "订单号", "客户名称", "归属地区", "业务员", "回款人", "归属状态",
-                                "归属依据", "订单金额", "收款金额", "回款状态", "财务确认", "收款时间", "交易单号", "财务确认人",
+                                "归属依据", "订单金额", "收款金额", "回款状态", "财务确认", "收款时间", "实际结清时间", "结清方式", "业绩所属月份", "交易单号", "财务确认人",
                                 "财务确认时间"));
         if (productIds != null) headers.add("筛选商品分摊金额");
         csv.start(headers.toArray(String[]::new));
@@ -698,7 +713,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                                     receiptStatusCode,
                                                     confirmationStatusCode),
                                             paymentTimeFrom,
-                                            paymentTimeTo,
+                                            paymentTimeTo, settledFrom, settledTo,
                                             sortBy,
                                             sortDirection,
                                             createdBy,
@@ -756,6 +771,9 @@ public class OrderRegisterController implements OrderRegisterApi {
                                                         str(r.confirmationStatusCode()),
                                                         str(r.confirmationStatusCode())),
                                                 time(r.paymentTime()),
+                                                settlementTime(r.settlement()),
+                                                r.settlement() == null ? "" : r.settlement().method(),
+                                                r.settlement() == null ? "" : r.settlement().performanceMonth(),
                                                 str(r.transactionNo()),
                                                 str(r.checkedBy()),
                                                 time(r.checkedAt())));
@@ -786,6 +804,13 @@ public class OrderRegisterController implements OrderRegisterApi {
 
     private static String dec(java.math.BigDecimal value) {
         return value == null ? "" : value.toPlainString();
+    }
+
+    private static final java.time.format.DateTimeFormatter SETTLED_TIME =
+            java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.of("Asia/Shanghai"));
+
+    private static String settlementTime(com.rigour.order.api.v1.model.OrderRegisterModels.Settlement value) {
+        return value == null ? "" : SETTLED_TIME.format(value.settledAt());
     }
 
     private static String time(Instant value) {

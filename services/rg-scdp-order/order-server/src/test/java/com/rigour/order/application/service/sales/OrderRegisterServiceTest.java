@@ -98,7 +98,7 @@ class OrderRegisterServiceTest {
                         "EMP001", "张三", "ACTIVE", "上海市")));
 
         OrderRegisterService service = new OrderRegisterService(store, crm, hr, invoiceStore(), resolverProvider());
-        var page = service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        var page = service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(page.items()).hasSize(1);
         assertThat(page.items().get(0).departmentName()).isNull();
@@ -114,7 +114,7 @@ class OrderRegisterServiceTest {
                 .thenReturn(new OrderRegisterPage<>(1L, 0, 20, List.of(order("成都市")), Map.of(), null));
 
         OrderRegisterService service = new OrderRegisterService(store, crm, hr, invoiceStore(), resolverProvider());
-        var page = service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        var page = service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         assertThat(page.items().get(0).departmentName()).isEqualTo("成都市");
         verify(hr, never()).resolve(any(), any());
@@ -132,7 +132,7 @@ class OrderRegisterServiceTest {
                 .thenReturn(new OrderRegisterPage<>(0L, 0, 20, List.of(), Map.of(), null));
 
         OrderRegisterService service = new OrderRegisterService(store, crm, hr, invoiceStore(), resolverProvider());
-        service.orders(0, 20, null, null, null, null, null, null, 7L, true, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        service.orders(0, 20, null, null, null, null, null, null, 7L, true, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         ArgumentCaptor<OrderCriteria> captor = ArgumentCaptor.forClass(OrderCriteria.class);
         verify(store).orders(eq(TENANT), eq(0), eq(20), captor.capture());
@@ -156,7 +156,7 @@ class OrderRegisterServiceTest {
                         () ->
                                 service.orders(
                                         0, 20, null, null, null, null, null, null, 7L, false,
-                                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
+                                        null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
                 .isInstanceOf(BusinessException.class)
                 .extracting(exception -> ((BusinessException) exception).getErrorCode())
                 .isEqualTo(ErrorCode.SERVICE_UNAVAILABLE);
@@ -171,7 +171,7 @@ class OrderRegisterServiceTest {
         TestAuthorizationContext.set(caller("order:read"));
         when(hr.departmentIdsInScope(any(), eq(7L), eq(false))).thenReturn(Set.of(7L));
         assertThatThrownBy(() -> service.orders(0,20,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
-                java.time.Instant.parse("2026-10-01T00:00:00Z"),java.time.Instant.parse("2026-09-01T00:00:00Z"), null)).isInstanceOf(BusinessException.class);
+                java.time.Instant.parse("2026-10-01T00:00:00Z"),java.time.Instant.parse("2026-09-01T00:00:00Z"), null, null, null)).isInstanceOf(BusinessException.class);
         verify(store,never()).orders(any(),anyInt(),anyInt(),any());
     }
 
@@ -185,8 +185,8 @@ class OrderRegisterServiceTest {
                 .thenReturn(new OrderRegisterPage<>(0L, 0, 20, List.of(), Map.of(), null));
 
         OrderRegisterService service = new OrderRegisterService(store, crm, hr, invoiceStore(), resolverProvider());
-        service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, "PENDING", null, null, null, null, null, null, null, null, null);
-        service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, "PENDING", null, null, null, null, null, null, null, null, null, null, null);
+        service.orders(0, 20, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
 
         ArgumentCaptor<OrderCriteria> captor = ArgumentCaptor.forClass(OrderCriteria.class);
         verify(store, org.mockito.Mockito.times(2)).orders(eq(TENANT), eq(0), eq(20), captor.capture());
@@ -198,7 +198,7 @@ class OrderRegisterServiceTest {
                         () ->
                                 service.orders(
                                         0, 20, null, null, null, null, null, null, null, null,
-                                        null, null, null, null, null, "BOGUS", null, null, null, null, null, null, null, null, null))
+                                        null, null, null, null, null, "BOGUS", null, null, null, null, null, null, null, null, null, null, null))
                 .isInstanceOf(BusinessException.class)
                 .extracting(exception -> ((BusinessException) exception).getErrorCode())
                 .isEqualTo(ErrorCode.BAD_REQUEST);
@@ -218,7 +218,7 @@ class OrderRegisterServiceTest {
             new HrEmployeeDisplayClient.DepartmentDisplay(28L,27L,"唐山市","ACTIVE")));
         when(hr.resolve(any(),any())).thenReturn(List.of(new HrEmployeeDisplayClient.EmployeeDisplay("EMP001","张三","ACTIVE","石家庄")));
         var service = new OrderRegisterService(store,crm,hr,invoiceStore(),resolverProvider());
-        var page = service.orders(0,20,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null);
+        var page = service.orders(0,20,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null, null, null);
         assertThat(page.items().getFirst().departmentId()).isNull();
         assertThat(page.items().getFirst().departmentName()).isNull();
         assertThat(page.items().getFirst().ownerEmployeeCode()).isEqualTo("EMP001");

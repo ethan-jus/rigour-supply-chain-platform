@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.rigour.order.api.v1.model.OrderRegisterModels.HistoryCoverage;
 import com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage;
+import com.rigour.order.api.v1.model.OrderRegisterModels.Settlement;
 
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -17,6 +18,15 @@ import java.util.Map;
 /** 订单登记 JSON 字段名契约；web 端 order-register.ts 只认 camelCase 键，改名即视为破坏。 */
 class OrderRegisterContractJsonTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @Test
+    void settlementMonthUsesShanghaiAndSurvivesCacheRoundTrip() {
+        var value = new Settlement(Instant.parse("2026-11-30T16:00:00Z"), "退货结清");
+        var doc = JSON.readTree(JSON.writeValueAsString(value));
+        assertThat(doc.get("performanceMonth").asString()).isEqualTo("2026-12");
+        assertThat(doc.get("settledAt").asString()).isEqualTo("2026-11-30T16:00:00Z");
+        assertThat(JSON.treeToValue(doc, Settlement.class)).isEqualTo(value);
+    }
 
     @Test
     void coverageExposesHistoryCompleteInsteadOfComplete() {

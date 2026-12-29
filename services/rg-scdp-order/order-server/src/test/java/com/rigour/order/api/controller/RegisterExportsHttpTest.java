@@ -28,7 +28,7 @@ class RegisterExportsHttpTest {
                                 .contentType("application/json")
                                 .content(
                                         """
-                                        {"dhbLinked":false,"orderDateFrom":"2026-12-17T00:00:00Z"}
+                                        {"dhbLinked":false,"settledFrom":"2026-11-30T16:00:00Z","settledTo":"2026-12-31T16:00:00Z","orderDateFrom":"2026-12-17T00:00:00Z"}
                                         """))
                 .andExpect(status().isOk());
         verify(jobs)
@@ -38,7 +38,9 @@ class RegisterExportsHttpTest {
                                 filter ->
                                         filter instanceof RegisterExports.OrdersFilter q
                                                 && Boolean.FALSE.equals(q.dhbLinked())
-                                                && q.orderDateFrom() != null),
+                                                && q.orderDateFrom() != null
+                                                && java.time.Instant.parse("2026-11-30T16:00:00Z").equals(q.settledFrom())
+                                                && java.time.Instant.parse("2026-12-31T16:00:00Z").equals(q.settledTo())),
                         eq(false),
                         any(),
                         any());
@@ -48,8 +50,8 @@ class RegisterExportsHttpTest {
                                     .contentType("application/json")
                                     .content(
                                             """
-{"productIds":[1,"2"],"productVariantIds":["3",4],"sortDirection":"desc"}
-"""))
+{"productIds":[1,"2"],"productVariantIds":["3",4],"sortDirection":"desc"%s}
+""".formatted(path.equals("payments") ? ",\"settledFrom\":\"2026-11-30T16:00:00Z\"" : "")))
                     .andExpect(status().isOk());
         }
         verify(jobs)
@@ -68,7 +70,8 @@ class RegisterExportsHttpTest {
                         argThat(
                                 filter ->
                                         filter instanceof RegisterExports.PaymentsFilter q
-                                                && q.productVariantIds().equals(List.of(3L, 4L))),
+                                                && q.productVariantIds().equals(List.of(3L, 4L))
+                                                && java.time.Instant.parse("2026-11-30T16:00:00Z").equals(q.settledFrom())),
                         eq(false),
                         any(),
                         any());

@@ -1,5 +1,6 @@
 package com.rigour.order.application.service.sales;
 
+import com.rigour.order.api.v1.model.OrderRegisterModels.Settlement;
 import com.rigour.tenant.iam.client.SupplyAuthorizationContext;
 
 /** 每个台账页面只合并授予该页面的角色范围。 */
@@ -15,6 +16,12 @@ public enum RegisterPage {
 
     public static final class Snapshot {
         private java.util.List<ExportKey> keys;
+        private final java.util.Map<String, java.util.Map<Long, Settlement>> settlements = new java.util.HashMap<>();
+
+        public java.util.Map<Long, Settlement> settlements(
+                String tenant, java.util.function.Supplier<java.util.Map<Long, Settlement>> read) {
+            return settlements.computeIfAbsent(tenant, ignored -> read.get());
+        }
 
         public java.util.List<ExportKey> keys(
                 java.util.function.Supplier<java.util.List<ExportKey>> fetch) {

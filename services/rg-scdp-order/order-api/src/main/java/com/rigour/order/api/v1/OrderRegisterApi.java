@@ -50,6 +50,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) String createdBy,
             @RequestParam(required = false) Instant paymentTimeFrom,
             @RequestParam(required = false) Instant paymentTimeTo,
+            @RequestParam(required = false) Instant settledFrom,
+            @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String paymentOwnerEmployeeCode);
 
     @GetMapping(BASE_PATH + "/lines")
@@ -102,6 +104,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) String confirmationStatusCode,
             @RequestParam(required = false) Instant paymentTimeFrom,
             @RequestParam(required = false) Instant paymentTimeTo,
+            @RequestParam(required = false) Instant settledFrom,
+            @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String sortBy,
             @RequestParam(required = false) String sortDirection,
             @RequestParam(required = false) String createdBy,
@@ -157,6 +161,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) String createdBy,
             @RequestParam(required = false) Instant paymentTimeFrom,
             @RequestParam(required = false) Instant paymentTimeTo,
+            @RequestParam(required = false) Instant settledFrom,
+            @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String paymentOwnerEmployeeCode);
 
     @GetMapping(value = BASE_PATH + "/lines/export", produces = "text/csv;charset=UTF-8")
@@ -205,6 +211,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) String confirmationStatusCode,
             @RequestParam(required = false) Instant paymentTimeFrom,
             @RequestParam(required = false) Instant paymentTimeTo,
+            @RequestParam(required = false) Instant settledFrom,
+            @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String createdBy,
             @RequestParam(required = false) List<Long> productIds,
             @RequestParam(required = false) String sortBy,

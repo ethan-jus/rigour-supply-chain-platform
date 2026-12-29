@@ -2,6 +2,7 @@ package com.rigour.order.infrastructure.persistence.repository;
 
 import com.rigour.order.application.service.sales.RegisterPage;
 import com.rigour.order.api.v1.model.OrderRegisterModels;
+import com.rigour.order.api.v1.model.OrderRegisterModels.Settlement;
 import com.rigour.order.api.v1.model.OrderRegisterModels.HistoryCoverage;
 import com.rigour.order.api.v1.model.OrderRegisterModels.NumberMappingView;
 import com.rigour.order.api.v1.model.OrderRegisterModels.OrderNumberMappingResult;
@@ -119,6 +120,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private OrderRegisterPage<OrderRegisterOrderView> loadOrders(
             String tenantId, int begin, int step, OrderCriteria criteria, boolean invoiceLookup) {
         var where = orderWhere(tenantId, criteria, invoiceLookup ? null : RegisterPage.ORDERS);
+        Map<Long, Settlement> settlements = invoiceLookup ? Map.of() : settlements(tenantId);
+        settlementRange(where, settlements, criteria.settledFrom(), criteria.settledTo());
         if (invoiceLookup) eq(where, "o.order_no", criteria.orderNo());
         var batch = invoiceLookup ? null : exportBatch(where, "o.id", begin, step, () ->
                         "SELECT o.id,o.id FROM order_sales_order o "
@@ -208,12 +211,47 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                         firstInstant(rs, "source_updated_at", "updated_time"),
                                         rs.getString("synced_by"),
                                         instant(rs, "synced_at"),
-                                        rs.getInt("revision"), instant(rs, "payment_time"), List.of(), syncReview(rs), contributions(rs)),
+                                        rs.getInt("revision"), instant(rs, "payment_time"), List.of(), syncReview(rs), contributions(rs), settlements.get(rs.getLong("id"))),
                         append(where.args(), step, batch == null ? begin : 0).toArray());
         if (invoiceLookup) return new OrderRegisterPage<>(items.size(),begin,step,items,Map.of(),null);
         if (RegisterPage.snapshot()!=null) return new OrderRegisterPage<>(total,begin,step,items,Map.of(),null);
-        Map<String, BigDecimal> totals = orderTotals(tenantId, criteria);
+        Map<String, BigDecimal> totals = orderTotals(tenantId, criteria, where);
         return new OrderRegisterPage<>(total, begin, step, items, totals, historyCoverage(tenantId, RegisterPage.ORDERS));
+    }
+
+    // 仅取每单第一条贡献的整单字段。列表、计数、汇总共用结果，导出在事务快照中只读取一次。
+    private Map<Long, Settlement> settlements(String tenantId) {
+        var snapshot = RegisterPage.snapshot();
+        if (snapshot != null) return snapshot.settlements(tenantId, () -> readSettlements(tenantId));
+        return queryCache.read(tenantId, "register-settlements", tenantId, 10,
+                new TypeReference<Map<Long, Settlement>>() {}, () -> readSettlements(tenantId));
+    }
+
+    private Map<Long, Settlement> readSettlements(String tenantId) {
+        var result = new LinkedHashMap<Long, Settlement>();
+        jdbc.query("""
+                SELECT p.order_id,p.settled_at,
+                """ + com.rigour.order.infrastructure.persistence.mapper.SettlementSql.METHOD + """
+                       AS settlement_method
+                FROM order_sales_settlement_contribution_v p
+                JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+                LEFT JOIN order_dhb_return_evidence_v ret
+                    ON ret.tenant_id=p.tenant_id COLLATE utf8mb4_general_ci AND ret.order_id=p.order_id
+                WHERE p.tenant_id=? AND p.seq=1
+                """, (org.springframework.jdbc.core.RowCallbackHandler) rs ->
+                        result.put(rs.getLong("order_id"), new Settlement(
+                                instant(rs, "settled_at"), rs.getString("settlement_method"))), tenantId);
+        return result;
+    }
+
+    // 只在原有授权条件上追加订单限制，收款日期和结清日期同时指定时取交集。
+    private static void settlementRange(Sql where, Map<Long, Settlement> settlements, Instant from, Instant to) {
+        if (from == null && to == null) return;
+        var ids = settlements.entrySet().stream()
+                .filter(e -> from == null || !e.getValue().settledAt().isBefore(from))
+                .filter(e -> to == null || e.getValue().settledAt().isBefore(to))
+                .map(Map.Entry::getKey).toList();
+        inIds(where, "o.id", ids);
     }
 
     // 使用实际有效收款日期，不能用订单头的同步时间或已作废收款推断到账日期。
@@ -401,6 +439,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private OrderRegisterPage<OrderRegisterPaymentView> loadBusinessPayments(
             String tenantId, int begin, int step, PaymentCriteria criteria) {
         var where = paymentWhere(tenantId, criteria);
+        var settlements = settlements(tenantId);
+        settlementRange(where, settlements, criteria.settledFrom(), criteria.settledTo());
         var batch = exportBatch(where, "p.id", begin, step, () ->
                         "SELECT p.id,o.id FROM order_payment_record p "
                                 + " JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0 "
@@ -440,11 +480,11 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + where.sql()
                                 + paymentOrderBy(criteria)
                                 + " LIMIT ? OFFSET ?",
-                        (rs, i) -> paymentRow(rs, i).withAllocation(rs.getBigDecimal("allocated_payment_amount"), List.of()),
+                        (rs, i) -> paymentRow(rs, settlements.get(rs.getLong("order_id"))).withAllocation(rs.getBigDecimal("allocated_payment_amount"), List.of()),
                         append(where.args(), step, batch == null ? begin : 0).toArray());
         if (batch == null) items = withPaymentAllocations(tenantId, items, criteria);
         if (RegisterPage.snapshot()!=null) return new OrderRegisterPage<>(total,begin,step,items,Map.of(),null);
-        var totals = paymentTotals(tenantId, criteria);
+        var totals = paymentTotals(tenantId, criteria, where);
         return new OrderRegisterPage<>(total, begin, step, items, totals, historyCoverage(tenantId, RegisterPage.PAYMENTS));
     }
 
@@ -596,9 +636,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         command.sourceObjectId());
     }
 
-    private Map<String, BigDecimal> orderTotals(String tenantId, OrderCriteria criteria) {
+    private Map<String, BigDecimal> orderTotals(String tenantId, OrderCriteria criteria, Sql where) {
         return queryCache.read(tenantId, RegisterPage.cacheKey("orderTotals"), criteria, 30, new TypeReference<>() {},
-                () -> orderTotals(orderWhere(tenantId, criteria, RegisterPage.ORDERS)));
+                () -> orderTotals(where));
     }
 
     private Map<String, BigDecimal> orderTotals(Sql where) {
@@ -763,9 +803,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 allocations.getOrDefault(item.id(), List.of()))).toList();
     }
 
-    private Map<String, BigDecimal> paymentTotals(String tenantId, PaymentCriteria criteria) {
+    private Map<String, BigDecimal> paymentTotals(String tenantId, PaymentCriteria criteria, Sql where) {
         return queryCache.read(tenantId, RegisterPage.cacheKey("paymentTotals"), criteria, 10, new TypeReference<>() {}, () -> {
-        var where = paymentWhere(tenantId, criteria);
         where.and("o.order_status_code NOT IN ('CANCELLED','DELETED')");
         String amount = selectedPaymentAmount("p.paid_amount", criteria);
         var row =
@@ -1168,7 +1207,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     /** 列表与单条查询共用的回款行映射；核对返回同一口径，避免两套展示。 */
-    private static OrderRegisterPaymentView paymentRow(ResultSet rs, int index) throws SQLException {
+    private static OrderRegisterPaymentView paymentRow(ResultSet rs, Settlement settlement) throws SQLException {
         return new OrderRegisterPaymentView(
                 rs.getLong("id"),
                 rs.getString("payment_no"),
@@ -1203,7 +1242,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 instant(rs, "checked_at"),
                 rs.getInt("revision")).withPaymentOwner(new OrderRegisterModels.PaymentOwner(
                     rs.getString("payment_owner_code"),rs.getString("payment_owner_name"),rs.getString("payment_owner_evidence"),
-                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code"))).withReconciliation(syncReview(rs),rs.getBigDecimal("reversed_amount"));
+                    rs.getString("payment_owner_department_name"),rs.getString("payment_owner_region_code"))).withReconciliation(syncReview(rs), rs.getBigDecimal("reversed_amount"), settlement);
     }
 
     private static final String PAYMENT_ROW_SELECT =
@@ -1302,7 +1341,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private Optional<OrderRegisterPaymentView> paymentById(String tenantId, long id) {
         return jdbc.query(
                         PAYMENT_ROW_SELECT + " WHERE p.tenant_id=? AND p.id=? AND p.deleted=0",
-                        JdbcOrderRegisterStore::paymentRow,
+                        (rs, index) -> paymentRow(rs, null),
                         tenantId,
                         id)
                 .stream()
@@ -1386,7 +1425,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     criteria.orderNo(), criteria.customerId(), criteria.customerName(), criteria.customerCode(),
                     criteria.regionCode(), criteria.ownerEmployeeCode(), criteria.departmentIds(),
                     criteria.orderDateFrom(), criteria.orderDateTo(), criteria.orderStatusCode(),
-                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode()), RegisterPage.LINES);
+                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode(), null, null), RegisterPage.LINES);
             boolean lineFiltered = criteria.hasDiscount() != null || (criteria.productKeyword() != null && !criteria.productKeyword().isBlank())
                     || (criteria.productCode() != null && !criteria.productCode().isBlank())
                     || (criteria.productIds() != null && !criteria.productIds().isEmpty());

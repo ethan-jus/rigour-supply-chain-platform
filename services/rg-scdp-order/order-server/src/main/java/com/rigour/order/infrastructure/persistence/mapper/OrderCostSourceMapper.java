@@ -308,12 +308,8 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_department_id END AS originalDepartmentId,
        p.verified_total AS verifiedPaidAmount,o.order_date AS orderAtUtc,
        CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode,
-       CASE WHEN o.settlement_not_before IS NULL OR p.closing_time&gt;=o.settlement_not_before THEN '正常回款结清'
-            WHEN ret.order_id IS NULL THEN '其他调整结清'
-            WHEN ret.review_flag=0 AND ret.return_count=1 AND ret.return_amount=o.settlement_reduction_amount
-              AND DATE(CONVERT_TZ(ret.returned_at,'+00:00','+08:00'))=DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00'))
-              THEN '退货结清'
-            ELSE '调整结清（退货待核）' END AS settlementMethod,
+       """+ SettlementSql.METHOD + """
+ AS settlementMethod,
        ret.return_nos AS returnNos,
        (SELECT GROUP_CONCAT(DISTINCT rev.reversal_no ORDER BY rev.reversal_no)
           FROM order_dhb_receipt_reversal rev WHERE rev.tenant_id=#{tenant}

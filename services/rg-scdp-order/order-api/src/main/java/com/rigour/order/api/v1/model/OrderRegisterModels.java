@@ -50,6 +50,14 @@ public final class OrderRegisterModels {
         return contributions.stream().map(PaymentContribution::ownerName).distinct().sorted().toList();
     }
 
+    /** 与薪酬共用的整单首次结清事实，未结清时整个字段为空。 */
+    public record Settlement(Instant settledAt, String method) {
+        @com.fasterxml.jackson.annotation.JsonProperty(value = "performanceMonth", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
+        public String performanceMonth() {
+            return java.time.YearMonth.from(settledAt.atZone(java.time.ZoneId.of("Asia/Shanghai"))).toString();
+        }
+    }
+
     /** 订单列表行；归属地区/业务员/部门为历史证据或订单自身冻结值。 */
     public record OrderRegisterOrderView(
             Long id,
@@ -91,7 +99,7 @@ public final class OrderRegisterModels {
             Integer revision,
             Instant paymentTime,
             /** 有效回款的归属快照姓名；多人去重，未知归属显示待补齐。 */
-            List<String> paymentOwnerNames, SyncReview syncReview, List<PaymentContribution> paymentContributions) {
+            List<String> paymentOwnerNames, SyncReview syncReview, List<PaymentContribution> paymentContributions, Settlement settlement) {
         public OrderRegisterOrderView {
             paymentContributions = paymentContributions == null ? List.of() : List.copyOf(paymentContributions);
             if (!paymentContributions.isEmpty()) paymentOwnerNames = names(paymentContributions);
@@ -137,7 +145,7 @@ public final class OrderRegisterModels {
             Instant paymentTime,
 
             List<String> paymentOwnerNames) {
-            this(id, orderNo, legacyOrderNo, sourceSystemCode, sourceOrderNo, dhbOrderNo, orderNumberState, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderStatusCode, paymentStatusCode, dataQualityStatusCode, invoiceStatusCode, invoiceStatusName, originalAmount, payableAmount, paidAmount, unpaidAmount, checkedAmount, orderDate, shipmentTime, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, revision, paymentTime, paymentOwnerNames, null, List.of());
+            this(id, orderNo, legacyOrderNo, sourceSystemCode, sourceOrderNo, dhbOrderNo, orderNumberState, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderStatusCode, paymentStatusCode, dataQualityStatusCode, invoiceStatusCode, invoiceStatusName, originalAmount, payableAmount, paidAmount, unpaidAmount, checkedAmount, orderDate, shipmentTime, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, revision, paymentTime, paymentOwnerNames, null, List.of(), null);
         }
 
         @com.fasterxml.jackson.annotation.JsonProperty("discountAmount")
@@ -245,7 +253,7 @@ public final class OrderRegisterModels {
             Integer revision,
             BigDecimal allocatedPaymentAmount,
             List<PaymentProductAllocation> productAllocations,
-            List<String> voucherTransactionNos, PaymentOwner paymentOwner, SyncReview syncReview, BigDecimal reversedAmount) {
+            List<String> voucherTransactionNos, PaymentOwner paymentOwner, SyncReview syncReview, BigDecimal reversedAmount, Settlement settlement) {
         public OrderRegisterPaymentView(
          Long id,
             String paymentNo,
@@ -283,7 +291,7 @@ public final class OrderRegisterModels {
             BigDecimal allocatedPaymentAmount,
             List<PaymentProductAllocation> productAllocations,
             List<String> voucherTransactionNos, PaymentOwner paymentOwner) {
-            this(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, paymentOwner, null, null);
+            this(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, paymentOwner, null, null, null);
         }
 
             public OrderRegisterPaymentView(
@@ -374,7 +382,7 @@ public final class OrderRegisterModels {
             this(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, List.of());
         }
         public OrderRegisterPaymentView withVoucherTransactionNos(List<String> numbers) {
-            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, numbers, paymentOwner, syncReview, reversedAmount);
+            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, numbers, paymentOwner, syncReview, reversedAmount, settlement);
         }
 
         public OrderRegisterPaymentView(
@@ -423,13 +431,13 @@ public final class OrderRegisterModels {
                     ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount,
                     paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy,
                     createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision,
-                    amount, lines, voucherTransactionNos, paymentOwner, syncReview, reversedAmount);
+                    amount, lines, voucherTransactionNos, paymentOwner, syncReview, reversedAmount, settlement);
         }
         public OrderRegisterPaymentView withPaymentOwner(PaymentOwner value) {
-            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, value, syncReview, reversedAmount);
+            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, value, syncReview, reversedAmount, settlement);
         }
-        public OrderRegisterPaymentView withReconciliation(SyncReview value, BigDecimal refunded) {
-            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, paymentOwner, value, refunded);
+        public OrderRegisterPaymentView withReconciliation(SyncReview value, BigDecimal refunded, Settlement settlement) {
+            return new OrderRegisterPaymentView(id, paymentNo, sourceRecordId, orderId, orderNo, dhbOrderNo, customerId, customerCode, customerName, regionCode, regionName, ownerEmployeeCode, ownerEmployeeName, departmentId, departmentName, orderDate, orderAmount, paidAmount, paymentStatusCode, paymentTime, transactionNo, attachments, attachmentViews, createdBy, createdTime, updatedBy, updatedTime, syncedBy, syncedAt, checkedBy, checkedAt, revision, allocatedPaymentAmount, productAllocations, voucherTransactionNos, paymentOwner, value, refunded, settlement);
         }
         public OrderRegisterPaymentView {
             voucherTransactionNos = voucherTransactionNos == null ? List.of() : List.copyOf(voucherTransactionNos);

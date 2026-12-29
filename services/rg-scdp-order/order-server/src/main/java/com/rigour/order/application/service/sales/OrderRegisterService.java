@@ -99,8 +99,11 @@ public class OrderRegisterService {
             String invoiceStatusCode,
             Boolean dhbLinked,
             String dhbOrderNo,
-            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, String paymentOwnerEmployeeCode) {
+            Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo, String paymentOwnerEmployeeCode) {
         CallerIdentity actor = actor(RegisterPage.ORDERS.permission());
+        requireRange(settledFrom, settledTo, "结清日期范围无效");
         requireRange(paymentTimeFrom, paymentTimeTo, "paymentTimeFrom不能晚于paymentTimeTo");
         var criteria =
                 new OrderCriteria(
@@ -117,7 +120,7 @@ public class OrderRegisterService {
                         text(paymentStatusCode, 64, "paymentStatusCode"),
                         hasUnpaid,
                         invoiceStatusCode(invoiceStatusCode),
-                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"));
+                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"), settledFrom, settledTo);
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
         var result = store.orders(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
@@ -251,6 +254,8 @@ public class OrderRegisterService {
             String paymentStatusCode,
             Instant paymentTimeFrom,
             Instant paymentTimeTo,
+            Instant settledFrom,
+            Instant settledTo,
             String sortBy,
             String sortDirection, String createdBy,
             List<Long> productIds,
@@ -262,6 +267,7 @@ public class OrderRegisterService {
             throw badRequest("productIds无效或超过10000个");
         }
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
+        requireRange(settledFrom, settledTo, "结清日期范围无效");
         requireRange(paymentTimeFrom, paymentTimeTo, "paymentTimeFrom不能晚于paymentTimeTo");
         var criteria =
                 new PaymentCriteria(
@@ -281,7 +287,7 @@ public class OrderRegisterService {
                         paymentTimeFrom,
                         paymentTimeTo,
                         text(sortBy, 32, "sortBy"),
-                        text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, Set.of(), Map.of());
+                        text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, Set.of(), Map.of(), settledFrom, settledTo);
         var result = store.payments(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
         var page = withAttachmentViews(actor, withRegionNames(actor, result));
@@ -415,7 +421,7 @@ public class OrderRegisterService {
                             v.invoiceStatusCode(), v.invoiceStatusName(), v.originalAmount(),
                             v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                             v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions());
+                            v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions(), v.settlement());
         }
         if (item instanceof OrderRegisterLineView v) {
             return (T)
@@ -443,7 +449,8 @@ public class OrderRegisterService {
                             v.attachments(), v.attachmentViews(), v.createdBy(), v.createdTime(),
                             v.updatedBy(),
                             v.updatedTime(), v.syncedBy(), v.syncedAt(), v.checkedBy(),
-                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations()).withPaymentOwner(v.paymentOwner()).withReconciliation(v.syncReview(), v.reversedAmount());
+                            v.checkedAt(), v.revision(), v.allocatedPaymentAmount(), v.productAllocations(),
+                        v.voucherTransactionNos(), v.paymentOwner(), v.syncReview(), v.reversedAmount(), v.settlement());
         }
         return item;
     }
@@ -486,7 +493,7 @@ public class OrderRegisterService {
                         OrderInvoiceStatus.displayNameOf(status), v.originalAmount(),
                         v.payableAmount(), v.paidAmount(), v.unpaidAmount(), v.checkedAmount(),
                         v.orderDate(), v.shipmentTime(), v.createdBy(), v.createdTime(),
-                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions());
+                        v.updatedBy(), v.updatedTime(), v.syncedBy(), v.syncedAt(), v.revision(), v.paymentTime(), v.paymentOwnerNames(), v.syncReview(), v.paymentContributions(), v.settlement());
     }
 
     private static CallerIdentity hrServiceCaller(UUID tenantId) {
@@ -573,7 +580,8 @@ public class OrderRegisterService {
                 item.paidAmount(), item.paymentStatusCode(), item.paymentTime(), item.transactionNo(),
                 item.attachments(), views, item.createdBy(), item.createdTime(), item.updatedBy(),
                 item.updatedTime(), item.syncedBy(), item.syncedAt(), item.checkedBy(),
-                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations()).withPaymentOwner(item.paymentOwner()).withReconciliation(item.syncReview(), item.reversedAmount());
+                item.checkedAt(), item.revision(), item.allocatedPaymentAmount(), item.productAllocations(),
+                        item.voucherTransactionNos(), item.paymentOwner(), item.syncReview(), item.reversedAmount(), item.settlement());
     }
 
     private String temporaryFundAttachmentUrl(String tenantId, String objectKey) {
