@@ -17,6 +17,14 @@ public class OrderHistorySyncService {
         this.store = store;
     }
 
+    public Intake recheckSalesReturns(java.util.UUID connectorId) {
+        return store.recheckSalesReturns(actor(true, true).tenantId().toString(), connectorId);
+    }
+
+    public Intake saveSalesReturn(SalesReturn document) {
+        return store.saveSalesReturn(actor(true, true).tenantId().toString(), document);
+    }
+
     public java.util.List<String> pendingReversals(java.util.UUID connectorId) {
         return store.pendingReversals(actor(false, true).tenantId().toString(), connectorId);
     }

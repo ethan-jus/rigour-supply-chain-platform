@@ -240,7 +240,7 @@ WITH requested AS (
       AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_owner_code IN
         <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
 ), scoped AS (
-    SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.settlement_not_before,o.data_quality_status_code,
+    SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.settlement_not_before,o.settlement_reduction_amount,o.data_quality_status_code,
 """ + PAYROLL_ORDER_DEPARTMENT + """
            AS original_department_id,
            COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
@@ -338,9 +338,20 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) AS orderDate,
        CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_department_id END AS originalDepartmentId,
        p.cumulative AS verifiedPaidAmount,o.order_date AS orderAtUtc,
-       CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode
+       CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode,
+       CASE WHEN o.settlement_not_before IS NULL OR p.payment_time&gt;=o.settlement_not_before THEN '正常回款结清'
+            WHEN ret.order_id IS NULL THEN '其他调整结清'
+            WHEN ret.review_flag=0 AND ret.return_count=1 AND ret.return_amount=o.settlement_reduction_amount
+              AND DATE(CONVERT_TZ(ret.returned_at,'+00:00','+08:00'))=DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00'))
+              THEN '退货结清'
+            ELSE '调整结清（退货待核）' END AS settlementMethod,
+       ret.return_nos AS returnNos,
+       (SELECT GROUP_CONCAT(DISTINCT rev.reversal_no ORDER BY rev.reversal_no)
+          FROM order_dhb_receipt_reversal rev WHERE rev.tenant_id=#{tenant}
+          AND rev.order_id=o.id AND rev.occurred_at&lt;#{until}) AS reversalNos,ret.refund_nos AS refundNos
 FROM scoped o
 JOIN settled p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
+LEFT JOIN order_dhb_return_evidence_v ret ON ret.tenant_id=#{tenant} AND ret.order_id=o.id
 JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
         (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL OR p.owner_evidence IS NULL))
@@ -402,7 +413,11 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             Long originalDepartmentId,
             BigDecimal verifiedPaidAmount,
             LocalDateTime orderAtUtc,
-            String bookedEmployeeCode) {}
+            String bookedEmployeeCode,
+            String settlementMethod,
+            String returnNos,
+            String reversalNos,
+            String refundNos) {}
 
     record PayrollProductLine(
             long orderId,

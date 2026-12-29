@@ -810,6 +810,18 @@ public final class HttpOrderSalesOrderProjectionClient implements OrderSalesOrde
     }
 
     @Override
+    public com.rigour.order.api.v1.model.HistorySyncModels.Intake recheckSalesReturns(
+            CallerIdentity caller, UUID connectorId) {
+        return historyIntake(caller, "/sales-returns/recheck", connectorId);
+    }
+
+    @Override
+    public com.rigour.order.api.v1.model.HistorySyncModels.Intake saveSalesReturn(
+            CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.SalesReturn document) {
+        return historyIntake(caller, "/sales-returns", document);
+    }
+
+    @Override
     public java.util.List<String> pendingReversals(CallerIdentity caller, UUID connectorId) {
         requireCaller(caller);
         var uri = UriComponentsBuilder.fromUri(baseUri).path(com.rigour.order.api.v1.OrderHistorySyncApi.BASE

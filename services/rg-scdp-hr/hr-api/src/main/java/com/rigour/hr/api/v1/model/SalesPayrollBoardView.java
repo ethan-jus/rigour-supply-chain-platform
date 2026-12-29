@@ -14,7 +14,13 @@ public record SalesPayrollBoardView(String month, List<Employee> employees) {
             String state,
             String settlementPaymentNo,
             String paymentOwnerCode,
-            String paymentOwnerName) {
+            String paymentOwnerName,
+            String settlementMethod, String returnNos, String reversalNos, String refundNos) {
+        public Order(String id, String orderNo, LocalDate settledOn, BigDecimal basis, String state,
+                     String settlementPaymentNo, String paymentOwnerCode, String paymentOwnerName) {
+            this(id, orderNo, settledOn, basis, state, settlementPaymentNo, paymentOwnerCode, paymentOwnerName,
+                    null, null, null, null);
+        }
         public Order(String id, String orderNo, LocalDate settledOn, BigDecimal basis, String state) {
             this(id, orderNo, settledOn, basis, state, null, null, null);
         }

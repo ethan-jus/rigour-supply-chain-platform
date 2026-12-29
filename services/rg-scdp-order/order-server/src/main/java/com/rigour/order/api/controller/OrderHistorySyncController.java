@@ -17,6 +17,16 @@ public class OrderHistorySyncController implements OrderHistorySyncApi {
     }
 
     @Override
+    public ApiResponse<Intake> recheckSalesReturns(java.util.UUID connectorId) {
+        return ApiResponse.success(service.recheckSalesReturns(connectorId));
+    }
+
+    @Override
+    public ApiResponse<Intake> saveSalesReturn(SalesReturn document) {
+        return ApiResponse.success(service.saveSalesReturn(document));
+    }
+
+    @Override
     public ApiResponse<java.util.List<String>> pendingReversals(java.util.UUID connectorId) {
         return ApiResponse.success(service.pendingReversals(connectorId));
     }

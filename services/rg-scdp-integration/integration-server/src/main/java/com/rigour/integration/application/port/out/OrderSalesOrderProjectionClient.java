@@ -40,6 +40,12 @@ public interface OrderSalesOrderProjectionClient {
         throw new UnsupportedOperationException("Order发货物流公司回填接口尚未部署");
     }
 
+    com.rigour.order.api.v1.model.HistorySyncModels.Intake recheckSalesReturns(
+            CallerIdentity caller, java.util.UUID connectorId);
+
+    com.rigour.order.api.v1.model.HistorySyncModels.Intake saveSalesReturn(
+            CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.SalesReturn document);
+
     java.util.List<String> pendingReversals(CallerIdentity caller, java.util.UUID connectorId);
 
     com.rigour.order.api.v1.model.HistorySyncModels.Intake reconcileReversals(

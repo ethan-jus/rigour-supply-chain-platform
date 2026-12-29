@@ -94,6 +94,9 @@ public class OrderPayrollSourceContractTest {
                 FROM order_payment_record p
                 WHERE p.payment_status_code='CHECKED' AND p.deleted=0 AND p.paid_amount>0
                 """);
+        jdbc.execute("ALTER TABLE order_sales_order ADD settlement_reduction_amount DECIMAL(24,6)");
+        jdbc.execute("CREATE TABLE order_dhb_return_evidence_v(tenant_id VARCHAR,order_id BIGINT,return_nos VARCHAR,return_count INT,return_amount DECIMAL,returned_at TIMESTAMP,review_flag INT,refund_nos VARCHAR)");
+        jdbc.execute("CREATE TABLE order_dhb_receipt_reversal(tenant_id VARCHAR,order_id BIGINT,reversal_no VARCHAR,occurred_at TIMESTAMP)");
         var config = new MybatisConfiguration();
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(OrderCostSourceMapper.class);
@@ -131,6 +134,19 @@ public class OrderPayrollSourceContractTest {
             assertThat(row.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 12, 1));
             assertThat(row.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 2));
         });
+        assertThat(settlements("t", "CLOSER", 12).getFirst().settlementMethod()).isEqualTo("其他调整结清");
+        jdbc.update("UPDATE order_sales_order SET settlement_reduction_amount=500");
+        jdbc.update("INSERT INTO order_dhb_return_evidence_v VALUES ('t',1,'TH1',1,500,'2026-11-30 16:00:00',0,'FP1')");
+        jdbc.update("INSERT INTO order_dhb_receipt_reversal VALUES ('t',1,'FR1','2026-11-30 16:00:00')");
+        assertThat(settlements("t", "CLOSER", 12)).singleElement().satisfies(row -> {
+            assertThat(row.settlementMethod()).isEqualTo("退货结清");
+            assertThat(row.returnNos()).isEqualTo("TH1");
+            assertThat(row.refundNos()).isEqualTo("FP1");
+            assertThat(row.reversalNos()).isEqualTo("FR1");
+            assertThat(row.orderAmount()).isEqualByComparingTo("6000");
+        });
+        jdbc.update("UPDATE order_dhb_return_evidence_v SET return_count=2");
+        assertThat(settlements("t", "CLOSER", 12).getFirst().settlementMethod()).isEqualTo("调整结清（退货待核）");
         assertThat(settlements("another", "CLOSER", 12)).isEmpty();
         jdbc.update("UPDATE order_sales_order SET settlement_not_before='2026-09-30 16:00:00'");
         assertThat(settlements("t", "CLOSER", 10)).singleElement()

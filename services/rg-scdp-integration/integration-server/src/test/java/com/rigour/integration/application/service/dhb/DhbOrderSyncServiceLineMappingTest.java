@@ -303,6 +303,7 @@ class DhbOrderSyncServiceLineMappingTest {
         assertThat(paymentFundBusinessType("普通付款", Map.of())).isEqualTo("BALANCE_DEDUCTION");
         assertThat(paymentFundBusinessType(null, Map.of("IncexpName", "余额抵扣")))
                 .isEqualTo("BALANCE_DEDUCTION");
+        assertThat(paymentFundBusinessType("2", Map.of())).isEqualTo("CUSTOMER_REFUND");
         assertThat(paymentFundBusinessType("退款", Map.of())).isEqualTo("CUSTOMER_REFUND");
     }
 

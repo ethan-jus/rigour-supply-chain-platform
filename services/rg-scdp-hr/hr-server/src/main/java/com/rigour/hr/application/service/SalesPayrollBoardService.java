@@ -410,6 +410,7 @@ public class SalesPayrollBoardService {
                 state,
                 evidence.settlementPaymentNo(),
                 evidence.paymentOwnerCode(),
-                evidence.paymentOwnerName());
+                evidence.paymentOwnerName(), evidence.settlementMethod(),
+                evidence.returnNos(), evidence.reversalNos(), evidence.refundNos());
     }
 }

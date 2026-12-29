@@ -265,7 +265,8 @@ public final class HrPayrollPerformanceExportService {
                     refunds,
                     historicalLines.stream().map(line -> new PayrollCollectionEvidenceView.ProductLine(
                             line.lineId(), line.productId(), line.productVariantId(), line.productName(),
-                            line.unitCode(), line.quantity(), line.lineAmount())).toList()));
+                            line.unitCode(), line.quantity(), line.lineAmount())).toList(),
+                    order.settlementMethod(), order.returnNos(), order.reversalNos(), order.refundNos()));
         }
         var total = orders.values().stream().map(PayrollCollectionEvidenceView::amount).filter(Objects::nonNull)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);

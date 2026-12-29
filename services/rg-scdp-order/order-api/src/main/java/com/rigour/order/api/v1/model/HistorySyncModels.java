@@ -12,6 +12,12 @@ public final class HistorySyncModels {
     public record VoucherBackfillResult(java.util.UUID connectorId, long paymentId, String leaseToken, String state) {}
 
 
+    public record SalesReturn(UUID connectorId, String returnNo, String status, Instant createdAt,
+            Instant updatedAt, BigDecimal amount, List<ReturnItem> items) {}
+    public record ReturnItem(String orderNo, String sourceLineId, String productCode,
+            BigDecimal quantity, BigDecimal unitPrice, BigDecimal confirmedQuantity,
+            BigDecimal confirmedPrice) {}
+
     /** 仅通过订货宝原单及按订单查询的已确认收款清单提供，金额均为正数。 */
     public record ReversalEvidence(UUID connectorId, String sourceNo, String customerNo,
             BigDecimal payable, BigDecimal netPaid, Map<String, BigDecimal> receipts,

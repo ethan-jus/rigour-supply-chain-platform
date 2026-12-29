@@ -128,6 +128,10 @@ public class PayrollSettlementAttribution {
                 complete = false;
                 continue;
             }
+            if ("调整结清（退货待核）".equals(row.settlementMethod()) || hasText(row.refundNos())) {
+                issues.add(order + "：请核实退货、退款与原单调减的分配，未重复扣减。退货单 "
+                        + Objects.toString(row.returnNos(), "无") + "，退款单 " + Objects.toString(row.refundNos(), "无"));
+            }
             if (row.refundedAmount() != null && row.refundedAmount().signum() > 0) {
                 issues.add(order + "：退款对业绩及档位的影响需核定，不能按本月新标准扣减");
             }
@@ -141,7 +145,7 @@ public class PayrollSettlementAttribution {
                     sourceId, row.orderNo(), row.fullyPaidDate(), row.orderAmount(),
                     "FULLY_PAID", row.paymentId(), row.paymentNo(), row.paymentOwnerCode(),
                     row.paymentOwnerName(), row.paymentOwnerEvidence(), row.actualCashDate(),
-                    row.refundedAmount(), lines));
+                    row.refundedAmount(), lines, row.settlementMethod(), row.returnNos(), row.reversalNos(), row.refundNos()));
         }
         return new Result(complete ? SalarySchemeCalculator.money(amount) : null,
                 List.copyOf(evidence), issues.stream().distinct().toList(), rows,

@@ -32,7 +32,23 @@ public record OrderPayrollSettlementView(
         Long originalDepartmentId,
         BigDecimal verifiedPaidAmount,
         @JsonInclude(JsonInclude.Include.NON_NULL) @JsonFormat(shape = JsonFormat.Shape.STRING) LocalDateTime orderAtUtc,
-        @JsonInclude(JsonInclude.Include.NON_NULL) String bookedEmployeeCode) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) String bookedEmployeeCode,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String settlementMethod,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String returnNos,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String reversalNos,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String refundNos) {
+
+    public OrderPayrollSettlementView(String orderId, String orderNo, String originalEmployeeCode,
+            String paymentId, String paymentNo, String paymentOwnerCode, String paymentOwnerName,
+            String paymentOwnerEvidence, LocalDate fullyPaidDate, LocalDate actualCashDate, BigDecimal orderAmount,
+            BigDecimal refundedAmount, String qualityStatus, List<ProductLine> lines, String orderCityCode,
+            LocalDate orderDate, Long originalDepartmentId, BigDecimal verifiedPaidAmount, LocalDateTime orderAtUtc,
+            String bookedEmployeeCode) {
+        this(orderId, orderNo, originalEmployeeCode, paymentId, paymentNo, paymentOwnerCode, paymentOwnerName,
+                paymentOwnerEvidence, fullyPaidDate, actualCashDate, orderAmount, refundedAmount, qualityStatus,
+                lines, orderCityCode, orderDate, originalDepartmentId, verifiedPaidAmount, orderAtUtc,
+                bookedEmployeeCode, null, null, null, null);
+    }
 
     public OrderPayrollSettlementView(String orderId, String orderNo, String originalEmployeeCode,
             String paymentId, String paymentNo, String paymentOwnerCode, String paymentOwnerName,
@@ -58,7 +74,8 @@ public record OrderPayrollSettlementView(
         if (orderAtUtc == null && bookedEmployeeCode == null) return this;
         return new OrderPayrollSettlementView(orderId, orderNo, originalEmployeeCode, paymentId, paymentNo,
                 paymentOwnerCode, paymentOwnerName, paymentOwnerEvidence, fullyPaidDate, actualCashDate, orderAmount,
-                refundedAmount, qualityStatus, lines, orderCityCode, orderDate, originalDepartmentId, verifiedPaidAmount);
+                refundedAmount, qualityStatus, lines, orderCityCode, orderDate, originalDepartmentId, verifiedPaidAmount,
+                null, null, settlementMethod, returnNos, reversalNos, refundNos);
     }
 
     public OrderPayrollSettlementView(

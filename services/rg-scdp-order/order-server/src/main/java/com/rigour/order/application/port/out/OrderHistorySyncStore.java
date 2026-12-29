@@ -4,6 +4,10 @@ import com.rigour.order.api.v1.model.HistorySyncModels.*;
 
 /** Order独占历史关联与资金接续持久化，不读取其他领域Schema。 */
 public interface OrderHistorySyncStore {
+    Intake recheckSalesReturns(String tenant, java.util.UUID connectorId);
+
+    Intake saveSalesReturn(String tenant, SalesReturn document);
+
     java.util.List<String> pendingReversals(String tenant, java.util.UUID connectorId);
 
     Intake reconcileReversals(String tenant, ReversalEvidence evidence);

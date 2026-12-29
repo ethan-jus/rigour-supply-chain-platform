@@ -1386,6 +1386,16 @@ class IntegrationApplicationTests {
             return java.util.List.of();
         }
         @Override
+        public com.rigour.order.api.v1.model.HistorySyncModels.Intake recheckSalesReturns(
+                CallerIdentity caller, UUID connectorId) {
+            return new com.rigour.order.api.v1.model.HistorySyncModels.Intake("UNCHANGED", null, null);
+        }
+        @Override
+        public com.rigour.order.api.v1.model.HistorySyncModels.Intake saveSalesReturn(
+                CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.SalesReturn document) {
+            return new com.rigour.order.api.v1.model.HistorySyncModels.Intake("APPLIED", null, null);
+        }
+        @Override
         public com.rigour.order.api.v1.model.HistorySyncModels.Intake reconcileReversals(
                 com.rigour.shared.context.CallerIdentity caller, com.rigour.order.api.v1.model.HistorySyncModels.ReversalEvidence evidence) {
             throw new UnsupportedOperationException();

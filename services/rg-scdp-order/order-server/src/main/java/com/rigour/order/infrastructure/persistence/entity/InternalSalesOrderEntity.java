@@ -51,6 +51,10 @@ public class InternalSalesOrderEntity {
     private LocalDateTime sourceCreatedAt;
     /** 来源真实修改时间。 */
     private LocalDateTime sourceUpdatedAt;
+    /** 最后一次有效调减金额，仅用于单据核对。 */
+    private BigDecimal settlementReductionAmount;
+    public BigDecimal getSettlementReductionAmount() { return settlementReductionAmount; }
+    public void setSettlementReductionAmount(BigDecimal value) { settlementReductionAmount = value; }
     /** 应收调减的业务时间下限，独立于后续同步、审核及物流修改。 */
     private LocalDateTime settlementNotBefore;
     public LocalDateTime getSettlementNotBefore() { return settlementNotBefore; }

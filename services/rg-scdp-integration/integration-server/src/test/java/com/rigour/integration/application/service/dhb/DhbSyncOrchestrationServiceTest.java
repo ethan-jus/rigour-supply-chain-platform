@@ -82,6 +82,9 @@ class DhbSyncOrchestrationServiceTest {
                 "HR", "EMPLOYEE_BINDING", "SUCCEEDED", null, 0, 0, 0, Map.of(), null));
         lenient().when(crmClient.syncLatestCustomers(any(), any(), any(), anyInt(), any())).thenReturn(crmResult());
         lenient().when(crmClient.syncLatestCustomersInBackground(any(), any(), any(), anyInt(), any(), any())).thenReturn(crmResult());
+        lenient().when(orderSyncService.syncSalesReturns(any(), any(), any(), any(), anyInt(), any(), any()))
+                .thenReturn(new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
+                        "ORDER", "SALES_RETURN", "SUCCEEDED", UUID.randomUUID(), 0, 0, 0, Map.of(), "退货核对完成"));
         lenient().when(orderSyncService.reconcileDeletedOrders(any(), any(), anyInt(), any()))
                 .thenReturn(new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
                         "ORDER", "SOURCE_PRESENCE", "SUCCEEDED", null, 0, 0, 0, Map.of(), "来源核对完成"));
@@ -150,6 +153,21 @@ class DhbSyncOrchestrationServiceTest {
     }
 
     @Test
+    void missingReturnPageKeepsItsCursorAndDoesNotBlockLogistics() {
+        service = serviceWithIncrementalWindow(null, Instant.parse("2026-11-17T07:00:00Z"));
+        when(objectCheckpoints.successfulTo(any(), any(), any()))
+                .thenReturn(Instant.parse("2026-11-17T06:00:00Z"));
+        when(orderSyncService.runOrderPull(any(), any(), any(), anyInt(), any())).thenReturn(orderResult());
+        when(orderSyncService.syncSalesReturns(any(),any(),any(),any(),anyInt(),any(),any()))
+                .thenThrow(new IllegalStateException("退货分页缺失"));
+        var result = service.runScheduledChain(TENANT_ID, CONNECTOR_ID, ignored -> {});
+        assertThat(result.tenants().getFirst().steps()).anyMatch(
+                step -> "SALES_RETURN".equals(step.objectType()) && "FAILED".equals(step.status()));
+        verify(objectCheckpoints, org.mockito.Mockito.never()).completed(any(), any(), eq("SALES_RETURN"), any(), any());
+        verify(objectCheckpoints).completed(eq(TENANT_ID), eq(CONNECTOR_ID), eq("SHIPMENT_LOGISTICS"), any(), any());
+    }
+
+    @Test
     void scheduledChainIncludesLogisticsOnlyWithItsOwnCursor() {
         service = serviceWithIncrementalWindow(null, Instant.parse("2026-11-17T07:00:00Z"));
         when(objectCheckpoints.successfulTo(any(), any(), any()))
@@ -164,6 +182,7 @@ class DhbSyncOrchestrationServiceTest {
         assertThat(result.status()).isEqualTo("SUCCEEDED");
         verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), anyInt(), any());
         verify(objectCheckpoints, org.mockito.Mockito.never()).completed(any(), any(), eq("SHIPMENT"), any(), any());
+        verify(objectCheckpoints).completed(any(), any(), eq("SALES_RETURN"), any(), any());
         verify(objectCheckpoints).completed(any(), any(), eq("SHIPMENT_LOGISTICS"), any(), any());
     }
 

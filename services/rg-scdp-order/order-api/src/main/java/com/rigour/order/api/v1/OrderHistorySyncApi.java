@@ -9,6 +9,12 @@ import org.springframework.web.bind.annotation.*;
 public interface OrderHistorySyncApi {
     String BASE = "/api/v1/orders/history-sync";
 
+    @PostMapping(BASE + "/sales-returns/recheck")
+    ApiResponse<Intake> recheckSalesReturns(@RequestBody java.util.UUID connectorId);
+
+    @PostMapping(BASE + "/sales-returns")
+    ApiResponse<Intake> saveSalesReturn(@RequestBody SalesReturn document);
+
     @GetMapping(BASE + "/reversals/pending")
     ApiResponse<java.util.List<String>> pendingReversals(@RequestParam java.util.UUID connectorId);
 

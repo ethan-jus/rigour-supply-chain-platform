@@ -255,6 +255,7 @@ public final class DhbSyncOrchestrationService {
                             runIncrementalOrderPackageSteps(caller, bucket, pages, steps, progress, true);
                             appendPaymentStatusReconciliation(caller, bucket, pages, steps, progress);
                             appendReversals(caller, bucket, steps);
+                            appendSalesReturns(caller, bucket, pages, steps, progress);
                             appendScheduledShipmentLogistics(caller, bucket, pages, steps, progress);
                         }
                         case VOUCHER_BACKFILL -> {
@@ -743,6 +744,31 @@ public final class DhbSyncOrchestrationService {
             catch (RuntimeException error) { steps.add(failed("ORDER", "VOUCHER_BACKFILL", error)); }
         }
 
+    }
+
+    private void appendSalesReturns(CallerIdentity caller, TargetBucket bucket, int pages,
+            List<DhbSyncOrchestrationStepView> steps, java.util.function.Consumer<String> progress) {
+        String scope = DhbSalesReturnSync.SCOPE;
+        try {
+            String recheck = orderSyncService.recheckSalesReturns(caller, bucket.key.connectorId());
+            if (recheck != null) steps.add(new DhbSyncOrchestrationStepView("ORDER", "SALES_RETURN_RECHECK",
+                    "SUCCEEDED_WITH_WARNINGS", null, 0, 0, 0, Map.of(), recheck));
+            Instant cursor = objectCheckpoints.successfulTo(caller.tenantId(), bucket.key.connectorId(), scope);
+            Instant from = cursor == null ? businessBootstrap() : cursor.minus(INCREMENTAL_OVERLAP);
+            Instant until = clock.instant().minus(SCHEDULED_WINDOW_SAFETY_LAG);
+            while (from.isBefore(until)) {
+                Instant to = from.plus(properties.effectiveIncrementalWindow());
+                if (to.isAfter(until)) to = until;
+                var result = orderSyncService.syncSalesReturns(caller, bucket.orderTarget.taskId(),
+                        from, to, pages, progress, store);
+                if (result.fetched() > 0 || to.equals(until)) steps.add(result);
+                if (!"SUCCEEDED".equals(result.status()) && !"SUCCEEDED_WITH_WARNINGS".equals(result.status())) return;
+                objectCheckpoints.completed(caller.tenantId(), bucket.key.connectorId(), scope, to, result.runId());
+                from = to;
+            }
+        } catch (RuntimeException error) {
+            steps.add(failed("ORDER", scope, error));
+        }
     }
 
     private void appendReversals(CallerIdentity caller, TargetBucket bucket, List<DhbSyncOrchestrationStepView> steps) {

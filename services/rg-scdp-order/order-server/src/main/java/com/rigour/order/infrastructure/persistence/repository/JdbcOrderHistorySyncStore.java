@@ -45,6 +45,22 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
     }
 
     @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Intake recheckSalesReturns(String tenant, UUID connectorId) {
+        var result = new DhbSalesReturns(jdbc).recheck(tenant, connectorId);
+        if (!"UNCHANGED".equals(result.state())) queryCache.changed(tenant);
+        return result;
+    }
+
+    @Override
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public Intake saveSalesReturn(String tenant, SalesReturn document) {
+        var result = new DhbSalesReturns(jdbc).save(tenant, document);
+        if (!"UNCHANGED".equals(result.state())) queryCache.changed(tenant);
+        return result;
+    }
+
+    @Override
     public List<String> pendingReversals(String tenant, UUID connectorId) {
         return new DhbReversalSettlement(jdbc).pending(tenant, connectorId);
     }

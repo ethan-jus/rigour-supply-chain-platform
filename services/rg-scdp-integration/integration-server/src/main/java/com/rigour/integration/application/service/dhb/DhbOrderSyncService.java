@@ -3129,6 +3129,20 @@ public final class DhbOrderSyncService {
         }
     }
 
+    public String recheckSalesReturns(CallerIdentity caller, UUID connectorId) {
+        return orderProjectionClient.recheckSalesReturns(orderServiceCaller(caller.tenantId()),connectorId).reason();
+    }
+
+    public com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView syncSalesReturns(
+            CallerIdentity caller, UUID taskId, Instant from, Instant to, int pages,
+            java.util.function.Consumer<String> progress,
+            com.rigour.integration.application.port.out.DhbIntegrationStore landing) {
+        var task = store.loadTask(caller.tenantId(), taskId);
+        validateTask(task);
+        return new DhbSalesReturnSync(client, orderProjectionClient, landing)
+                .run(task.connector(), from, to, pages, progress);
+    }
+
     /** 红冲仍作为原始资金单保存。只有最新订单、完整已确认清单和订单域台账三方吻合才允许冲减。 */
     public com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView reconcileReversals(
             CallerIdentity caller, UUID taskId) {
@@ -8337,6 +8351,7 @@ public final class DhbOrderSyncService {
             return "BALANCE_DEDUCTION";
         }
         return switch (value) {
+            case "2" -> "CUSTOMER_REFUND";
             case "5" -> "BALANCE_DEDUCTION";
             case "9", "10" -> "REVERSAL";
             default -> "BALANCE_DEDUCTION";

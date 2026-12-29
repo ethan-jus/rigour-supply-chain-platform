@@ -375,6 +375,8 @@ public class MybatisPlusSalesOrderRepository
                         : paymentStatus(payableAmount, paidAmount);
         var update =
                 Wrappers.<InternalSalesOrderEntity>lambdaUpdate()
+                        .set(reductionAt != null, InternalSalesOrderEntity::getSettlementReductionAmount,
+                                amount(existing.getPayableAmount()).subtract(payableAmount))
                         .set(reductionAt != null,
                                 InternalSalesOrderEntity::getSettlementNotBefore, reductionAt)
                         .set(
