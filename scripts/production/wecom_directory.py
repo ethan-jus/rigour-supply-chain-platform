@@ -17,14 +17,15 @@ def pending(get):
         require(cursor not in seen and len(seen) < 10000, 'handover cursor')
         seen.add(cursor)
         page = get('externalcontact/get_unassigned_list', {'cursor': cursor, 'page_size': 100})
-        for item in page['info']:
+        items = page.get('info') or []
+        for item in items:
             row = (item['external_userid'], item['handover_userid'], item['dimission_time'])
             require(all(row) and row not in result and type(row[-1]) is int, 'handover row')
             result.add(row)
         if page['is_last'] is True:
             return sorted(result)
         cursor = page['next_cursor']
-        require(page['is_last'] is False and cursor and page['info'], 'handover incomplete')
+        require(page['is_last'] is False and cursor and items, 'handover incomplete')
 
 
 def users(get):

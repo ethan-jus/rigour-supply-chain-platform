@@ -17,7 +17,8 @@ public class JdbcDirectoryStatistics implements DirectoryStatistics {
     @Transactional(isolation=Isolation.REPEATABLE_READ,readOnly=true)
     public SalesSnapshot snapshot(UUID tenant){
         var h=head(db,tenant.toString(),false);
-        if(h==null || Instant.now().getEpochSecond()-h.generation()>=TTL)
+        long age=h==null?-1:Instant.now().getEpochSecond()-h.generation();
+        if(age<0 || age>=TTL)
             return new SalesSnapshot(tenant,0,List.of(),null,null);
         var sellers=new LinkedHashMap<String,SalesAccount>();
         for(var a:h.accounts())if(a.employee()!=null)
@@ -25,12 +26,12 @@ public class JdbcDirectoryStatistics implements DirectoryStatistics {
         var localIds=new HashMap<Long,Integer>();
         db.query("""
             SELECT employee_id,identity_id,added_at FROM crm_wecom_relation
-            WHERE tenant_id=? AND active=1 AND source_type='DIRECTORY_SALES'
+            WHERE tenant_id=? AND scope_key=? AND active=1 AND source_type='DIRECTORY_SALES'
             """,r->{
             var date=r.getTimestamp(3).toInstant().atZone(ZoneId.of("Asia/Shanghai")).toLocalDate().toString();
             sellers.get(r.getString(1)).days().computeIfAbsent(date,k->new ArrayList<>())
                     .add(localIds.computeIfAbsent(r.getLong(2),k->localIds.size()));
-        },tenant.toString());
+        },tenant.toString(),JdbcWecomDeltaStore.hash("directory/"+h.company()));
         var summary=JSON.readValue(h.summary(),new tools.jackson.core.type.TypeReference<Map<String,Integer>>(){});
         if(localIds.size()!=summary.get("sales"))throw new IllegalStateException("企微去重人数与同步记录不一致");
         return new SalesSnapshot(tenant,h.generation(),List.copyOf(sellers.values()),h.excludedTestCode(),summary);

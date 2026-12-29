@@ -49,7 +49,7 @@ public class DirectoryCustomers implements WecomCustomerStore {
     }
     private static final String RELATIONS="""
         (SELECT identity_id,employee_id,added_at,source_type kind FROM crm_wecom_relation
-         WHERE tenant_id=:tenant AND active=1 AND source_type IN ('DIRECTORY_SALES','DIRECTORY_OTHER')
+         WHERE tenant_id=:tenant AND scope_key=:source AND active=1 AND source_type IN ('DIRECTORY_SALES','DIRECTORY_OTHER')
          AND employee_id IN (:allowed)
          UNION ALL SELECT identity_id,NULL,dimission_time,'UNASSIGNED' FROM crm_wecom_unassigned
          WHERE tenant_id=:tenant AND resolved IS NULL AND :enterprise=1) r
@@ -64,6 +64,7 @@ public class DirectoryCustomers implements WecomCustomerStore {
         var accounts=Arrays.stream(h.accounts()).filter(u->visible(a,u,mine)).collect(Collectors.toMap(Account::key,u->u));
         if(!full && Set.of("UNASSIGNED","OTHER").contains(q.relationState()))throw new AuthorizationDeniedException(READ);
         var params=new HashMap<String,Object>();
+        params.put("source",JdbcWecomDeltaStore.hash("directory/"+h.company()));
         params.put("tenant",a.tenant());params.put("enterprise",full?1:0);
         params.put("allowed",accounts.isEmpty()?List.of("-"):accounts.keySet());
         String from=" FROM "+RELATIONS+" JOIN crm_wecom_identity i ON i.tenant_id=:tenant AND i.id=r.identity_id WHERE 1=1 ";

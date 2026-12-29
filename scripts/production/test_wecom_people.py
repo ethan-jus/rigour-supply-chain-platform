@@ -91,5 +91,8 @@ class Directory(unittest.TestCase):
             return ({'info':[row], 'next_cursor':'two', 'is_last':False} if not body['cursor'] else
                     {'info':[dict(row, handover_userid='b')], 'is_last':True})
         self.assertEqual(len(pending(get)), 2)
+        self.assertEqual(pending(lambda *args: {'is_last':True}), [])
+        with self.assertRaises(ValueError):
+            pending(lambda *args: {'is_last':False, 'next_cursor':'missing'})
         with self.assertRaises(ValueError):
             pending(lambda path, body: {'info':[row], 'next_cursor':'two', 'is_last':False})

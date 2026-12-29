@@ -47,6 +47,10 @@ public class DirectoryImport {
         }
     }
     private static void check(boolean ok){if(!ok)throw new IllegalArgumentException("Incomplete directory");}
+    static String display(String value,String fallback){
+        if(value==null || value.isBlank())return fallback;
+        return value.codePointCount(0,value.length())>100?value.substring(0,value.offsetByCodePoints(0,100)):value;
+    }
     private record Profile(long id,String nickname,String avatar){}
     private record Key(long id,String employee,long added){}
     private record Pending(long id,String uid,long leftAt){}
@@ -89,7 +93,7 @@ public class DirectoryImport {
         facts.forEach((external,c)->{
             check(external!=null && !external.isBlank());
             Profile p=profiles.get(external);
-            String name=c==null?"待分配客户":Objects.requireNonNullElse(c.nickname(),"企微客户");
+            String name=c==null?"待分配客户":display(c.nickname(),"企微客户");
             String avatar=c!=null && WecomDelta.avatarAllowed(c.avatar())?c.avatar():null;
             if(p==null){
                 long id=IdWorker.getId();
@@ -117,7 +121,7 @@ public class DirectoryImport {
             check(seen.add(key) && c.added()>1250000000 && c.added()<=gen+1800);
             String digest=hash(JSON.writeValueAsString(List.of(a,c)));
             if(digest.equals(previous.remove(key)))continue;
-            relations.add(new Object[]{tenant,id,scope,a.key(),a.name(),time(c.added()),time(gen),seller?"DIRECTORY_SALES":"DIRECTORY_OTHER",digest});
+            relations.add(new Object[]{tenant,id,scope,a.key(),display(a.name(),"企微成员"),time(c.added()),time(gen),seller?"DIRECTORY_SALES":"DIRECTORY_OTHER",digest});
             byte[] sealed=RecordEnvelope.seal(secret,context(tenant,id,a.key(),c.added()),JSON.writeValueAsBytes(c));
             details.add(new Object[]{tenant,id,a.key(),time(c.added()),sealed});
         }
@@ -146,7 +150,7 @@ public class DirectoryImport {
             if(!open.remove(new Pending(id,h.uid(),h.leftAt())))
                 handovers.add(new Object[]{tenant,id,h.uid(),time(h.leftAt()),gen});
         }
-        check(!b.pending().isEmpty() || open.size()<10);
+        // A fully assigned roster is valid. The collector requires two complete, identical handover scans.
         write("INSERT INTO crm_wecom_unassigned VALUES(?,?,?,?,?,NULL) ON DUPLICATE KEY UPDATE resolved=NULL",handovers);
         var resolved=new ArrayList<Object[]>();
         open.forEach(h->resolved.add(new Object[]{gen,tenant,h.id(),h.uid(),time(h.leftAt())}));

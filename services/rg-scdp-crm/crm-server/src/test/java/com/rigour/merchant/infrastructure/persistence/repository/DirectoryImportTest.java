@@ -32,6 +32,12 @@ class DirectoryImportTest {
     }
     private Query query(String view,String kind){return new Query(view,null,null,kind,null,null,null,null,20);}
 
+    @org.junit.jupiter.api.Test void unicodeDisplay(){
+        String name="张".repeat(99)+"😀";
+        assertThat(DirectoryImport.display(name+"名字","企微客户")).isEqualTo(name);
+        assertThat(DirectoryImport.display("  ","企微客户")).isEqualTo("企微客户");
+        assertThat(DirectoryImport.display(null,"企微成员")).isEqualTo("企微成员");
+    }
     @ParameterizedTest @ValueSource(strings={"FRESH","UPGRADE"})
     void publication(String mode){
         String url=System.getenv("CRM_DIRECTORY_"+mode);
