@@ -218,7 +218,7 @@ public class JdbcWecomReadStore implements WecomReadStore {
                 },args.toArray());
         return found;
     }
-    private static String mask(String s){
+    static String mask(String s){
         return s==null?null:java.text.Normalizer.normalize(s,java.text.Normalizer.Form.NFKC)
                 .replaceAll("\\p{Nd}","•");
     }

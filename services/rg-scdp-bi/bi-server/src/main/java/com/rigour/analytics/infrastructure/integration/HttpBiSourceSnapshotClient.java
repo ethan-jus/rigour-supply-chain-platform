@@ -145,15 +145,32 @@ public final class HttpBiSourceSnapshotClient implements BiSourceSnapshotClient,
 
     @Value("${rigour.bi.wecom-snapshot:}")
     private String snapshotPath;
+    @Value("${rigour.bi.wecom-source:snapshot}")
+    private String wecomSource;
 
     private static final tools.jackson.databind.ObjectMapper JSON = new tools.jackson.databind.ObjectMapper();
 
     @Override
     public Optional<Snapshot> snapshot(UUID tenant) {
+        if ("crm-db".equals(wecomSource)) {
+            try {
+                URI uri=URI.create(bases.get("CRM").replace("/api/v1/crm/","/internal/v1/crm/")+"wecom-directory");
+                var actor=caller(tenant,"crm:analytics:source-read");
+                var data=client.get().uri(uri).headers(h->signed(actor,uri,"GET").forEach(h::set))
+                        .retrieve().body(SalesSnapshot.class);
+                if(data!=null && tenant.equals(data.tenant()))
+                    return Optional.of(new Snapshot(tenant,data.observed(),data.sellers().stream().map(a->
+                            new Account(a.id(),a.code(),a.department(),a.days())).toList(),data.excludedTestCode(),data.reconciliation()));
+            }catch(RuntimeException unavailable){
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("CRM directory unavailable ({})",unavailable.getClass().getSimpleName());
+            }
+            return Optional.of(new Snapshot(tenant,0,List.of(),null));
+        }
         if (snapshotPath == null || snapshotPath.isBlank()) return Optional.empty();
         try {
-            var data = JSON.readValue(new java.io.File(snapshotPath), Snapshot.class);
-            if (tenant.equals(data.tenant())) return Optional.of(data);
+            var data = JSON.readValue(new java.io.File(snapshotPath), SalesSnapshot.class);
+            if (tenant.equals(data.tenant())) return Optional.of(new Snapshot(tenant,data.observed(),
+                    data.sellers().stream().map(a->new Account(a.id(),a.code(),a.department(),a.days())).toList(),data.excludedTestCode()));
         } catch (RuntimeException unavailable) {
             // 采集文件不存在或不可读，禁止混入旧 CRM 或人工数字。
         }

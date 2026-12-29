@@ -129,7 +129,7 @@ def match(rows, get):
     return matches
 
 
-def contacts(get, uid):
+def contacts(get, uid, *, details=False):
     def listing():
         try:
             ids = get('externalcontact/list', userid=uid)['external_userid']
@@ -160,7 +160,8 @@ def contacts(get, uid):
                 stamp = info['createtime']
                 require(info['userid'].casefold() == uid.casefold() and type(stamp) is int
                         and 1250000000 < stamp <= time.time() + 60, 'unexpected relation')
-                require(rows.setdefault(key, stamp) == stamp, 'conflicting relation')
+                value = item if details else stamp
+                require(rows.setdefault(key, value) == value, 'conflicting relation')
             cursor = page.get('next_cursor') or ''
             if not cursor:
                 break

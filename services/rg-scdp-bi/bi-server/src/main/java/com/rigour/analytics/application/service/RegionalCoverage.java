@@ -15,9 +15,9 @@ public class RegionalCoverage {
                             Map<String,List<String>> parentDepartments, List<String> tradingDepartments, List<Member> members,
                             List<String> unmatched) {}
     public record Quality(java.time.Instant syncedAt, boolean ordersIncomplete, boolean paymentsIncomplete) {}
-    public record Report(Plan plan, Directory directory, boolean configured, Counts counts, Quality quality) {
+    public record Report(Plan plan, Directory directory, boolean configured, Counts counts, Quality quality, Map<String,Integer> reconciliation) {
         Report(Plan plan, Directory directory, boolean configured, Counts counts) {
-            this(plan, directory, configured, counts, null);
+            this(plan, directory, configured, counts, null,null);
         }
     }
     public record Caption(String name, String leader, List<String> cities) {}
@@ -181,7 +181,7 @@ public class RegionalCoverage {
                 org.slf4j.LoggerFactory.getLogger(RegionalCoverage.class).warn("企微汇总服务暂不可用");
             }
         }
-        return new Report(plan,directory,true,counts);
+        return new Report(plan,directory,true,counts,null,feed.map(RegionalSource.Snapshot::reconciliation).orElse(null));
     }
 
     // 有效租约下，只有组织中没有在岗销售的范围才补零。未覆盖销售所在的范围仍然缺数。

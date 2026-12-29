@@ -50,7 +50,7 @@ public class RegionalDisplayService {
         var totals = store.totals(tenant, first.atStartOfDay(ZONE).toInstant(), end,
                 regions(report, RegionalCoverage.captions(report)));
         var quality = new Quality(store.syncedAt(tenant), totals.incomplete()[1], totals.incomplete()[3]);
-        return new Report(report.plan(), report.directory(), true, report.counts(), quality);
+        return new Report(report.plan(), report.directory(), true, report.counts(), quality,report.reconciliation());
     }
 
     private static List<Set<String>> regions(Report report, List<Caption> captions) {

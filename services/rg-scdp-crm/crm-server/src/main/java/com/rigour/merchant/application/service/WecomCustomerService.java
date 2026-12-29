@@ -59,7 +59,7 @@ public class WecomCustomerService {
         String state=Objects.requireNonNullElse(q.relationState(),"ACTIVE");
         int size=q.size()==null?20:q.size();
         if(size<1 || size>50 || !Set.of("MINE","ALL").contains(view)
-                || !Set.of("ACTIVE","ENDED","STALE","ANY").contains(state)
+                || !Set.of("ACTIVE","ENDED","STALE","ANY","SALES","OTHER","UNASSIGNED").contains(state)
                 || q.linkState()!=null && !Set.of("UNBOUND","NO_STORE","LINKED","PENDING").contains(q.linkState())
                 || q.cursor()!=null && q.cursor().length()>512) throw invalid();
         try {
@@ -79,7 +79,7 @@ public class WecomCustomerService {
                 && action.equals(a.action()) && a.permissions().contains(action)
                 && (!a.personalLimitEnabled() || !a.personalAreas().isEmpty())
                 && (!all || !a.personalLimitEnabled()) && a.grants().stream().anyMatch(g->
-                    all ? g.national() && "ALL".equals(g.ownerScope()) :
+                    all ? g.national() && ("ALL".equals(g.ownerScope()) || store.directory() && "DEPARTMENT".equals(g.ownerScope())) :
                     (g.national() || g.areas().stream().anyMatch(area->s.catalog().version().equals(area.version())
                         && s.nodes().containsKey(area.code()))) && switch(g.ownerScope()){
                         case "ALL","SELF" -> true;
@@ -144,6 +144,7 @@ public class WecomCustomerService {
                     && actor.tenantId()!=null && actor.userId()!=null && AuthorizationContext.hasPermission(READ));
             var q=normalize(input);
             id(detail);
+            if(!store.directory() && !Set.of("ACTIVE","ENDED","STALE","ANY").contains(q.relationState())) throw invalid();
             var access=rights(actor,q);
             var domain=binding(actor,access,q,detail);
             long now=clock.millis();
@@ -157,7 +158,7 @@ public class WecomCustomerService {
                 }catch(RuntimeException e){throw expired();}
             }
             var data=store.read(access,q,detail,after,now);
-            if(!"ALL".equals(q.view()) && revision!=null && !revision.equals(data.revision()))throw expired();
+            if((store.directory() || !"ALL".equals(q.view())) && revision!=null && !revision.equals(data.revision()))throw expired();
             if(detail!=null && data.items().isEmpty())throw new AuthorizationDeniedException(READ);
             require(domain.equals(binding(actor,rights(actor,q),q,detail)));
             store.recheck(access.tenant(),data.batches());
@@ -167,8 +168,8 @@ public class WecomCustomerService {
                     key,domain,(data.expires()+":"+data.revision()+":"+data.next()).getBytes(StandardCharsets.UTF_8)));
             success=true;
             return new Page(data.items(),data.total(),"IDENTITY",asOf,next,data.status(),data.lastSuccess(),
-                    data.expires(),new Capabilities(access.links(),"ALL".equals(q.view())),data.persons(),
-                    data.follows(),data.stores(),data.employees());
+                    data.expires(),new Capabilities(!store.directory() && access.links(),"ALL".equals(q.view())),data.persons(),
+                    data.follows(),data.stores(),data.employees(),data.summary(),store.directory());
         }finally{
             LoggerFactory.getLogger(WecomCustomerService.class).info("wecom-customer tenant={} actor={} identity={} result={}",
                     actor.tenantId(),actor.userId(),detail!=null && detail.matches("[1-9][0-9]{0,18}")?detail:"-",

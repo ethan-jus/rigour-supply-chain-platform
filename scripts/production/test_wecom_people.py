@@ -81,3 +81,15 @@ class PeopleTest(unittest.TestCase):
                     'user/list': {'userlist':[{'userid':'ABC','status':1}]},
                     'externalcontact/get_follow_user_list': {'follow_user':['abc']}}[path]
         self.assertEqual(len(sync.collect(get,'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')['sellers']), 1)
+
+
+class Directory(unittest.TestCase):
+    def test_handover_pagination(self):
+        from wecom_directory import pending
+        row = dict(handover_userid='a', external_userid='x', dimission_time=1700000000)
+        def get(path, body):
+            return ({'info':[row], 'next_cursor':'two', 'is_last':False} if not body['cursor'] else
+                    {'info':[dict(row, handover_userid='b')], 'is_last':True})
+        self.assertEqual(len(pending(get)), 2)
+        with self.assertRaises(ValueError):
+            pending(lambda path, body: {'info':[row], 'next_cursor':'two', 'is_last':False})

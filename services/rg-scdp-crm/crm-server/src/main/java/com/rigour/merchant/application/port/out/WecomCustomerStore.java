@@ -11,7 +11,13 @@ public interface WecomCustomerStore {
         public boolean links(){return rights.containsKey("person");}
     }
     record Result(List<Row> items, Long total, String next, String revision, String status, Long lastSuccess,
-                  long expires, Map<String,UUID> batches, Long persons, Long follows, Long stores, List<Ref> employees) {}
+                  long expires, Map<String,UUID> batches, Long persons, Long follows, Long stores, List<Ref> employees, Map<String,Integer> summary) {
+        public Result(List<Row> items, Long total, String next, String revision, String status, Long lastSuccess,
+                      long expires, Map<String,UUID> batches, Long persons, Long follows, Long stores, List<Ref> employees){
+            this(items,total,next,revision,status,lastSuccess,expires,batches,persons,follows,stores,employees,null);
+        }
+    }
+    default boolean directory(){return false;}
     Result read(Access access, Query query, String identity, String after, long now);
     void recheck(String tenant, Map<String,UUID> batches);
 }

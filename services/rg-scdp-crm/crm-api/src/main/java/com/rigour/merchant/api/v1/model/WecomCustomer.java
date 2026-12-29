@@ -23,7 +23,7 @@ public final class WecomCustomer {
     public record Capabilities(boolean links, boolean employees) {}
     public record Page(List<Row> items, Long total, String unit, long asOf, String nextCursor, String dataStatus,
                        Long lastSuccessAt, long expiresAt, Capabilities capabilities, Long persons,
-                       Long activeFollows, Long stores, List<Ref> employees) {
+                       Long activeFollows, Long stores, List<Ref> employees, java.util.Map<String,Integer> reconciliation, boolean directory) {
         @Override public String toString() { return "[customer page]"; }
     }
 }
