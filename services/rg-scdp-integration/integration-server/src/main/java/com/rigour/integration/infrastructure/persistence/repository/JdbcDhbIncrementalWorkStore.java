@@ -66,7 +66,7 @@ public class JdbcDhbIncrementalWorkStore implements DhbIncrementalWorkStore {
         items.forEach(i -> incoming.put(i.id(), i));
         var skip = new HashSet<String>();
         jdbc.query(
-                "SELECT source_id,fingerprint,source_updated_at,applied,checked_at FROM"
+                "SELECT source_id,fingerprint,source_updated_at,applied,checked_at,retry_policy FROM"
                     + " integration_dhb_incremental_work WHERE tenant_id=? AND connector_id=? AND"
                     + " object_type=? AND source_id IN ("
                         + String.join(",", Collections.nCopies(items.size(), "?"))
@@ -86,7 +86,10 @@ public class JdbcDhbIncrementalWorkStore implements DhbIncrementalWorkStore {
                                             && checked != null
                                             && !checked.isBefore(now.minus(Duration.ofDays(1)))
                                             && (!"SALES_ORDER".equals(type) || updated != null);
-                            if (stale || unchanged) skip.add(item.id());
+                            // 付款按创建时间扫描，重叠窗口不能绕过收款依赖。来源变更会在上面的 upsert 恢复 AUTO。
+                            boolean waiting = "PAYMENT".equals(type) && Set.of("WAIT_RECEIPT", "RECEIPT_REVIEW").contains(r.getString(6))
+                                    && item.fingerprint().equals(r.getString(2));
+                            if (stale || unchanged || waiting) skip.add(item.id());
                         },
                 query.toArray());
         return skip;
@@ -134,23 +137,43 @@ public class JdbcDhbIncrementalWorkStore implements DhbIncrementalWorkStore {
                 item.fingerprint());
     }
 
+    @Override
+    public void waitForReceipt(UUID tenant, UUID connector, Item payment, Instant now) {
+        jdbc.update("UPDATE integration_dhb_incremental_work SET applied=0,"
+                + " retry_policy=IF(retry_policy IN ('WAIT_RECEIPT','RECEIPT_REVIEW'),'RECEIPT_REVIEW','WAIT_RECEIPT'),"
+                + " checked_at=?,retry_at=? WHERE tenant_id=? AND connector_id=? AND object_type='PAYMENT'"
+                + " AND source_id=? AND fingerprint=? AND applied=0 AND retry_policy<>'MANUAL'",
+                utc(now), utc(now.plus(Duration.ofDays(1))), tenant.toString(), connector.toString(),
+                payment.id(), payment.fingerprint());
+    }
+
     public List<Item> pending(UUID tenant, UUID connector, String type, int limit, Instant now) {
+        // 仅在收款投影成功后唤醒，为历史回填保留一次 24 小时补查，仍不匹配则只随来源变化唤醒。
+        String ready = "PAYMENT".equals(type) ? """
+                OR (w.retry_policy IN ('WAIT_RECEIPT','RECEIPT_REVIEW')
+                    AND ((w.retry_policy='WAIT_RECEIPT' AND w.retry_at<=?) OR EXISTS (
+                    SELECT 1 FROM integration_dhb_incremental_work r
+                     WHERE r.tenant_id=w.tenant_id AND r.connector_id=w.connector_id
+                       AND r.object_type='RECEIPT' AND r.applied=1 AND r.checked_at>w.checked_at
+                       AND r.source_id=JSON_UNQUOTE(JSON_EXTRACT(w.payload,'$.receiptNumber'))
+                       AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.orderNumber'))=
+                           JSON_UNQUOTE(JSON_EXTRACT(w.payload,'$.orderNumber')))))
+                """ : "";
+        var args = new ArrayList<Object>(List.of(tenant.toString(), connector.toString(), type, utc(now)));
+        if ("PAYMENT".equals(type)) args.add(utc(now));
+        args.add(limit);
         return jdbc.query(
                 "SELECT source_id,fingerprint,payload,source_updated_at FROM"
-                    + " integration_dhb_incremental_work WHERE tenant_id=? AND connector_id=? AND"
-                    + " object_type=? AND applied=0 AND retry_policy='AUTO' AND retry_at<=? ORDER BY retry_at,source_id"
-                    + " LIMIT ?",
+                    + " integration_dhb_incremental_work w WHERE tenant_id=? AND connector_id=? AND"
+                    + " object_type=? AND applied=0 AND ((retry_policy='AUTO' AND retry_at<=?) "
+                    + ready + ") ORDER BY retry_at,source_id LIMIT ?",
                 (r, i) ->
                         new Item(
                                 r.getString(1),
                                 r.getString(2),
                                 r.getString(3),
                                 instant(r.getObject(4, LocalDateTime.class))),
-                tenant.toString(),
-                connector.toString(),
-                type,
-                utc(now),
-                limit);
+                args.toArray());
     }
 
     @Override

@@ -737,7 +737,7 @@ public final class DhbSyncOrchestrationService {
             }
             steps.add(runIncrementalOrderScope(protectedCaller, bucket, type, from, end, pages, progress, background));
         }
-        try { steps.add(orderSyncService.reconcileDeletedOrders(protectedCaller, bucket.orderTarget.taskId(), pages, progress)); }
+        try { steps.add(orderSyncService.reconcileDeletedOrders(protectedCaller, bucket.orderTarget.taskId(), pages, end, progress)); }
         catch (RuntimeException error) { steps.add(failed("ORDER", "SOURCE_PRESENCE", error)); }
         if (orderSyncService.voucherBackfillEnabled()) {
             try { steps.add(orderSyncService.backfillVouchers(protectedCaller, bucket.orderTarget.taskId(), 20, progress)); }

@@ -85,7 +85,7 @@ class DhbSyncOrchestrationServiceTest {
         lenient().when(orderSyncService.syncSalesReturns(any(), any(), any(), any(), anyInt(), any(), any()))
                 .thenReturn(new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
                         "ORDER", "SALES_RETURN", "SUCCEEDED", UUID.randomUUID(), 0, 0, 0, Map.of(), "退货核对完成"));
-        lenient().when(orderSyncService.reconcileDeletedOrders(any(), any(), anyInt(), any()))
+        lenient().when(orderSyncService.reconcileDeletedOrders(any(), any(), anyInt(), any(), any()))
                 .thenReturn(new com.rigour.integration.api.v1.model.DhbSyncOrchestrationStepView(
                         "ORDER", "SOURCE_PRESENCE", "SUCCEEDED", null, 0, 0, 0, Map.of(), "来源核对完成"));
         DhbSyncOrchestrationProperties properties = new DhbSyncOrchestrationProperties();
@@ -180,7 +180,7 @@ class DhbSyncOrchestrationServiceTest {
         assertThat(commands.getAllValues()).extracting(SyncRunCommand::syncScope)
                 .containsExactly("SALES_ORDER", "RECEIPT", "PAYMENT", "PAYMENT", "SHIPMENT_LOGISTICS");
         assertThat(result.status()).isEqualTo("SUCCEEDED");
-        verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), anyInt(), any());
+        verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), anyInt(), any(), any());
         verify(objectCheckpoints, org.mockito.Mockito.never()).completed(any(), any(), eq("SHIPMENT"), any(), any());
         verify(objectCheckpoints).completed(any(), any(), eq("SALES_RETURN"), any(), any());
         verify(objectCheckpoints).completed(any(), any(), eq("SHIPMENT_LOGISTICS"), any(), any());
@@ -863,7 +863,7 @@ class DhbSyncOrchestrationServiceTest {
         assertThat(result.status()).isEqualTo("SUCCEEDED_WITH_WARNINGS");
         assertThat(result.tenants().getFirst().steps().stream().filter(step -> "ORDER".equals(step.domain())).toList())
                 .extracting("status").containsExactly("SKIPPED", "SKIPPED", "SKIPPED", "SUCCEEDED");
-        verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), eq(10), any());
+        verify(orderSyncService).reconcileDeletedOrders(any(), eq(ORDER_TASK_ID), eq(10), any(), any());
         verify(orderSyncService, never()).runOrderPull(any(), any(), any(),
                 org.mockito.ArgumentMatchers.anyInt());
     }

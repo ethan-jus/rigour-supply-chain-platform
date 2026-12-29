@@ -68,13 +68,13 @@ class DhbOrderSyncServiceLineMappingTest {
         var row=new DhbClient.OrderSummary("EXISTS","EXISTS","finished",BigDecimal.ONE,null,null,null,null,Map.of());
         var request=DhbClient.PageRequest.first(1000);
         when(client.getOrders(any(),any())).thenReturn(new DhbClient.Page<>(request,1001,List.of(row)));
-        assertThatThrownBy(()->service.reconcileDeletedOrders(caller,taskId,1,x->{})).hasMessageContaining("分页不完整");
+        assertThatThrownBy(()->service.reconcileDeletedOrders(caller,taskId,1,Instant.MAX,x->{})).hasMessageContaining("分页不完整");
         verify(projection,org.mockito.Mockito.never()).cancelSourceOrder(any(),any());
         when(client.getOrders(any(),any())).thenReturn(new DhbClient.Page<>(request,1,List.of(row)));
         when(client.orderMissing(any(),eq("MISSING"))).thenReturn(true);
         when(client.orderMissing(any(),eq("TEMPORARY"))).thenReturn(false);
         when(projection.cancelSourceOrder(any(),any())).thenReturn(new com.rigour.order.api.v1.model.HistorySyncModels.Intake("DELETED",null,null));
-        service.reconcileDeletedOrders(caller,taskId,1,x->{});
+        service.reconcileDeletedOrders(caller,taskId,1,Instant.MAX,x->{});
         verify(projection).cancelSourceOrder(any(),argThat(c->"MISSING".equals(c.sourceNo()) && "DELETED".equals(c.orderStatusCode())
                 && c.sourceUpdatedAt()==null && c.evidence().operatorName()==null));
         verify(projection,org.mockito.Mockito.times(2)).knownSourceOrders(any(),eq(connector),org.mockito.ArgumentMatchers.isNull());
@@ -83,8 +83,8 @@ class DhbOrderSyncServiceLineMappingTest {
         var cancelled=new DhbClient.OrderSummary("EXISTS","EXISTS","cancelled",BigDecimal.ONE,null,null,null,null,Map.of());
         when(client.getOrders(any(),any())).thenReturn(new DhbClient.Page<>(request,1,List.of(cancelled)));
         when(projection.inactiveSources(any(),eq(connector))).thenReturn(Map.of(),Map.of("EXISTS","CANCELLED"));
-        service.reconcileDeletedOrders(caller,taskId,1,x->{});
-        service.reconcileDeletedOrders(caller,taskId,1,x->{});
+        service.reconcileDeletedOrders(caller,taskId,1,Instant.MAX,x->{});
+        service.reconcileDeletedOrders(caller,taskId,1,Instant.MAX,x->{});
         verify(projection,org.mockito.Mockito.times(1)).cancelSourceOrder(any(),argThat(c->"EXISTS".equals(c.sourceNo()) && "CANCELLED".equals(c.orderStatusCode())));
     }
 
@@ -108,10 +108,13 @@ class DhbOrderSyncServiceLineMappingTest {
         var missing = new DhbClient.OrderSummary("D1", "D1", "pending", BigDecimal.ONE, date, date, null, null, Map.of());
         var request = DhbClient.PageRequest.first(1000);
         when(client.getOrders(any(), any())).thenReturn(new DhbClient.Page<>(request, 1001, List.of(missing)));
-        assertThatThrownBy(() -> service.reconcileDeletedOrders(caller, taskId, 1, x -> {})).hasMessageContaining("分页不完整");
+        assertThatThrownBy(() -> service.reconcileDeletedOrders(caller, taskId, 1, Instant.MAX, x -> {})).hasMessageContaining("分页不完整");
         org.mockito.Mockito.verifyNoInteractions(work);
         when(client.getOrders(any(), any())).thenReturn(new DhbClient.Page<>(request, 1, List.of(missing)));
-        var result = service.reconcileDeletedOrders(caller, taskId, 1, x -> {});
+        var future = service.reconcileDeletedOrders(caller, taskId, 1, date.minusSeconds(1), x -> {});
+        assertThat(future.message()).contains("进入补拉队列 0 笔", "截止后更新留待下轮 1 笔");
+        org.mockito.Mockito.verifyNoInteractions(work);
+        var result = service.reconcileDeletedOrders(caller, taskId, 1, date, x -> {});
         assertThat(result.message()).contains("进入补拉队列 1 笔");
         verify(work).requeueStalePendingOrders(eq(tenant), eq(connector), eq(java.util.Set.of("D1")), any());
         verify(work).requeueMissingOrder(eq(tenant), eq(connector), argThat(i -> i.id().equals("D1")), any());
@@ -1787,6 +1790,59 @@ class DhbOrderSyncServiceLineMappingTest {
         assertThat(preparePaymentFundDocument(service,tenant,connector,"FP1",payment,attributes).sourceAttachmentKeys()).isEmpty();
         assertThat(prepareReceiptFundDocument(service,tenant,connector,"FR1",receipt,attributes).sourceAttachmentKeys()).isEmpty();
         org.mockito.Mockito.verifyNoInteractions(client,storage);
+    }
+
+    @Test void missingReceiptMappingParksOnlyThePaymentUntilTheReceiptIsAvailable() throws Exception {
+        var store = mock(DhbSyncStore.class);
+        var projection = mock(OrderSalesOrderProjectionClient.class);
+        var service = new DhbOrderSyncService(store, mock(DhbClient.class), projection, proxy(HrDhbStaffSyncClient.class));
+        var work = mock(com.rigour.integration.application.port.out.DhbIncrementalWorkStore.class);
+        var field = DhbOrderSyncService.class.getDeclaredField("incrementalWork");
+        field.setAccessible(true);
+        field.set(service, work);
+        var tenant = UUID.randomUUID();
+        var connector = UUID.randomUUID();
+        var task = new DhbSyncStore.SyncTaskContext(tenant, UUID.randomUUID(), connector, "orders",
+                "ORDER", "ACTIVE", "https://example.test", "test", "ACTIVE", 100, 1, 0, true);
+        var caller = new com.rigour.shared.context.CallerIdentity("SERVICE", UUID.randomUUID(), tenant,
+                null, null, UUID.randomUUID(), 0, 0, 0, java.util.Set.of("DHB_PROTECT_HISTORY"), java.util.Set.of());
+        var time = Instant.parse("2026-12-29T07:13:12Z");
+        var payment = new DhbClient.Payment("P1", "P1", "R1", "D1", "C1", null, null, null,
+                BigDecimal.TEN, "pend_receipted", time, time, null, null, null, null, null, null,
+                Map.of("resource", List.of()));
+        var raw = new DhbSyncStore.RawObjectPersistResult(UUID.randomUUID(), "hash", true);
+        when(store.persistRawObject(any(),any(),any(),any(),any(),any(),any(),any(),any())).thenReturn(raw);
+        var mapping = mock(ExternalObjectMapping.class);
+        when(mapping.internalObjectId()).thenReturn(1L);
+        when(mapping.payloadChecksum()).thenReturn("hash");
+        when(store.findActiveMapping(any(),any(),any(),eq("P1"))).thenReturn(mapping);
+        var fund = mock(com.rigour.order.api.v1.model.FundDocumentDetailView.class);
+        when(fund.documentNo()).thenReturn("P1");
+        when(fund.sourceDocumentNo()).thenReturn("P1");
+        when(fund.directionCode()).thenReturn("PAYMENT");
+        when(fund.documentStatusCode()).thenReturn("CONFIRMED");
+        when(fund.amount()).thenReturn(BigDecimal.TEN);
+        when(fund.occurredTime()).thenReturn(time);
+        when(projection.fundDocument(any(),eq(1L))).thenReturn(fund);
+        when(projection.syncReceiptVouchers(any(), any())).thenReturn(
+                new com.rigour.order.api.v1.model.HistorySyncModels.Intake("PENDING_MAPPING",null,null),
+                new com.rigour.order.api.v1.model.HistorySyncModels.Intake("SYNCED",null,null));
+        var method = DhbOrderSyncService.class.getDeclaredMethod("projectPayment", caller.getClass(),
+                task.getClass(), UUID.class, DhbClient.Payment.class);
+        method.setAccessible(true);
+        var outcome = method.invoke(service,caller,task,UUID.randomUUID(),payment);
+        assertThat(outcome).isEqualTo(DhbOrderSyncService.ProjectionOutcome.WAIT_RECEIPT);
+        verify(store,org.mockito.Mockito.never()).markRawProcessed(any(),any());
+        var item = new com.rigour.integration.application.port.out.DhbIncrementalWorkStore.Item("P1","hash","{}",null);
+        var apply = DhbOrderSyncService.class.getDeclaredMethod("applyWork", caller.getClass(), task.getClass(),
+                String.class, item.getClass(), java.util.function.Supplier.class);
+        apply.setAccessible(true);
+        apply.invoke(service, caller, task, "PAYMENT", item,
+                (java.util.function.Supplier<Object>) () -> outcome);
+        verify(work).waitForReceipt(eq(tenant),eq(connector),eq(item),any());
+        assertThat(method.invoke(service,caller,task,UUID.randomUUID(),payment))
+                .isEqualTo(DhbOrderSyncService.ProjectionOutcome.DUPLICATE);
+        verify(store).markRawProcessed(tenant, raw.rawLandingId());
     }
 
     @Test void alreadyArchivedPaymentKeysAreReusedWithoutAnotherDownload() throws Exception {

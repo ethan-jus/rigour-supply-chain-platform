@@ -13,6 +13,9 @@ public interface DhbIncrementalWorkStore {
 
     int requeueStalePendingOrders(UUID tenant, UUID connector, Set<String> ids, Instant now);
 
+    /** 付款和凭证已归档，仅缺同连接器的对应收款。保持未完成，等待依赖。 */
+    void waitForReceipt(UUID tenant, UUID connector, Item payment, Instant now);
+
     void complete(
             UUID tenant, UUID connector, String type, Item item, boolean applied, Instant now);
 

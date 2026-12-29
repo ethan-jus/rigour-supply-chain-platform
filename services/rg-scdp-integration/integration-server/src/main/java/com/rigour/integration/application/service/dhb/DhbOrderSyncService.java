@@ -926,7 +926,9 @@ public final class DhbOrderSyncService {
         boolean waitForReview = result == ProjectionOutcome.MANUAL_RECEIPT_REVIEW
                 || ("SHIPMENT".equals(type) && MANUAL_SHIPMENT_IDS.get() != null
                         && MANUAL_SHIPMENT_IDS.get().contains(item.id()));
-        if (incrementalWork != null && waitForReview) {
+        if (incrementalWork != null && result == ProjectionOutcome.WAIT_RECEIPT) {
+            incrementalWork.waitForReceipt(caller.tenantId(), task.connectorId(), item, Instant.now());
+        } else if (incrementalWork != null && waitForReview) {
             incrementalWork.waitForManual(
                     caller.tenantId(), task.connectorId(), type, item, Instant.now());
         } else if (incrementalWork != null)
@@ -3204,6 +3206,7 @@ public final class DhbOrderSyncService {
             CallerIdentity caller,
             UUID taskId,
             int maxPages,
+            Instant through,
             java.util.function.Consumer<String> progress) {
         var task = store.loadTask(caller.tenantId(), taskId);
         validateTask(task);
@@ -3215,6 +3218,7 @@ public final class DhbOrderSyncService {
         var inactive = new ArrayList<OrderSummary>();
         var missing = new ArrayList<OrderSummary>();
         var pendingReview = new java.util.HashSet<String>();
+        int afterWindow = 0;
         PageRequest request = PageRequest.first(1000);
         long total = -1;
         boolean complete = false;
@@ -3229,6 +3233,12 @@ public final class DhbOrderSyncService {
             for (var item : page.items()) {
                 if (blank(item.orderNumber()) || !present.add(item.orderNumber()))
                     throw new IllegalStateException("来源订单分页缺号或重复，本次不判定删除");
+                // 全量清单时间晚于增量截止点。保留“存在”证据，后续变更交给下一窗口。
+                if ((item.updatedAt() != null && item.updatedAt().isAfter(through))
+                        || (item.createdAt() != null && item.createdAt().isAfter(through))) {
+                    afterWindow++;
+                    continue;
+                }
                 if (item.createdAt() != null && !item.createdAt().isBefore(HISTORY_CUTOVER)
                         && "PENDING_REVIEW".equals(dhbOrderStatusCode(item.status()))) {
                     pendingReview.add(item.orderNumber());
@@ -3309,7 +3319,7 @@ public final class DhbOrderSyncService {
                 deleted,
                 review,
                 Map.of(),
-                "来源核对完成，已取消 " + cancelled + " 笔，已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔，缺失订单进入补拉队列 " + queued + " 笔，待审核状态复核 " + pendingRechecks + " 笔。",
+                "来源核对完成，已取消 " + cancelled + " 笔，已保留并标记删除 " + deleted + " 笔，需拆分核对 " + review + " 笔，缺失订单进入补拉队列 " + queued + " 笔，待审核状态复核 " + pendingRechecks + " 笔，截止后更新留待下轮 " + afterWindow + " 笔。",
                 0L,
                 0L,
                 deleted,
@@ -3348,7 +3358,7 @@ public final class DhbOrderSyncService {
                 state = backfillVoucher(caller, task, candidate);
             } catch (ProjectionRejected error) {
                 state =
-                        "DHB_VOUCHER_RECEIPT_MAPPING_PENDING".equals(error.code())
+                        Set.of("DHB_VOUCHER_RECEIPT_MAPPING_PENDING", "DHB_VOUCHER_WAIT_RECEIPT").contains(error.code())
                                 ? "MAPPING_MISSING"
                                 : "FAILED";
             } catch (RuntimeException error) {
@@ -3504,6 +3514,12 @@ public final class DhbOrderSyncService {
                                         ? "CANCELLED"
                                         : "CONFIRMED".equals(status) ? "CONFIRMED" : "PENDING",
                                 keys));
+        if (result != null && "PENDING_MAPPING".equals(result.state()) && !cancelled
+                && !blank(payment.receiptNumber()) && !blank(payment.orderNumber()))
+            throw new ProjectionRejected(
+                    "DHB_VOUCHER_WAIT_RECEIPT",
+                    "凭证已归档，等待收款投影 " + payment.receiptNumber(),
+                    "MAPPING", Map.of("required", "receipt mapping"), Map.of("sourcePaymentNo", sourcePaymentNo));
         if (result == null || !Set.of("SYNCED", "MANUAL_PROTECTED", "ORDER_CANCELLED").contains(result.state()))
             throw new ProjectionRejected(
                     "DHB_VOUCHER_RECEIPT_MAPPING_PENDING",
@@ -3646,6 +3662,12 @@ public final class DhbOrderSyncService {
                     null);
             return current == null ? ProjectionOutcome.CREATED : ProjectionOutcome.CHANGED;
         } catch (ProjectionRejected rejected) {
+            if ("DHB_VOUCHER_WAIT_RECEIPT".equals(rejected.code()) && raw != null
+                    && incrementalWork != null && protectHistory(caller) && !paymentStatusOnly(caller)) {
+                store.recordSyncLog(caller.tenantId(), task.taskId(), runId, "INFO",
+                        sourcePaymentNo + " " + rejected.getMessage(), rejected.code());
+                return ProjectionOutcome.WAIT_RECEIPT;
+            }
             recordFundPaymentRejected(
                     caller,
                     task,
@@ -9543,6 +9565,7 @@ public final class DhbOrderSyncService {
         REVIEW,
         LOGISTICS_PRESERVED,
         MANUAL_RECEIPT_REVIEW,
+        WAIT_RECEIPT,
         REJECTED
     }
 
@@ -9577,7 +9600,7 @@ public final class DhbOrderSyncService {
                     accepted++;
                 }
                 case DUPLICATE -> duplicate++;
-                case REVIEW, MANUAL_RECEIPT_REVIEW -> review++;
+                case REVIEW, MANUAL_RECEIPT_REVIEW, WAIT_RECEIPT -> review++;
                 case LOGISTICS_PRESERVED -> {
                     logisticsPreserved++;
                     rejected++;

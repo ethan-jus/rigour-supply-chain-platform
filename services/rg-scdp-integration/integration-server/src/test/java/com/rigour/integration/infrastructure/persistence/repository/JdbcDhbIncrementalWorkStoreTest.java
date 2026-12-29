@@ -39,6 +39,48 @@ class JdbcDhbIncrementalWorkStoreTest {
     }
 
     @Test
+    void paymentWaitsForMatchingReceiptAndResumesOnlyOnce() {
+        var pay = new Item("P", "a".repeat(64), "{\"receiptNumber\":\"R\",\"orderNumber\":\"D\"}", null);
+        var receipt = new Item("R", "b".repeat(64), "{\"orderNumber\":\"D\"}", now);
+        store.stage(tenant, connector, "PAYMENT", List.of(pay), now);
+        store.waitForReceipt(tenant, connector, pay, now);
+        var next = now.plusSeconds(601);
+        assertThat(store.stage(tenant, connector, "PAYMENT", List.of(pay), next)).containsExactly("P");
+        assertThat(store.pendingCount(tenant, connector, "PAYMENT")).isOne();
+        for (var other : List.of(UUID.randomUUID(), connector)) {
+            var row = other.equals(connector)
+                    ? new Item("R", "c".repeat(64), "{\"orderNumber\":\"OTHER\"}", now) : receipt;
+            store.stage(tenant, other, "RECEIPT", List.of(row), next);
+            store.complete(tenant, other, "RECEIPT", row, true, next);
+        }
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, next)).isEmpty();
+        store.stage(tenant, connector, "RECEIPT", List.of(receipt), next);
+        store.complete(tenant, connector, "RECEIPT", receipt, false, next);
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, next)).isEmpty();
+        store.complete(tenant, connector, "RECEIPT", receipt, true, next);
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, next)).extracting(Item::id).containsExactly("P");
+        store.complete(tenant, connector, "PAYMENT", pay, true, next);
+        assertThat(store.pendingCount(tenant, connector, "PAYMENT")).isZero();
+    }
+
+    @Test
+    void paymentChangeOverridesWaitAndUnlinkedHistoryGetsOnlyOneFallback() {
+        var old = item("P", "a");
+        store.stage(tenant, connector, "PAYMENT", List.of(old), now);
+        store.waitForReceipt(tenant, connector, old, now);
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, now.plusSeconds(86399))).isEmpty();
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, now.plusSeconds(86400))).hasSize(1);
+        store.waitForReceipt(tenant, connector, old, now.plusSeconds(86400));
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, now.plus(Duration.ofDays(7)))).isEmpty();
+        assertThat(store.pendingCount(tenant, connector, "PAYMENT")).isOne();
+        var changed = item("P", "b");
+        assertThat(store.stage(tenant, connector, "PAYMENT", List.of(changed), now)).isEmpty();
+        store.waitForReceipt(tenant, connector, old, now);
+        assertThat(store.pending(tenant, connector, "PAYMENT", 10, now))
+                .extracting(Item::fingerprint).containsExactly(changed.fingerprint());
+    }
+
+    @Test
     void onlyAppliedSameVersionsSkipAndFailedItemsSurviveRestart() {
         var a = item("a", "a");
         var b = item("b", "b");
