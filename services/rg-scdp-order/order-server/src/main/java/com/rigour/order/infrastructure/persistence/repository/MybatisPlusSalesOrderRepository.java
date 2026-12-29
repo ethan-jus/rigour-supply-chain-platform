@@ -365,12 +365,18 @@ public class MybatisPlusSalesOrderRepository
                         paidAmount,
                         sourceUnpaidAmount);
         String orderStatusCode = orderStatusAfterExternalProjection(existing, command);
+        boolean dhbProjection = "DINGHUOBAO".equalsIgnoreCase(existing.getSourceSystemCode())
+                || "DHB_SYNC".equals(command.syncedBy());
+        LocalDateTime reductionAt = dhbProjection && !SalesOrderStatus.CANCELLED.code().equals(orderStatusCode)
+                ? reductionTime(existing, payableAmount, command.sourceUpdatedAt()) : null;
         String paymentStatusCode =
                 cancelled
                         ? SalesOrderPaymentStatus.CANCELLED.code()
                         : paymentStatus(payableAmount, paidAmount);
         var update =
                 Wrappers.<InternalSalesOrderEntity>lambdaUpdate()
+                        .set(reductionAt != null,
+                                InternalSalesOrderEntity::getSettlementNotBefore, reductionAt)
                         .set(
                                 InternalSalesOrderEntity::getSourceStatusCode,
                                 command.sourceStatusCode())
@@ -1350,6 +1356,22 @@ public class MybatisPlusSalesOrderRepository
         }
         BigDecimal unpaidAmount = amount(payableAmount).subtract(amount(paidAmount));
         return unpaidAmount.compareTo(ZERO) < 0 ? ZERO : unpaidAmount;
+    }
+
+    // 直接同步和历史绑定都经过该投影。到款可能晚于订单入库，是否结清仍由有效凭证判定。
+    static LocalDateTime reductionTime(
+            InternalSalesOrderEntity existing, BigDecimal payable, Instant effectiveAt) {
+        if (payable.signum() <= 0 || payable.compareTo(amount(existing.getPayableAmount())) >= 0
+                || SalesOrderPaymentStatus.PAID.code().equals(existing.getPaymentStatusCode())
+                || SalesOrderStatus.CANCELLED.code().equals(existing.getOrderStatusCode())) {
+            return null;
+        }
+        LocalDateTime at = local(effectiveAt);
+        if (at == null || (existing.getSourceUpdatedAt() != null && at.isBefore(existing.getSourceUpdatedAt()))
+                || (existing.getSettlementNotBefore() != null && at.isBefore(existing.getSettlementNotBefore()))) {
+            throw conflict("应收调减缺少有效来源时间或版本过旧，请核对来源订单");
+        }
+        return at;
     }
 
     private static String paymentStatus(BigDecimal payableAmount, BigDecimal paidAmount) {

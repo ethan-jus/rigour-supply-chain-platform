@@ -158,8 +158,9 @@ WITH scoped AS (
  FROM order_verified_payment_v p JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
  WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
 ), paid AS (
- SELECT r.order_id,MIN(r.payment_time) fully_paid_time FROM running r JOIN scoped o ON o.id=r.order_id
- WHERE o.payable_amount&gt;0 AND r.cumulative-COALESCE((SELECT SUM(f.refund_amount) FROM order_refund_record f
+ SELECT r.order_id,MIN(GREATEST(r.payment_time,COALESCE(o.settlement_not_before,r.payment_time))) fully_paid_time FROM running r JOIN scoped o ON o.id=r.order_id
+ WHERE o.payable_amount&gt;0 AND (o.settlement_not_before IS NULL OR o.settlement_not_before&lt;#{until})
+ AND r.cumulative-COALESCE((SELECT SUM(f.refund_amount) FROM order_refund_record f
  WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0 AND f.refund_status_code='CONFIRMED'
  AND f.refund_time&lt;=r.payment_time),0)&gt;=o.payable_amount GROUP BY r.order_id
 ), refunds AS (
@@ -239,7 +240,7 @@ WITH requested AS (
       AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_owner_code IN
         <foreach collection="employees" item="code" open="(" separator="," close=")">#{code}</foreach>
 ), scoped AS (
-    SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.data_quality_status_code,
+    SELECT o.tenant_id,o.id,o.order_no,o.order_date,o.payable_amount,o.settlement_not_before,o.data_quality_status_code,
 """ + PAYROLL_ORDER_DEPARTMENT + """
            AS original_department_id,
            COALESCE(a.employee_code,o.owner_employee_code) AS original_employee_code,
@@ -264,20 +265,21 @@ WITH requested AS (
 ), running AS (
     SELECT /*+ NO_MERGE(p) */ p.*,SUM(p.paid_amount) OVER (
         PARTITION BY p.tenant_id,p.order_id ORDER BY p.payment_time,p.id ROWS UNBOUNDED PRECEDING
-    ) AS cumulative,MAX(p.payment_time) OVER (PARTITION BY p.tenant_id,p.order_id) AS last_payment_time
+    ) AS cumulative
     FROM payments p
 ), crossings AS (
-    SELECT r.*,ROW_NUMBER() OVER (PARTITION BY r.tenant_id,r.order_id ORDER BY r.payment_time,r.id) AS settlement_rank
+    SELECT r.*,GREATEST(r.payment_time,COALESCE(o.settlement_not_before,r.payment_time)) AS settled_at,
+           ROW_NUMBER() OVER (PARTITION BY r.tenant_id,r.order_id ORDER BY r.payment_time,r.id) AS settlement_rank
     FROM running r
     JOIN scoped o ON o.tenant_id=r.tenant_id AND o.id=r.order_id
-    WHERE r.last_payment_time&gt;=#{from} AND r.cumulative-COALESCE((
+    WHERE r.cumulative-COALESCE((
         SELECT SUM(f.refund_amount)
         FROM order_refund_record f
         WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
           AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;=r.payment_time
     ),0)&gt;=o.payable_amount
 ), settled AS (
-    SELECT * FROM crossings WHERE settlement_rank=1 AND payment_time&gt;=#{from}
+    SELECT * FROM crossings WHERE settlement_rank=1 AND settled_at&gt;=#{from} AND settled_at&lt;#{until}
 ), requested_activity AS (
     SELECT /*+ NO_MERGE(p) */ c.order_id,e.slot,
            MAX(CASE WHEN
@@ -306,7 +308,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        CASE WHEN p.owner_evidence IS NOT NULL THEN p.owner_code END AS paymentOwnerCode,
        CASE WHEN p.owner_evidence IS NOT NULL AND p.owner_code IS NOT NULL THEN p.owner_name END AS paymentOwnerName,
        p.owner_evidence AS paymentOwnerEvidence,
-       DATE(CONVERT_TZ(p.payment_time,'+00:00','+08:00')) AS fullyPaidDate,
+       DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) AS fullyPaidDate,
        DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) AS actualCashDate,
        o.payable_amount AS orderAmount,
        COALESCE((
@@ -350,7 +352,7 @@ WHERE
           AND (o.original_employee_code=#{code} OR p.raw_owner_code=#{code} OR a.verified_owner=1)
           AND (p.owner_code=#{code} OR o.original_employee_code=#{code} OR a.prior_owner=1))
     </foreach>
-ORDER BY p.payment_time,p.id,o.id,e.slot LIMIT #{limit}
+ORDER BY p.settled_at,p.id,o.id,e.slot LIMIT #{limit}
 </script>
 """)
     List<PayrollSettlement> queryPayrollSettlements(

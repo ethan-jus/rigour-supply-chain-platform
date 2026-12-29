@@ -29,7 +29,7 @@ class JdbcOrderWorkbenchStoreTest {
         jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_name VARCHAR");
         jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_department_id BIGINT");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
-                "db/migration/V86__sales_settlement_contributions.sql")).execute(jdbc.getDataSource());
+                "db/migration/V91__settlement_payable_reduction_time.sql")).execute(jdbc.getDataSource());
         store = new JdbcOrderWorkbenchStore(jdbc, scopes);
         order(1,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",100,40);
         order(2,"tenant","self","allowed","COMPLETED","2026-10-02T00:00:00Z",200,60);
@@ -83,6 +83,20 @@ class JdbcOrderWorkbenchStoreTest {
         assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isEqualByComparingTo("222");
         jdbc.update("UPDATE order_sales_order SET payment_status_code='PARTIAL_PAID' WHERE id=21");
         assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isZero();
+    }
+    @Test void reductionDefersBothContributionsWithoutChangingCashOrCountingSurplus() {
+        receipt(1,1,"2026-11-04T00:00:00Z",40,"RECEIVED");
+        receipt(2,1,"2026-11-05T00:00:00Z",60,"CHECKED");
+        receipt(3,1,"2026-11-06T00:00:00Z",50,"CHECKED");
+        jdbc.update("UPDATE order_sales_order SET settlement_not_before=? WHERE id=1", Timestamp.from(until));
+        var decemberEnd = Instant.parse("2026-12-31T16:00:00Z");
+        assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isZero();
+        assertThat(store.performanceTotals("tenant","self","order:payment:read",until,decemberEnd).amount())
+                .isEqualByComparingTo("100");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_sales_settlement_contribution_v WHERE order_id=1", Integer.class))
+                .isEqualTo(2);
+        assertThat(store.details("tenant","self","order:payment:read","receipts",from,until,0,20).amount())
+                .isEqualByComparingTo("150");
     }
     @Test void fullPaymentCountsConfirmedCollectorContributionOnceInSettlementMonth() {
         receipt(1,2,"2026-10-10T00:00:00Z",150,"RECEIVED");

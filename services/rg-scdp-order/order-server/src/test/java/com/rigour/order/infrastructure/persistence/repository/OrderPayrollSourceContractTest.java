@@ -61,7 +61,7 @@ public class OrderPayrollSourceContractTest {
                 "CREATE TABLE order_sales_order(id BIGINT,tenant_id VARCHAR(36),order_no"
                         + " VARCHAR(50),owner_employee_code VARCHAR(50),region_code"
                         + " VARCHAR(50),order_status_code VARCHAR(20),order_date"
-                        + " TIMESTAMP,payable_amount DECIMAL(18,2),paid_amount"
+                        + " TIMESTAMP,settlement_not_before TIMESTAMP,payable_amount DECIMAL(18,2),paid_amount"
                         + " DECIMAL(18,2),data_quality_status_code VARCHAR(30),deleted"
                         + " INT,source_system_code VARCHAR(30),register_employee_code VARCHAR(50),"
                         + "register_order_date TIMESTAMP(6),register_department_id BIGINT,synced_by VARCHAR(50),remark VARCHAR(1000))");
@@ -119,6 +119,22 @@ public class OrderPayrollSourceContractTest {
                 INSERT INTO order_payment_record(id,tenant_id,order_id,paid_amount,payment_time,payment_status_code,deleted)
                 VALUES (1,'t',1,2000,'2026-09-10 02:00:00','CHECKED',0),(2,'t',1,4000,'2026-10-01 17:00:00','CHECKED',0)
                 """);
+    }
+
+    @Test
+    void reductionMovesOnlySettlementAcrossShanghaiMonthBoundary() {
+        jdbc.update("UPDATE order_sales_order SET settlement_not_before='2026-11-30 16:00:00'");
+        jdbc.update("UPDATE order_payment_record SET payment_owner_code='CLOSER', payment_owner_evidence='OK' WHERE id=2");
+        assertThat(settlements("t", "CLOSER", 10)).isEmpty();
+        assertThat(settlements("t", "CLOSER", 11)).isEmpty();
+        assertThat(settlements("t", "CLOSER", 12)).singleElement().satisfies(row -> {
+            assertThat(row.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 12, 1));
+            assertThat(row.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+        });
+        assertThat(settlements("another", "CLOSER", 12)).isEmpty();
+        jdbc.update("UPDATE order_sales_order SET settlement_not_before='2026-09-30 16:00:00'");
+        assertThat(settlements("t", "CLOSER", 10)).singleElement()
+                .satisfies(row -> assertThat(row.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2)));
     }
 
     @Test

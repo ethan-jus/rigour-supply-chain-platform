@@ -779,7 +779,9 @@ class DhbOrderSyncServiceLineMappingTest {
             var timed = prepareSalesOrderCommand(service, tenantId, connectorId,
                     Map.of("ClientNO", "C-001", "OrderDate", orderTime,
                             "CreateDate", "2026-09-24 14:15:16",
+                            "UpdateDate", "2026-12-01 00:00:00",
                             "OrderProduct", List.of(orderProductRow("LINE-1", "PROD-1", "SKU-1", "2", "10.00"))));
+            assertThat(timed.sourceUpdatedAt()).isEqualTo(Instant.parse("2026-11-30T16:00:00Z"));
             assertThat(timed.orderDate()).isEqualTo(Instant.parse("2026-09-23T05:33:32Z"));
             assertThat(timed.sourceCreatedAt()).isEqualTo(Instant.parse("2026-09-24T06:15:16Z"));
         }

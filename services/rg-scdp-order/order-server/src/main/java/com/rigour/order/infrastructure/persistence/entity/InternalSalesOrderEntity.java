@@ -51,6 +51,10 @@ public class InternalSalesOrderEntity {
     private LocalDateTime sourceCreatedAt;
     /** 来源真实修改时间。 */
     private LocalDateTime sourceUpdatedAt;
+    /** 应收调减的业务时间下限，独立于后续同步、审核及物流修改。 */
+    private LocalDateTime settlementNotBefore;
+    public LocalDateTime getSettlementNotBefore() { return settlementNotBefore; }
+    public void setSettlementNotBefore(LocalDateTime value) { settlementNotBefore = value; }
     /** 来源真实修改人ID。 */
     private String sourceModifierId;
     /** 来源真实修改人名称。 */
