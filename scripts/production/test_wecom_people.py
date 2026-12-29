@@ -96,3 +96,54 @@ class Directory(unittest.TestCase):
             pending(lambda *args: {'is_last':False, 'next_cursor':'missing'})
         with self.assertRaises(ValueError):
             pending(lambda path, body: {'info':[row], 'next_cursor':'two', 'is_last':False})
+
+
+class VerifiedSales(unittest.TestCase):
+    def setUp(self):
+        from wecom_directory import verified_sales
+        env = patch.dict(os.environ, WECOM_AGENT_ID='1', WECOM_CORP_ID='org')
+        env.start()
+        self.addCleanup(env.stop)
+        self.verify = verified_sales
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)/'verified-sales.json'
+        self.api = PeopleTest().api(mobile='0')
+        self.sales = [PeopleTest.row.copy()]
+        self.old = self.verify('t', self.sales, self.api, self.path, 100)
+        sync.publish(self.old, self.path)
+
+    def limited(self, path, *args, **kwargs):
+        if path == 'user/getuserid':
+            raise ValueError('user/getuserid error 45009')
+        return self.api(path, *args, **kwargs)
+
+    def test_cache_is_bounded_and_refresh_failure_never_uses_stale_matches(self):
+        self.assertNotIn(self.sales[0][3], self.path.read_text())
+        self.assertEqual(self.verify('t', self.sales, self.limited, self.path, 43299), self.old)
+        for now in (99,43300):
+            with self.assertRaisesRegex(ValueError, '45009'):
+                self.verify('t', self.sales, self.limited, self.path, now)
+        self.assertEqual(self.verify('t', self.sales, self.api, self.path, 43301)['verified'],43301)
+
+    def test_identity_scope_and_hr_changes_invalidate(self):
+        for env in ({'WECOM_AGENT_ID':'2'}, {'WECOM_CORP_ID':'another'}):
+            with patch.dict(os.environ, **env), self.assertRaisesRegex(ValueError, '45009'):
+                self.verify('t', self.sales, self.limited, self.path, 101)
+        with self.assertRaisesRegex(ValueError, '45009'):
+            self.verify('other', self.sales, self.limited, self.path, 101)
+        for idx, value in enumerate(['8','other','张四','13700000001','9','北京市',0]):
+            sales = [self.sales[0].copy()]
+            sales[0][idx] = value
+            with self.assertRaises(ValueError):
+                self.verify('t', sales, self.limited, self.path, 101)
+
+    def test_authorization_checked_even_on_cache_hit(self):
+        for endpoint, body in [('user/list', {'userlist':[dict(userid='0', name='深圳张三',
+                                                               status=2, department=[3])]}),
+                               ('externalcontact/get_follow_user_list', {'follow_user':['1']}),
+                               ('agent/get', {'allow_partys':{'partyid':[3]}})]:
+            def changed(path, *args, **kwargs):
+                return body if path == endpoint else self.limited(path,*args,**kwargs)
+            with self.assertRaises(ValueError):
+                self.verify('t', self.sales, changed, self.path, 101)

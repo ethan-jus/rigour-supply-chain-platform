@@ -83,7 +83,7 @@ def display_matches(label, name, city):
     return name in parts or city + name in parts
 
 
-def match(rows, get):
+def sales_context(get):
     follow = {x.casefold() for x in get('externalcontact/get_follow_user_list')['follow_user']}
     depts = {x['id']: x for x in get('department/list')['department']}
     root, = [i for i, d in depts.items() if d['name'] == '销售中心']
@@ -92,6 +92,11 @@ def match(rows, get):
     allowed = set(get('agent/get', agentid=os.environ['WECOM_AGENT_ID'])['allow_partys']['partyid'])
     require(root in allowed or 1 in allowed, 'application scope gap')
     require(len(users) == len(directory) and users, 'ambiguous directory')
+    return follow, depts, users, root
+
+
+def match(rows, get, *, context=None):
+    follow, depts, users, root = context or sales_context(get)
     mobiles = collections.Counter(r[3] for r in rows if r[3])
     names = collections.Counter((r[2], r[4]) for r in rows)
     matches = {}
