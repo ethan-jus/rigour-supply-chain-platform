@@ -51,7 +51,7 @@ public final class OrderRegisterModels {
     }
 
     /** 与薪酬共用的整单首次结清事实，未结清时整个字段为空。 */
-    public record Settlement(Instant settledAt, String method) {
+    public record Settlement(Instant settledAt, String method, String methodCode) {
         @com.fasterxml.jackson.annotation.JsonProperty(value = "performanceMonth", access = com.fasterxml.jackson.annotation.JsonProperty.Access.READ_ONLY)
         public String performanceMonth() {
             return java.time.YearMonth.from(settledAt.atZone(java.time.ZoneId.of("Asia/Shanghai"))).toString();

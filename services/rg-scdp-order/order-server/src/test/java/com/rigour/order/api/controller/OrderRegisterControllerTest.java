@@ -29,6 +29,7 @@ class OrderRegisterControllerTest {
         com.rigour.shared.context.TestAuthorizationContext.set(new com.rigour.shared.context.CallerIdentity(
                 "TENANT", user, java.util.UUID.randomUUID(), user, null, java.util.UUID.randomUUID(), 0, 0, 0, java.util.Set.of(), java.util.Set.of("order:read")));
         when(dictionaries.labels(any(), eq("SALES_ORDER_STATUS"))).thenReturn(java.util.Map.of("SUBMITTED", "租户履约中"));
+        when(dictionaries.labels(any(), eq("ORDER_SETTLEMENT_METHOD"))).thenReturn(java.util.Map.of("RETURN", "租户退货", "REFUND", "退款结清"));
         when(dictionaries.labels(any(), eq("ORDER_COLLECTION_STATUS"))).thenReturn(java.util.Map.of("PARTIAL_PAID", "部分收款", "NOT_REQUIRED", "无需收款"));
         when(dictionaries.labels(any(), eq("PAYMENT_RECEIPT_STATUS"))).thenReturn(java.util.Map.of("RECEIVED", "租户已到账"));
         when(dictionaries.labels(any(), eq("PAYMENT_CONFIRMATION_STATUS"))).thenReturn(java.util.Map.of("CONFIRMED", "财务已确认"));
@@ -42,7 +43,7 @@ class OrderRegisterControllerTest {
         when(access.mode()).thenReturn("ACTIVE");
         try (var ignored = SupplyAuthorizationContext.open(null, AuthorizationContext.requireCurrent(), access)) {
             assertThatThrownBy(() -> controller.exportOrders(null, null, null, null, null, null, null,
-                            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
+                            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
                     .isInstanceOf(AuthorizationDeniedException.class);
             verifyNoInteractions(service);
         }
@@ -52,33 +53,33 @@ class OrderRegisterControllerTest {
     void orderExportUsesTenantLifecycleDictionary() {
         var row = mock(com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterOrderView.class);
         when(row.settlement()).thenReturn(new com.rigour.order.api.v1.model.OrderRegisterModels.Settlement(
-                java.time.Instant.parse("2026-11-30T16:00:00Z"), "退货结清"));
+                java.time.Instant.parse("2026-11-30T16:00:00Z"), "退货结清", "RETURN"));
         when(row.orderStatusCode()).thenReturn("SUBMITTED");
         when(row.paymentOwnerNames()).thenReturn(List.of("李四", "王五"));
-        when(service.orders(eq(0),eq(200),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(), any(), any(), any()))
+        when(service.orders(eq(0),eq(200),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(), any(), any(), any(), any()))
                 .thenReturn(new com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage<>(1,0,200,List.of(row),java.util.Map.of(),null));
-        var response = controller.exportOrders(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null, null, null);
-        assertThat(new String(response.getBody(),StandardCharsets.UTF_8)).contains("实际结清时间,结清方式,业绩所属月份", "2026-12-01 00:00:00,退货结清,2026-12").contains("租户履约中").contains("回款人").contains("李四、王五").doesNotContain("SUBMITTED");
+        var response = controller.exportOrders(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null, null, null, null);
+        assertThat(new String(response.getBody(),StandardCharsets.UTF_8)).contains("结清时间,结清方式,业绩所属月份", "2026-12-01 00:00:00,租户退货,2026-12").contains("租户履约中").contains("回款人").contains("李四、王五").doesNotContain("SUBMITTED");
     }
 
     @Test
     void paymentExportPreservesProductFilterAndActualPaymentAmount() {
         var row = mock(com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPaymentView.class);
         when(row.settlement()).thenReturn(new com.rigour.order.api.v1.model.OrderRegisterModels.Settlement(
-                java.time.Instant.parse("2026-12-10T07:46:15Z"), "调整结清（退货待核）"));
+                java.time.Instant.parse("2026-12-10T07:46:15Z"), "调整结清（退货待核）", "REFUND"));
         when(row.paymentNo()).thenReturn("PAY-1");
         when(row.receiptStatusCode()).thenReturn("RECEIVED");
         when(row.confirmationStatusCode()).thenReturn("CONFIRMED");
         when(row.paidAmount()).thenReturn(new BigDecimal("50.00"));
         when(row.allocatedPaymentAmount()).thenReturn(new BigDecimal("10.00"));
         when(service.payments(eq(0), eq(200), any(), any(), any(), any(), any(), any(), any(), any(),
-                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq("paymentTime"), eq("asc"), any(), eq(List.of(101L)), any(), any()))
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), eq("paymentTime"), eq("asc"), any(), eq(List.of(101L)), any(), any()))
                 .thenReturn(new com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage<>(1,0,200,List.of(row),java.util.Map.of(),null));
         var response = controller.exportPayments(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
-                null,null, null, null,null,List.of(101L),"paymentTime","asc",null, null);
+                null,null, null, null, null,null,List.of(101L),"paymentTime","asc",null, null);
         String csv = new String(response.getBody(), StandardCharsets.UTF_8);
         assertThat(csv).contains("财务确认人,财务确认时间,筛选商品分摊金额");
-        assertThat(csv).contains("收款时间,实际结清时间,结清方式,业绩所属月份", "2026-12-10 15:46:15,调整结清（退货待核）,2026-12");
+        assertThat(csv).contains("收款时间,结清时间,结清方式,业绩所属月份", "2026-12-10 15:46:15,退款结清,2026-12");
         assertThat(csv).contains("50.00").contains("租户已到账,财务已确认").doesNotContain("审核");
         assertThat(csv).contains("10.00");
     }

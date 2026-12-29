@@ -32,7 +32,7 @@ final class CancelledSourceReceiptQuery {
         filter(where,args,"r.occurred_at<?",timestamp(c.paymentTimeTo()));
         // 无关联订单、凭证和归属证据，不能在这些筛选下冒充命中。
         if (present(c.regionCode()) || present(c.ownerEmployeeCode()) || c.departmentIds()!=null
-                || c.settledFrom()!=null || c.settledTo()!=null
+                || c.settledFrom()!=null || c.settledTo()!=null || c.settlementMethodCode()!=null
                 || c.orderDateFrom()!=null || c.orderDateTo()!=null || present(c.orderStatusCode())
                 || present(c.transactionNo()) || present(c.createdBy()) || c.productIds()!=null
                 || c.productVariantId()!=null || c.productVariantIds()!=null) where.append(" AND 1=0");

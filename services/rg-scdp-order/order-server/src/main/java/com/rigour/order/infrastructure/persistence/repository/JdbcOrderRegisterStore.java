@@ -121,7 +121,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, OrderCriteria criteria, boolean invoiceLookup) {
         var where = orderWhere(tenantId, criteria, invoiceLookup ? null : RegisterPage.ORDERS);
         Map<Long, Settlement> settlements = invoiceLookup ? Map.of() : settlements(tenantId);
-        settlementRange(where, settlements, criteria.settledFrom(), criteria.settledTo());
+        filterSettlements(where, settlements, criteria.settledFrom(), criteria.settledTo(), criteria.settlementMethodCode());
         if (invoiceLookup) eq(where, "o.order_no", criteria.orderNo());
         var batch = invoiceLookup ? null : exportBatch(where, "o.id", begin, step, () ->
                         "SELECT o.id,o.id FROM order_sales_order o "
@@ -223,7 +223,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     private Map<Long, Settlement> settlements(String tenantId) {
         var snapshot = RegisterPage.snapshot();
         if (snapshot != null) return snapshot.settlements(tenantId, () -> readSettlements(tenantId));
-        return queryCache.read(tenantId, "register-settlements", tenantId, 10,
+        return queryCache.read(tenantId, "register-settlements-v2", tenantId, 10,
                 new TypeReference<Map<Long, Settlement>>() {}, () -> readSettlements(tenantId));
     }
 
@@ -232,7 +232,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         jdbc.query("""
                 SELECT p.order_id,p.settled_at,
                 """ + com.rigour.order.infrastructure.persistence.mapper.SettlementSql.METHOD + """
-                       AS settlement_method
+                       AS settlement_method,
+                """ + com.rigour.order.infrastructure.persistence.mapper.SettlementSql.REGISTER_CODE + """
+                       AS method_code
                 FROM order_sales_settlement_contribution_v p
                 JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
                 LEFT JOIN order_dhb_return_evidence_v ret
@@ -240,14 +242,15 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 WHERE p.tenant_id=? AND p.seq=1
                 """, (org.springframework.jdbc.core.RowCallbackHandler) rs ->
                         result.put(rs.getLong("order_id"), new Settlement(
-                                instant(rs, "settled_at"), rs.getString("settlement_method"))), tenantId);
+                                instant(rs, "settled_at"), rs.getString("settlement_method"), rs.getString("method_code"))), tenantId);
         return result;
     }
 
     // 只在原有授权条件上追加订单限制，收款日期和结清日期同时指定时取交集。
-    private static void settlementRange(Sql where, Map<Long, Settlement> settlements, Instant from, Instant to) {
-        if (from == null && to == null) return;
+    private static void filterSettlements(Sql where, Map<Long, Settlement> settlements, Instant from, Instant to, String methodCode) {
+        if (from == null && to == null && methodCode == null) return;
         var ids = settlements.entrySet().stream()
+                .filter(e -> methodCode == null || methodCode.equals(e.getValue().methodCode()))
                 .filter(e -> from == null || !e.getValue().settledAt().isBefore(from))
                 .filter(e -> to == null || e.getValue().settledAt().isBefore(to))
                 .map(Map.Entry::getKey).toList();
@@ -440,7 +443,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             String tenantId, int begin, int step, PaymentCriteria criteria) {
         var where = paymentWhere(tenantId, criteria);
         var settlements = settlements(tenantId);
-        settlementRange(where, settlements, criteria.settledFrom(), criteria.settledTo());
+        filterSettlements(where, settlements, criteria.settledFrom(), criteria.settledTo(), criteria.settlementMethodCode());
         var batch = exportBatch(where, "p.id", begin, step, () ->
                         "SELECT p.id,o.id FROM order_payment_record p "
                                 + " JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id AND o.deleted=0 "
@@ -1425,7 +1428,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     criteria.orderNo(), criteria.customerId(), criteria.customerName(), criteria.customerCode(),
                     criteria.regionCode(), criteria.ownerEmployeeCode(), criteria.departmentIds(),
                     criteria.orderDateFrom(), criteria.orderDateTo(), criteria.orderStatusCode(),
-                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode(), null, null), RegisterPage.LINES);
+                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode(), null, null, null), RegisterPage.LINES);
             boolean lineFiltered = criteria.hasDiscount() != null || (criteria.productKeyword() != null && !criteria.productKeyword().isBlank())
                     || (criteria.productCode() != null && !criteria.productCode().isBlank())
                     || (criteria.productIds() != null && !criteria.productIds().isEmpty());

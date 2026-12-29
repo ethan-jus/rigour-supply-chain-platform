@@ -468,6 +468,7 @@ class TenantDictionaryIntegrationTest {
     void paymentDictionariesMigrateWithTenantOverridesAndWorkflowGuards() {
         var expected = Map.of(
                 "SALES_ORDER_STATUS", List.of("DRAFT", "SUBMITTED", "COMPLETED", "CANCELLED", "DELETED"),
+                "ORDER_SETTLEMENT_METHOD", List.of("RECEIPT", "REFUND", "RETURN", "ADJUSTMENT", "REVIEW"),
                 "ORDER_COLLECTION_STATUS", List.of("UNPAID", "PARTIAL_PAID", "PAID", "NOT_REQUIRED"),
                 "PAYMENT_RECEIPT_STATUS", List.of("PENDING", "RECEIVED", "CANCELLED"),
                 "PAYMENT_CONFIRMATION_STATUS", List.of("UNCONFIRMED", "CONFIRMED"),
@@ -488,6 +489,15 @@ class TenantDictionaryIntegrationTest {
         assertThat(service.resolve("SALES_ORDER_STATUS").items())
                 .anyMatch(i -> i.dictionaryItemCode().equals("COMPLETED")
                         && i.remark().contains("来源完成") && i.remark().contains("不代表收款结清"));
+        var methods = service.resolve("ORDER_SETTLEMENT_METHOD").items();
+        assertThat(methods).extracting(DictItemView::dictionaryItemName)
+                .containsExactly("回款结清", "退款结清", "退货结清", "调整结清", "调整待核");
+        var refund = methods.get(1);
+        service.updateItem(refund.id(), new DictItemCommand("ORDER_SETTLEMENT_METHOD", null, "REFUND", "退款核销", null, 20, refund.revision(), true));
+        assertThat(service.resolve("ORDER_SETTLEMENT_METHOD").items().get(1).dictionaryItemName()).isEqualTo("退款核销");
+        actor(UUID.randomUUID(), "TENANT");
+        assertThat(service.resolve("ORDER_SETTLEMENT_METHOD").items().get(1).dictionaryItemName()).isEqualTo("退款结清");
+        actor(tenant, "TENANT");
         var original = service.resolve("ORDER_COLLECTION_STATUS").items().getFirst();
         service.updateItem(original.id(), new DictItemCommand("ORDER_COLLECTION_STATUS", null, "UNPAID", "租户未到账", "租户说明", 99, original.revision(), true));
         assertThat(service.resolve("ORDER_COLLECTION_STATUS").items()).anyMatch(i -> i.dictionaryItemName().equals("租户未到账") && i.ordinal() == 99);

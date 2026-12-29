@@ -101,7 +101,8 @@ public class OrderRegisterService {
             String dhbOrderNo,
             Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
             Instant settledFrom,
-            Instant settledTo, String paymentOwnerEmployeeCode) {
+            Instant settledTo,
+            String settlementMethodCode, String paymentOwnerEmployeeCode) {
         CallerIdentity actor = actor(RegisterPage.ORDERS.permission());
         requireRange(settledFrom, settledTo, "结清日期范围无效");
         requireRange(paymentTimeFrom, paymentTimeTo, "paymentTimeFrom不能晚于paymentTimeTo");
@@ -120,7 +121,7 @@ public class OrderRegisterService {
                         text(paymentStatusCode, 64, "paymentStatusCode"),
                         hasUnpaid,
                         invoiceStatusCode(invoiceStatusCode),
-                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"), settledFrom, settledTo);
+                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"), settledFrom, settledTo, settlementMethod(settlementMethodCode));
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
         var result = store.orders(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
@@ -256,6 +257,7 @@ public class OrderRegisterService {
             Instant paymentTimeTo,
             Instant settledFrom,
             Instant settledTo,
+            String settlementMethodCode,
             String sortBy,
             String sortDirection, String createdBy,
             List<Long> productIds,
@@ -287,7 +289,7 @@ public class OrderRegisterService {
                         paymentTimeFrom,
                         paymentTimeTo,
                         text(sortBy, 32, "sortBy"),
-                        text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, Set.of(), Map.of(), settledFrom, settledTo);
+                        text(sortDirection, 8, "sortDirection"), text(createdBy, 200, "createdBy"), productIds, null, productVariantIds, Set.of(), Map.of(), settledFrom, settledTo, settlementMethod(settlementMethodCode));
         var result = store.payments(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
         var page = withAttachmentViews(actor, withRegionNames(actor, result));
@@ -673,5 +675,13 @@ public class OrderRegisterService {
 
     private static BusinessException badRequest(String message) {
         return new BusinessException(ErrorCode.BAD_REQUEST, message, List.of());
+    }
+
+    private static String settlementMethod(String input) {
+        String code = text(input, 32, "settlementMethodCode");
+        if (code != null && !Set.of("RECEIPT", "REFUND", "RETURN", "ADJUSTMENT", "REVIEW").contains(code)) {
+            throw badRequest("结清方式无效");
+        }
+        return code;
     }
 }

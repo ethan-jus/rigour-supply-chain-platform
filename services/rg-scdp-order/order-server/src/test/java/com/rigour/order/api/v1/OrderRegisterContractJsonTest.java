@@ -21,7 +21,7 @@ class OrderRegisterContractJsonTest {
 
     @Test
     void settlementMonthUsesShanghaiAndSurvivesCacheRoundTrip() {
-        var value = new Settlement(Instant.parse("2026-11-30T16:00:00Z"), "退货结清");
+        var value = new Settlement(Instant.parse("2026-11-30T16:00:00Z"), "退货结清", "RETURN");
         var doc = JSON.readTree(JSON.writeValueAsString(value));
         assertThat(doc.get("performanceMonth").asString()).isEqualTo("2026-12");
         assertThat(doc.get("settledAt").asString()).isEqualTo("2026-11-30T16:00:00Z");

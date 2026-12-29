@@ -39,7 +39,7 @@ class PaymentReadAuthorizationTest {
         var auditService = new PaymentVoucherAuditService(audits, mock(OrderStatusDictionary.class));
         try (var ignored = finance("order:register-payments:read")) {
             registers.payments(0, 20, null, null, null, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
             verify(store).payments(eq(tenant.toString()), eq(0), eq(20), any());
             service.vouchers(1);
             service.checkTransaction("T1");

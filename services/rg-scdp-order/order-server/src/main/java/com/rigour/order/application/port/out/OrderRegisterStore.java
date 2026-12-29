@@ -73,7 +73,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, Set<String> departmentEmployeeCodes, Map<String, Long> departmentRegionIds, String paymentOwnerEmployeeCode,
-            Instant settledFrom, Instant settledTo) {
+            Instant settledFrom, Instant settledTo, String settlementMethodCode) {
         public OrderCriteria(
             String orderNo,
             Long customerId,
@@ -94,7 +94,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, Set<String> departmentEmployeeCodes) {
-            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentStatusCode, hasUnpaid, invoiceStatusCode, dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, departmentEmployeeCodes, Map.of(), null, null, null);
+            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentStatusCode, hasUnpaid, invoiceStatusCode, dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, departmentEmployeeCodes, Map.of(), null, null, null, null);
         }
     }
 
@@ -161,7 +161,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, List<Long> productIds, Long productVariantId, List<Long> productVariantIds, Set<String> departmentEmployeeCodes, Map<String, Long> departmentRegionIds,
-            Instant settledFrom, Instant settledTo) {
+            Instant settledFrom, Instant settledTo, String settlementMethodCode) {
         public PaymentCriteria(
             String orderNo,
             Long customerId,
@@ -181,7 +181,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, List<Long> productIds, Long productVariantId, List<Long> productVariantIds, Set<String> departmentEmployeeCodes) {
-            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentNo, transactionNo, paymentStatusCode, paymentTimeFrom, paymentTimeTo, sortBy, sortDirection, createdBy, productIds, productVariantId, productVariantIds, departmentEmployeeCodes, Map.of(), null, null);
+            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentNo, transactionNo, paymentStatusCode, paymentTimeFrom, paymentTimeTo, sortBy, sortDirection, createdBy, productIds, productVariantId, productVariantIds, departmentEmployeeCodes, Map.of(), null, null, null);
         }
     }
 

@@ -86,7 +86,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         }
         var orders = store.orders(tenant, 0, 20, new OrderCriteria(
                 null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
-                null,null,null,null,Map.of(),null,from,until));
+                null,null,null,null,Map.of(),null,from,until,"ADJUSTMENT"));
         assertThat(orders.total()).isOne();
         assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo("117");
         var order = orders.items().getFirst();
@@ -94,16 +94,56 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(order.paymentTime()).isEqualTo(Instant.parse(cash));
         assertThat(order.settlement().settledAt()).isEqualTo(from);
         assertThat(order.settlement().method()).isEqualTo("其他调整结清");
+        assertThat(order.settlement().methodCode()).isEqualTo("ADJUSTMENT");
+        assertThat(store.payments(tenant, 0, 20, new PaymentCriteria(
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,null,null,Map.of(),null,null,"RECEIPT")).total()).isZero();
         assertThat(order.settlement().performanceMonth()).isEqualTo("2026-12");
         var payments = store.payments(tenant, 0, 20, new PaymentCriteria(
                 null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
-                null,null,null,null,Map.of(),from,until));
+                null,null,null,null,Map.of(),from,until,"ADJUSTMENT"));
         assertThat(payments.total()).isEqualTo(2);
         assertThat(payments.items()).hasSize(2).allSatisfy(row -> {
             assertThat(row.settlement()).isEqualTo(order.settlement());
             assertThat(row.paymentTime()).isEqualTo(Instant.parse(cash));
         });
         assertThat(payments.totals().get("relatedOrderAmount")).isEqualByComparingTo("117");
+    }
+
+    @Test
+    void onlyReconciledRefundAtClosingTimeIsARefundSettlement() {
+        String tenant = UUID.randomUUID().toString(), connector = UUID.randomUUID().toString();
+        String cash = "2026-08-19T02:40:54Z";
+        var closed = Timestamp.from(Instant.parse("2026-12-10T07:46:15Z"));
+        for (String no : List.of("REFUND", "RETURN", "REVIEW", "RECEIPT")) {
+            long id = order(tenant, no, 1, "C", "门店", "沪", "EMP", "销售", cash, 117, 0);
+            insertPayment(tenant, no + "-1", id, cash, 117, "CHECKED", null);
+            jdbc.update("UPDATE order_sales_order SET order_status_code='COMPLETED',payment_status_code='PAID',"
+                    + "paid_amount=117,settlement_not_before=?,settlement_reduction_amount=? WHERE id=?",
+                    no.equals("RECEIPT") ? null : closed, no.equals("RETURN") ? 273 : 741, id);
+            jdbc.update("INSERT INTO order_dhb_sales_return(tenant_id,connector_id,return_no,source_no,order_id,"
+                    + "status_code,returned_at,version_at,net_amount,items_json) VALUES(?,?,?,?,?,'finished',?,?,273,'[]')",
+                    tenant, connector, "TH"+no, no, id, closed, closed);
+            if (!no.equals("RETURN")) {
+                for (int amount : List.of(195,273)) {
+                    jdbc.update("INSERT INTO order_dhb_receipt_reversal(tenant_id,connector_id,reversal_no,source_no,order_id,"
+                            + "payment_id,receipt_no,gross_amount,reversed_amount,order_net_paid,occurred_at,applied_at)"
+                            + " VALUES(?,?,?,?,?,?,?,585,?,117,?,?)", tenant, connector, no+amount, no, id, id, no+"-1",
+                            amount, no.equals("REVIEW") ? Timestamp.from(Instant.parse(cash)) : closed, closed);
+                }
+            }
+        }
+        for (String code : List.of("REFUND", "RETURN", "REVIEW", "RECEIPT")) {
+            var orders = store.orders(tenant, 0, 20, new OrderCriteria(
+                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                    null,null,null,null,Map.of(),null,null,null,code));
+            assertThat(orders.items()).extracting(row -> row.orderNo()).containsExactly(code);
+            var payments = store.payments(tenant, 0, 20, new PaymentCriteria(
+                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                    null,null,null,null,Map.of(),null,null,code));
+            assertThat(payments.items()).extracting(row -> row.orderNo()).containsExactly(code);
+            assertThat(payments.items().getFirst().settlement().methodCode()).isEqualTo(code);
+        }
     }
 
     @Test
@@ -186,7 +226,7 @@ class JdbcOrderRegisterStoreMySqlTest {
 
     private static PaymentCriteria cancelledCriteria(String orderNo,String customerName) {
         return new PaymentCriteria(orderNo,null,customerName,null,null,null,null,null,null,null,null,null,
-                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of(), null, null);
+                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of(), null, null, null);
     }
 
     @Test
@@ -252,7 +292,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='INVALID',payment_owner_name='无效回款人',payment_owner_evidence='核实',deleted=CASE WHEN payment_no='DELETED' THEN 1 ELSE 0 END WHERE tenant_id=? AND payment_no IN ('CANCELLED','DELETED','ZERO')",tenant);
         insertPayment(UUID.randomUUID().toString(),"OTHER-TENANT",a,"2026-09-02T00:00:00Z",10,"RECEIVED",null);
         jdbc.update("UPDATE order_sales_order SET paid_amount=40,unpaid_amount=60 WHERE tenant_id=? AND id=?",tenant,a);
-        var orderCriteria=new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI", null, null);
+        var orderCriteria=new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI", null, null, null);
         var lineCriteria=new LineCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),"LI");
         var orders=store.orders(tenant,0,1,orderCriteria);
         var lines=store.lines(tenant,0,1,lineCriteria);
@@ -274,7 +314,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(lines.totals().get("orderAmount")).isEqualByComparingTo("100");
         assertThat(lines.totals().get("receivedAmount")).isEqualByComparingTo("40");
         for(String code:List.of("ORDER-STAFF","INVALID")) {
-            assertThat(store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code, null, null)).total()).isZero();
+            assertThat(store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code, null, null, null)).total()).isZero();
             assertThat(store.lines(tenant,0,20,new LineCriteria(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),code)).total()).isZero();
         }
         assertThat(store.findOrder(tenant,"PAY-OWNER-B").orElseThrow().paymentOwnerNames()).isEmpty();
@@ -541,11 +581,11 @@ class JdbcOrderRegisterStoreMySqlTest {
             var employees = departments.contains(11L) ? java.util.Set.of("E1") : java.util.Set.<String>of();
             long expected = departments.size()==3 ? 2 : 1;
             var orders = store.orders(tenant,0,20,new OrderCriteria(null,null,null,null,null,null,departments,
-                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null, null, null));
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null, null, null, null));
             var lines = store.lines(tenant,0,20,new LineCriteria(null,null,null,null,null,null,departments,
                 null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions,null));
             var payments = store.payments(tenant,0,20,new PaymentCriteria(null,null,null,null,null,null,departments,
-                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions, null, null));
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,employees,regions, null, null, null));
             assertThat(orders.total()).isEqualTo(expected);assertThat(lines.total()).isEqualTo(expected);assertThat(payments.total()).isEqualTo(expected);
             String amount = departments.size()==3 ? "180" : departments.contains(11L) ? "100" : "80";
             assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo(amount);
@@ -577,7 +617,7 @@ class JdbcOrderRegisterStoreMySqlTest {
             var lines=store.lines(tenant,0,20,new LineCriteria(null,null,null,null,region,null,depts,
                     null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(),null));
             var payments=store.payments(tenant,0,20,new PaymentCriteria(null,null,null,null,region,null,depts,
-                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(), null, null));
+                    null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,Map.of(), null, null, null));
             int count=region.equals("SUZHOU") || region.equals("JS") ? 1 : 0;
             assertThat(orders.total()).isEqualTo(count);
             assertThat(lines.total()).isEqualTo(count);

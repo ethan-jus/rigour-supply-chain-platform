@@ -28,7 +28,7 @@ class RegisterExportsHttpTest {
                                 .contentType("application/json")
                                 .content(
                                         """
-                                        {"dhbLinked":false,"settledFrom":"2026-11-30T16:00:00Z","settledTo":"2026-12-31T16:00:00Z","orderDateFrom":"2026-12-17T00:00:00Z"}
+                                        {"dhbLinked":false,"settlementMethodCode":"RETURN","settledFrom":"2026-11-30T16:00:00Z","settledTo":"2026-12-31T16:00:00Z","orderDateFrom":"2026-12-17T00:00:00Z"}
                                         """))
                 .andExpect(status().isOk());
         verify(jobs)
@@ -40,6 +40,7 @@ class RegisterExportsHttpTest {
                                                 && Boolean.FALSE.equals(q.dhbLinked())
                                                 && q.orderDateFrom() != null
                                                 && java.time.Instant.parse("2026-11-30T16:00:00Z").equals(q.settledFrom())
+                                                && "RETURN".equals(q.settlementMethodCode())
                                                 && java.time.Instant.parse("2026-12-31T16:00:00Z").equals(q.settledTo())),
                         eq(false),
                         any(),
@@ -51,7 +52,7 @@ class RegisterExportsHttpTest {
                                     .content(
                                             """
 {"productIds":[1,"2"],"productVariantIds":["3",4],"sortDirection":"desc"%s}
-""".formatted(path.equals("payments") ? ",\"settledFrom\":\"2026-11-30T16:00:00Z\"" : "")))
+""".formatted(path.equals("payments") ? ",\"settlementMethodCode\":\"REFUND\",\"settledFrom\":\"2026-11-30T16:00:00Z\"" : "")))
                     .andExpect(status().isOk());
         }
         verify(jobs)
@@ -70,6 +71,7 @@ class RegisterExportsHttpTest {
                         argThat(
                                 filter ->
                                         filter instanceof RegisterExports.PaymentsFilter q
+                                                && "REFUND".equals(q.settlementMethodCode())
                                                 && q.productVariantIds().equals(List.of(3L, 4L))
                                                 && java.time.Instant.parse("2026-11-30T16:00:00Z").equals(q.settledFrom())),
                         eq(false),

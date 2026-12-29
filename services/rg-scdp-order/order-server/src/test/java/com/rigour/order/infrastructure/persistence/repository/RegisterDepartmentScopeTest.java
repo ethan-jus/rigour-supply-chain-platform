@@ -76,7 +76,7 @@ class RegisterDepartmentScopeTest {
         when(jdbc.queryForObject(anyString(), eq(Long.class), any(Object[].class))).thenReturn(0L);
         var criteria = new com.rigour.order.application.port.out.OrderRegisterStore.PaymentCriteria(
                 null,null,null,null,null,null,null,null,null,null,null,null,
-                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of(), null, null);
+                "CANCELLED",null,null,null,null,null,null,null,null,null,Map.of(), null, null, null);
         var page = new com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage<
                 com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPaymentView>(
                         0,0,20,List.of(),Map.of(),null);
