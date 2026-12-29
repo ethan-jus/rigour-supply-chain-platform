@@ -86,6 +86,7 @@ public class OrderPayrollSourceContractTest {
                         + " BIGINT,state VARCHAR(20))");
         jdbc.execute("CREATE TABLE order_attribution_adjustment(tenant_id VARCHAR,order_id BIGINT,status VARCHAR)");
         jdbc.execute("CREATE TABLE order_financial_event(tenant_id VARCHAR,order_id BIGINT,deleted INT,event_type VARCHAR,effective_at TIMESTAMP)");
+        jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_department_id BIGINT");
         jdbc.execute(
                 """
                 CREATE VIEW order_verified_payment_v AS
@@ -97,6 +98,9 @@ public class OrderPayrollSourceContractTest {
         jdbc.execute("ALTER TABLE order_sales_order ADD settlement_reduction_amount DECIMAL(24,6)");
         jdbc.execute("CREATE TABLE order_dhb_return_evidence_v(tenant_id VARCHAR,order_id BIGINT,return_nos VARCHAR,return_count INT,return_amount DECIMAL,returned_at TIMESTAMP,review_flag INT,refund_nos VARCHAR)");
         jdbc.execute("CREATE TABLE order_dhb_receipt_reversal(tenant_id VARCHAR,order_id BIGINT,reversal_no VARCHAR,occurred_at TIMESTAMP)");
+        jdbc.execute("ALTER TABLE order_sales_order ADD payment_status_code VARCHAR DEFAULT 'PAID'");
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
+                "db/migration/V93__confirmed_settlement_shares.sql")).execute(jdbc.getDataSource());
         var config = new MybatisConfiguration();
         config.setMapUnderscoreToCamelCase(true);
         config.addMapper(OrderCostSourceMapper.class);
@@ -109,7 +113,7 @@ public class OrderPayrollSourceContractTest {
                 "INSERT INTO order_sales_order(id,tenant_id,order_no,owner_employee_code,region_code,"
                         + "order_status_code,order_date,payable_amount,paid_amount,data_quality_status_code,"
                         + "deleted,source_system_code)"
-                        + " VALUES(1,'t','ORDER-1','NEW','NEW-CITY','CONFIRMED','2026-09-01"
+                        + " VALUES(1,'t','ORDER-1','NEW','NEW-CITY','COMPLETED','2026-09-01"
                         + " 02:00:00',6000,6000,'COMPLETE',0,NULL)");
         jdbc.update(
                 "INSERT INTO order_sales_order_line"
@@ -126,6 +130,7 @@ public class OrderPayrollSourceContractTest {
 
     @Test
     void reductionMovesOnlySettlementAcrossShanghaiMonthBoundary() {
+        paymentOwner(1, "CLOSER", "OK");
         jdbc.update("UPDATE order_sales_order SET settlement_not_before='2026-11-30 16:00:00'");
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='CLOSER', payment_owner_evidence='OK' WHERE id=2");
         assertThat(settlements("t", "CLOSER", 10)).isEmpty();
@@ -187,6 +192,7 @@ public class OrderPayrollSourceContractTest {
 
     @Test
     void bothPayrollSourcesReturnTheVerifiedDepartmentAtTheTimeOfTheOrder() {
+        paymentOwner(1, "CLOSER", "CONFIRMED");
         paymentOwner(2, "CLOSER", "CONFIRMED");
         jdbc.update("""
                 UPDATE order_sales_order
@@ -340,7 +346,7 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
-    void firstVerifiedClosingPaymentAssignsWholeOrderAndItsProductLinesToOneRecipient() {
+    void verifiedContributionsShareOneSettlementDateAndIgnoreUnconfirmedAndSurplusPayments() {
         paymentOwner(1, "A", "MANUALLY_CONFIRMED");
         paymentOwner(2, "B", "MANUALLY_CONFIRMED");
         jdbc.update(
@@ -357,7 +363,7 @@ public class OrderPayrollSourceContractTest {
                         + "(4,'t',1,1,1,'已删除','BOX',10,5000,1)");
 
         assertThat(settlements("t", "B", 9)).isEmpty();
-        assertThat(settlements("t", "A", 10)).isEmpty();
+        assertThat(settlements("t", "A", 10)).singleElement().satisfies(r -> assertThat(r.orderAmount()).isEqualByComparingTo("2000"));
         assertThat(settlements("t", "C", 10)).isEmpty();
         assertThat(settlements("t", "ORIGINAL", 10)).isEmpty();
         assertThat(settlements("other", "A", 9)).isEmpty();
@@ -381,13 +387,16 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.qualityStatus()).isEqualTo("COMPLETE");
                             assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
                             assertThat(settlement.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 2));
-                            assertThat(settlement.orderAmount()).isEqualByComparingTo("6000");
+                            assertThat(settlement.orderAmount()).isEqualByComparingTo("4000");
                             assertThat(settlement.lines())
                                     .extracting(OrderPayrollSettlementView.ProductLine::lineId)
                                     .containsExactly("1", "2");
                             assertThat(settlement.lines().getLast().productVariantId()).isEqualTo(2L);
                             assertThat(settlement.lines().getLast().unit()).isEqualTo("BOX");
-                            assertThat(settlement.lines().getLast().quantity()).isEqualByComparingTo("10");
+                            assertThat(settlement.lines().getLast().quantity()).isEqualByComparingTo("6.666667");
+                            assertThat(settlement.lines().getLast().quantity().add(
+                                    settlements("t","A",10).getFirst().lines().getLast().quantity()))
+                                    .isEqualByComparingTo("10");
                             assertThat(settlement.lines().getLast().lineAmount()).isEqualByComparingTo("5000");
                         });
     }
@@ -577,7 +586,7 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
-    void batchKeepsOneConfirmedCloserPerOrderAcrossEmployeeChunksAndIgnoresLaterPayments() {
+    void batchSplitsContributionsAcrossEmployeeChunksAndIgnoresLaterPayments() {
         paymentOwner(1, "OPENING", "CONFIRMED");
         paymentOwner(2, "CLOSING", "CONFIRMED");
         jdbc.update("""
@@ -591,7 +600,7 @@ public class OrderPayrollSourceContractTest {
                 october, october.withDayOfMonth(31));
         assertThat(combined.get("CLOSING")).isEqualTo(settlements("t", "CLOSING", 10)).hasSize(1);
         assertThat(combined.get("ORIGINAL")).isEmpty();
-        assertThat(combined.get("OPENING")).isEmpty();
+        assertThat(combined.get("OPENING")).isEqualTo(settlements("t","OPENING",10)).hasSize(1);
         assertThat(combined.get("LATER")).isEmpty();
         assertThat(settlements("t", "LATER", 11)).isEmpty();
     }

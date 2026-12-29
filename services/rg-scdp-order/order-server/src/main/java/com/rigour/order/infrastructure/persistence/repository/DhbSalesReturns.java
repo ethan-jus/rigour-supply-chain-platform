@@ -121,7 +121,7 @@ final class DhbSalesReturns {
                          AND b.group_id=s.group_id)=1))
                 WHERE s.tenant_id=? AND s.connector_id=? AND s.source_no=?
                   AND NOT EXISTS (SELECT 1 FROM order_manual_sync_protection p WHERE p.tenant_id=?
-                      AND p.connector_id=? AND (p.source_no=? OR p.order_id=o.id))
+                      AND p.connector_id=? AND (p.source_no=? OR (p.order_id=o.id AND p.source_no NOT LIKE 'FR.%')))
                 """, Long.class,tenant,no,tenant,connector,no,tenant,connector,no);
         return ids.size()==1 ? ids.getFirst() : null;
     }

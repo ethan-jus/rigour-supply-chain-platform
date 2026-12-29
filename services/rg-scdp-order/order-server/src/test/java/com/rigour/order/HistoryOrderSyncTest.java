@@ -213,6 +213,18 @@ class HistoryOrderSyncTest {
     }
 
     @Test
+    void voidReceiptDoesNotFreezeLaterPaymentsOnTheSameOrder() {
+        order(1, 1, "156", "26", "2");
+        intake("D1", 1, "156", "2");
+        bind(List.of("D1"), List.of(base(1, "26")));
+        protect("FR.OLD", 1);
+        var changed = receipt("FR.OLD", "D2", "26", "CONFIRMED", "old");
+        assertThat(tx.execute(s -> store.receipt(tenant, changed)).state()).isEqualTo("MANUAL_PROTECTED");
+        var fresh = receipt("FR.NEW", "D1", "26", "CONFIRMED", "new");
+        assertThat(tx.execute(s -> store.receipt(tenant, fresh)).state()).isNotEqualTo("MANUAL_PROTECTED");
+    }
+
+    @Test
     void protectedReceiptsCannotBeReactivatedChangedOrMovedIncludingHistoricalStatusPath() {
         order(1, 1, "26", "26", "4");
         intake("D1", 1, "156", "2");

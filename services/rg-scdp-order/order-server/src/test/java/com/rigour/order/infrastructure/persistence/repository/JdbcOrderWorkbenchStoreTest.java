@@ -25,11 +25,13 @@ class JdbcOrderWorkbenchStoreTest {
         scopes = mock(OrderDataScope.class);
         when(scopes.predicate(anyString(), eq("o."), isNull())).thenReturn(new OrderDataScope.Predicate("o.region_code=?", List.of("allowed")));
         when(scopes.paymentPredicate(anyString(),eq("o."),eq("p."))).thenReturn(new OrderDataScope.Predicate("o.region_code=?",List.of("allowed")));
-        jdbc.execute("CREATE VIEW order_verified_payment_v AS SELECT p.*,payment_time allocation_effective_at,payment_time actual_cash_at FROM order_payment_record p WHERE deleted=0 AND payment_status_code IN ('RECEIVED','CHECKED')");
         jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_name VARCHAR");
         jdbc.execute("ALTER TABLE order_payment_record ADD payment_owner_department_id BIGINT");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
                 "db/migration/V91__settlement_payable_reduction_time.sql")).execute(jdbc.getDataSource());
+        jdbc.execute("CREATE VIEW order_verified_payment_v AS SELECT p.*,payment_time allocation_effective_at,payment_time actual_cash_at FROM order_payment_record p WHERE deleted=0 AND payment_status_code IN ('RECEIVED','CHECKED')");
+        new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
+                "db/migration/V93__confirmed_settlement_shares.sql")).execute(jdbc.getDataSource());
         store = new JdbcOrderWorkbenchStore(jdbc, scopes);
         order(1,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",100,40);
         order(2,"tenant","self","allowed","COMPLETED","2026-10-02T00:00:00Z",200,60);
@@ -76,16 +78,18 @@ class JdbcOrderWorkbenchStoreTest {
         var page = store.details("tenant","self","order:payment:read","receipts",from,until,0,20);
         assertThat(page.total()).isEqualTo(2); assertThat(page.amount()).isEqualByComparingTo("70");
     }
-    @Test void paidOrderCountsOnBusinessReceiptDateWithoutFinanceVerificationButPartialStatusNeverCounts() {
+    @Test void pendingCashIsVisibleButOnlyConfirmedCashCanSettleAPaidOrder() {
         order(21,"tenant","self","allowed","COMPLETED","2026-09-01T00:00:00Z",222,222);
         receipt(70,21,"2026-11-30T03:00:00Z",222,"RECEIVED");
-        jdbc.execute("DROP VIEW order_verified_payment_v");
+        assertThat(store.details("tenant","self","order:payment:read","receipts",from,until,0,20).amount()).isEqualByComparingTo("222");
+        assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isZero();
+        jdbc.update("UPDATE order_payment_record SET payment_status_code='CHECKED' WHERE id=70");
         assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isEqualByComparingTo("222");
         jdbc.update("UPDATE order_sales_order SET payment_status_code='PARTIAL_PAID' WHERE id=21");
         assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isZero();
     }
     @Test void reductionDefersBothContributionsWithoutChangingCashOrCountingSurplus() {
-        receipt(1,1,"2026-11-04T00:00:00Z",40,"RECEIVED");
+        receipt(1,1,"2026-11-04T00:00:00Z",40,"CHECKED");
         receipt(2,1,"2026-11-05T00:00:00Z",60,"CHECKED");
         receipt(3,1,"2026-11-06T00:00:00Z",50,"CHECKED");
         jdbc.update("UPDATE order_sales_order SET settlement_not_before=? WHERE id=1", Timestamp.from(until));
@@ -99,22 +103,22 @@ class JdbcOrderWorkbenchStoreTest {
                 .isEqualByComparingTo("150");
     }
     @Test void fullPaymentCountsConfirmedCollectorContributionOnceInSettlementMonth() {
-        receipt(1,2,"2026-10-10T00:00:00Z",150,"RECEIVED");
+        receipt(1,2,"2026-10-10T00:00:00Z",150,"CHECKED");
         receipt(2,2,"2026-10-31T16:00:00Z",50,"CHECKED");
-        receipt(3,2,"2026-11-04T00:00:00Z",20,"RECEIVED");
-        receipt(4,1,"2026-11-02T00:00:00Z",40,"RECEIVED");
+        receipt(3,2,"2026-11-04T00:00:00Z",20,"CHECKED");
+        receipt(4,1,"2026-11-02T00:00:00Z",40,"CHECKED");
         receipt(5,1,"2026-11-03T00:00:00Z",60,"CHECKED");
         // Later order ownership changes do not transfer confirmed receipt contributions.
         jdbc.update("UPDATE order_sales_order SET owner_employee_code='other' WHERE id=2");
         jdbc.update("INSERT INTO order_attribution_snapshot VALUES('tenant',2,'self','FROZEN')");
-        for (int id : List.of(3,4,5,6,7)) receipt(10+id,id,"2026-11-05T00:00:00Z",999,"RECEIVED");
+        for (int id : List.of(3,4,5,6,7)) receipt(10+id,id,"2026-11-05T00:00:00Z",999,"CHECKED");
         order(8,"tenant","self","allowed","SUBMITTED","2026-10-02T00:00:00Z",100,0);
-        receipt(20,8,"2026-10-30T00:00:00Z",100,"RECEIVED");
-        receipt(21,8,"2026-11-02T00:00:00Z",20,"RECEIVED");
+        receipt(20,8,"2026-10-30T00:00:00Z",100,"CHECKED");
+        receipt(21,8,"2026-11-02T00:00:00Z",20,"CHECKED");
         order(9,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",100,50);
-        receipt(22,9,"2026-11-02T00:00:00Z",50,"RECEIVED");
+        receipt(22,9,"2026-11-02T00:00:00Z",50,"CHECKED");
         receipt(23,9,"2026-11-03T00:00:00Z",50,"CANCELLED");
-        receipt(24,9,"2026-11-30T16:00:00Z",50,"RECEIVED");
+        receipt(24,9,"2026-11-30T16:00:00Z",50,"CHECKED");
         var page = store.details("tenant","self","order:payment:read","performance",from,until,0,1);
         assertThat(page.total()).isEqualTo(2); assertThat(page.amount()).isEqualByComparingTo("300");
         assertThat(page.items()).extracting(r -> r.orderId()).containsExactly("1");
@@ -123,7 +127,7 @@ class JdbcOrderWorkbenchStoreTest {
         assertThat(next.items().getFirst().amount()).isEqualByComparingTo("200");
     }
     @Test void refundsAndUnconfirmedAttributionCannotBecomeAConfirmedAchievementTotal() {
-        receipt(1,1,"2026-11-02T00:00:00Z",100,"RECEIVED");
+        receipt(1,1,"2026-11-02T00:00:00Z",100,"CHECKED");
         jdbc.update("INSERT INTO order_refund_record VALUES('tenant',1,20,?,'CONFIRMED',0)",Timestamp.from(Instant.parse("2026-11-03T00:00:00Z")));
         var page = store.details("tenant","self","order:payment:read","performance",from,until,0,20);
         assertThat(page.amount()).isNull();
@@ -133,13 +137,13 @@ class JdbcOrderWorkbenchStoreTest {
         assertThat(store.details("tenant","self","order:payment:read","performance",from,until,0,20).amount()).isNull();
     }
     @Test void refundBeforeFinalReceiptDelaysFullSettlementAndZeroValueOrdersDoNotCount() {
-        receipt(1,1,"2026-11-02T00:00:00Z",50,"RECEIVED");
+        receipt(1,1,"2026-11-02T00:00:00Z",50,"CHECKED");
         jdbc.update("INSERT INTO order_refund_record VALUES('tenant',1,20,?,'CONFIRMED',0)",Timestamp.from(Instant.parse("2026-11-03T00:00:00Z")));
-        receipt(2,1,"2026-11-04T00:00:00Z",50,"RECEIVED");
+        receipt(2,1,"2026-11-04T00:00:00Z",50,"CHECKED");
         order(8,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",0,0);
-        receipt(3,8,"2026-11-04T00:00:00Z",10,"RECEIVED");
+        receipt(3,8,"2026-11-04T00:00:00Z",10,"CHECKED");
         assertThat(store.details("tenant","self","order:payment:read","performance",from,until,0,20).total()).isZero();
-        receipt(4,1,"2026-11-05T00:00:00Z",20,"RECEIVED");
+        receipt(4,1,"2026-11-05T00:00:00Z",20,"CHECKED");
         var page = store.details("tenant","self","order:payment:read","performance",from,until,0,20);
         assertThat(page.total()).isEqualTo(1);
         assertThat(page.items().getFirst().occurredAt()).isEqualTo(Instant.parse("2026-11-05T00:00:00Z"));
@@ -185,11 +189,11 @@ class JdbcOrderWorkbenchStoreTest {
             assertThat(summary.pendingAmount()).isEqualByComparingTo("1099");
             assertThat(store.details("tenant","self","order:read","orders",from,until,0,20).total()).isEqualTo(2);
             assertThat(store.summary("tenant","other","order:read",from,until).orderCount()).isZero();
-            receipt(1,1,"2026-11-02T00:00:00Z",100,"RECEIVED");
+            receipt(1,1,"2026-11-02T00:00:00Z",100,"CHECKED");
             assertThat(store.details("tenant","self","order:payment:read","receipts",from,until,0,20).amount()).isEqualByComparingTo("100");
             assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isEqualByComparingTo("100");
             assertThat(store.details("tenant","other","order:read","orders",from,until,0,20).items()).isEmpty();
-            receipt(50,3,"2026-11-02T00:00:00Z",999,"RECEIVED");
+            receipt(50,3,"2026-11-02T00:00:00Z",999,"CHECKED");
             jdbc.update("UPDATE order_payment_record SET payment_owner_code='self' WHERE id=50");
             cacheVersion++;
             assertThat(store.performanceTotals("tenant","self","order:payment:read",from,until).amount()).isEqualByComparingTo("1099");
@@ -259,9 +263,9 @@ class JdbcOrderWorkbenchStoreTest {
 
     @Test void sharedCollectorsReceiveOnlyTheirContributionInSettlementMonthNotOrderOrReceiptMonth() {
         order(20,"tenant","seller","allowed","COMPLETED","2026-09-01T00:00:00Z",1000,0);
-        receipt(60,20,"2026-10-15T00:00:00Z",300,"RECEIVED");
+        receipt(60,20,"2026-10-15T00:00:00Z",300,"CHECKED");
         receipt(61,20,"2026-11-05T00:00:00Z",700,"CHECKED");
-        receipt(62,20,"2026-11-05T00:00:00Z",100,"RECEIVED");
+        receipt(62,20,"2026-11-05T00:00:00Z",100,"CHECKED");
         receipt(63,20,"2026-10-01T00:00:00Z",1000,"CANCELLED");
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='self' WHERE id=60");
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='collector-b' WHERE id IN (61,62)");
@@ -318,7 +322,7 @@ class JdbcOrderWorkbenchStoreTest {
         assertThatThrownBy(() -> store.summary("tenant","self","order:read",from,until)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
     }
     @Test void performanceAggregateExecutesOneCteAndKeepsUnknownAmountAcrossCacheSerialization() {
-        enableCache(); receipt(1,1,"2026-11-02T00:00:00Z",100,"RECEIVED");
+        enableCache(); receipt(1,1,"2026-11-02T00:00:00Z",100,"CHECKED");
         clearInvocations(jdbc);
         var total = store.performanceTotals("tenant","self","order:payment:read",from,until);
         assertThat(total.total()).isEqualTo(1); assertThat(total.amount()).isEqualByComparingTo("100");

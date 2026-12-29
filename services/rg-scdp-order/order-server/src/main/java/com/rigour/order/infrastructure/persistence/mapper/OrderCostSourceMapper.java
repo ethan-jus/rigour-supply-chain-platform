@@ -152,17 +152,15 @@ WITH scoped AS (
   <when test="employee != null and employee != ''">COALESCE(scope_attr.employee_code,o.owner_employee_code)=#{employee}</when>
   <otherwise>COALESCE(scope_attr.region_code,o.region_code)=#{city}</otherwise>
  </choose>
-), running AS (
- SELECT p.order_id,p.allocation_effective_at payment_time,p.id,
- SUM(p.paid_amount) OVER(PARTITION BY p.tenant_id,p.order_id ORDER BY p.allocation_effective_at,p.id ROWS UNBOUNDED PRECEDING) cumulative
- FROM order_verified_payment_v p JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
- WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
+), confirmed AS (
+ SELECT p.order_id,SUM(p.paid_amount) AS amount FROM order_verified_payment_v p
+ WHERE p.tenant_id=#{tenant} AND p.payment_status_code='CHECKED' AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
+ GROUP BY p.order_id
 ), paid AS (
- SELECT r.order_id,MIN(GREATEST(r.payment_time,COALESCE(o.settlement_not_before,r.payment_time))) fully_paid_time FROM running r JOIN scoped o ON o.id=r.order_id
- WHERE o.payable_amount&gt;0 AND (o.settlement_not_before IS NULL OR o.settlement_not_before&lt;#{until})
- AND r.cumulative-COALESCE((SELECT SUM(f.refund_amount) FROM order_refund_record f
- WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0 AND f.refund_status_code='CONFIRMED'
- AND f.refund_time&lt;=r.payment_time),0)&gt;=o.payable_amount GROUP BY r.order_id
+ SELECT c.order_id, MIN(c.settled_at) AS fully_paid_time
+ FROM order_sales_settlement_contribution_v c
+ WHERE c.tenant_id=#{tenant} AND c.settled_at&lt;#{until}
+ GROUP BY c.order_id
 ), refunds AS (
  SELECT f.order_id,SUM(f.refund_amount) amount,MAX(f.refund_time) last_time FROM order_refund_record f
  JOIN scoped o ON o.tenant_id=f.tenant_id AND o.id=f.order_id
@@ -175,7 +173,7 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
  l.product_id productId,l.product_variant_id productVariantId,l.product_name_snapshot productName,l.unit_code unitCode,
  DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) orderDate,l.quantity,l.line_amount lineAmount,
  SUM(l.line_amount) OVER(PARTITION BY o.id) orderLineTotal,o.payable_amount orderAmount,
- COALESCE((SELECT MAX(r.cumulative) FROM running r WHERE r.order_id=o.id),0) paidAmount,
+ COALESCE((SELECT amount FROM confirmed WHERE order_id=o.id),0) paidAmount,
  DATE(CONVERT_TZ(paid.fully_paid_time,'+00:00','+08:00')) fullyPaidDate,COALESCE(refunds.amount,0) refundedAmount,
  DATE(CONVERT_TZ(refunds.last_time,'+00:00','+08:00')) lastRefundDate,
  CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING') THEN 'ATTRIBUTION_PENDING'
@@ -212,7 +210,7 @@ ORDER BY o.id,l.id LIMIT #{limit}
         return queryPayrollLines(tenant, employee, city, null, null, null, until, 20001);
     }
 
-    // 保留候选订单的全部已核销回款，才能确定首次结清整单的回款。
+    // 与 BI、工作台共用已核销贡献视图。每单每人一行，分批查询不能影响其他人的份额。
     // 人员编码使用参数比较，兼容不同安装批次的字段排序规则。待核对归属按订单一次归集。
     // MySQL 复用已核销回款的物化结果，避免两处分别展开到账和核销视图。
     @Select(
@@ -252,54 +250,25 @@ WITH requested AS (
     LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
     WHERE o.deleted=0 AND o.order_date&lt;#{until}
       AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount&gt;0
-), payments AS (
-    SELECT p.tenant_id,p.order_id,p.id,p.payment_no,p.paid_amount,p.actual_cash_at,
-           p.payment_owner_code AS raw_owner_code,
-           NULLIF(TRIM(p.payment_owner_code),'') AS owner_code,
-           NULLIF(TRIM(p.payment_owner_name),'') AS owner_name,
-           NULLIF(TRIM(p.payment_owner_evidence),'') AS owner_evidence,
-           GREATEST(p.allocation_effective_at,p.actual_cash_at) AS payment_time
-    FROM order_verified_payment_v p
-    JOIN scoped o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
-    WHERE p.tenant_id=#{tenant} AND p.allocation_effective_at&lt;#{until} AND p.actual_cash_at&lt;#{until}
-), running AS (
-    SELECT /*+ NO_MERGE(p) */ p.*,SUM(p.paid_amount) OVER (
-        PARTITION BY p.tenant_id,p.order_id ORDER BY p.payment_time,p.id ROWS UNBOUNDED PRECEDING
-    ) AS cumulative
-    FROM payments p
-), crossings AS (
-    SELECT r.*,GREATEST(r.payment_time,COALESCE(o.settlement_not_before,r.payment_time)) AS settled_at,
-           ROW_NUMBER() OVER (PARTITION BY r.tenant_id,r.order_id ORDER BY r.payment_time,r.id) AS settlement_rank
-    FROM running r
-    JOIN scoped o ON o.tenant_id=r.tenant_id AND o.id=r.order_id
-    WHERE r.cumulative-COALESCE((
-        SELECT SUM(f.refund_amount)
-        FROM order_refund_record f
-        WHERE f.tenant_id=o.tenant_id AND f.order_id=o.id AND f.deleted=0
-          AND f.refund_status_code='CONFIRMED' AND f.refund_time&lt;=r.payment_time
-    ),0)&gt;=o.payable_amount
+), credited AS (
+    SELECT c.*,
+           SUM(c.contribution) OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code) AS share_amount,
+           ROW_NUMBER() OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code ORDER BY c.seq DESC) AS payer_rank
+    FROM order_sales_settlement_contribution_v c
+    WHERE c.tenant_id=#{tenant} AND c.settled_at&gt;=#{from} AND c.settled_at&lt;#{until}
+), payers AS (
+    SELECT * FROM credited WHERE payer_rank=1 AND
+     ((owner_pending=0 AND share_amount&gt;0) OR (owner_pending=1 AND owner_code IS NULL))
 ), settled AS (
-    SELECT * FROM crossings WHERE settlement_rank=1 AND settled_at&gt;=#{from} AND settled_at&lt;#{until}
+    SELECT x.*, SUM(share_amount) OVER (PARTITION BY tenant_id,order_id ORDER BY owner_code ROWS UNBOUNDED PRECEDING) AS through_share
+    FROM payers x
 ), requested_activity AS (
-    SELECT /*+ NO_MERGE(p) */ c.order_id,e.slot,
-           MAX(CASE WHEN
-           <foreach collection="employees" item="code" index="slot" separator=" OR ">
-               (e.slot=#{slot} AND p.raw_owner_code=#{code})
-           </foreach>
-           THEN 1 ELSE 0 END) AS verified_owner,
-           MAX(CASE WHEN
-               (p.payment_time&lt;c.payment_time OR (p.payment_time=c.payment_time AND p.id&lt;c.id))
-               AND <foreach collection="employees" item="code" index="slot" open="(" separator=" OR " close=")">
-                   (e.slot=#{slot} AND p.owner_code=#{code})
-               </foreach>
-               THEN 1 ELSE 0 END) AS prior_owner
-    FROM settled c
-    JOIN payments p ON p.tenant_id=c.tenant_id AND p.order_id=c.order_id
-    JOIN requested e ON
+    SELECT c.order_id,e.slot,1 AS verified_owner,1 AS prior_owner
+    FROM credited c JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
-        (e.slot=#{slot} AND (p.raw_owner_code=#{code} OR p.owner_code=#{code}))
+        (e.slot=#{slot} AND c.raw_owner_code=#{code})
     </foreach>
-    WHERE c.owner_code IS NULL OR c.owner_evidence IS NULL OR c.raw_owner_code&lt;&gt;c.owner_code
+    WHERE c.owner_pending=1
     GROUP BY c.order_id,e.slot
 )
 SELECT o.id AS orderId,o.order_no AS orderNo,
@@ -310,7 +279,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        p.owner_evidence AS paymentOwnerEvidence,
        DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) AS fullyPaidDate,
        DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) AS actualCashDate,
-       o.payable_amount AS orderAmount,
+       p.share_amount AS orderAmount,o.payable_amount AS wholeAmount,p.through_share AS throughShare,
        COALESCE((
            SELECT SUM(f.refund_amount)
            FROM order_refund_record f
@@ -337,9 +306,9 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        o.order_city_code AS orderCityCode,TRIM(e.employee_code) AS requestedEmployeeCode,
        DATE(CONVERT_TZ(o.order_date,'+00:00','+08:00')) AS orderDate,
        CASE WHEN o.unverified_payroll_original_owner=0 THEN o.original_department_id END AS originalDepartmentId,
-       p.cumulative AS verifiedPaidAmount,o.order_date AS orderAtUtc,
+       p.verified_total AS verifiedPaidAmount,o.order_date AS orderAtUtc,
        CASE WHEN o.unverified_payroll_original_owner=1 THEN o.original_employee_code END AS bookedEmployeeCode,
-       CASE WHEN o.settlement_not_before IS NULL OR p.payment_time&gt;=o.settlement_not_before THEN '正常回款结清'
+       CASE WHEN o.settlement_not_before IS NULL OR p.closing_time&gt;=o.settlement_not_before THEN '正常回款结清'
             WHEN ret.order_id IS NULL THEN '其他调整结清'
             WHEN ret.review_flag=0 AND ret.return_count=1 AND ret.return_amount=o.settlement_reduction_amount
               AND DATE(CONVERT_TZ(ret.returned_at,'+00:00','+08:00'))=DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00'))
@@ -405,6 +374,8 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             LocalDate fullyPaidDate,
             LocalDate actualCashDate,
             BigDecimal orderAmount,
+            BigDecimal wholeAmount,
+            BigDecimal throughShare,
             BigDecimal refundedAmount,
             String qualityStatus,
             String orderCityCode,

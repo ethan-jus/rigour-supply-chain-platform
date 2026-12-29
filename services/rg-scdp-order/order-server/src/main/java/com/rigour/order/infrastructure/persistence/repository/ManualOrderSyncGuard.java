@@ -46,8 +46,22 @@ final class ManualOrderSyncGuard {
                     + " WHERE s.tenant_id=? AND s.connector_id=? AND s.source_no=? AND s.group_id=m.group_id)",
                     Long.class, tenant, tenant, connector.toString(), source));
         }
-        var matched = protectedOrders.stream().filter(p -> sources.contains(p.get("source_no"))
-                || orders.contains(((Number) p.get("order_id")).longValue())).toList();
+        // FR 是收款凭证级保护。同一订单的其他回款和新凭证不继承作废记录的保护。
+        var receiptKeys = new HashSet<String>();
+        if (receiptNo != null) receiptKeys.add(receiptNo);
+        if (paymentNo != null) {
+            receiptKeys.addAll(jdbc.queryForList("""
+                    SELECT COALESCE(NULLIF(p.source_document_no,''),p.source_record_id)
+                    FROM order_payment_record p JOIN order_payment_voucher_source v
+                      ON v.payment_id=p.id AND p.tenant_id=?
+                    WHERE v.tenant_id=? AND v.connector_id=? AND v.source_payment_no=?
+                    """, String.class, tenant, tenant, connector.toString(), paymentNo));
+        }
+        var matched = protectedOrders.stream().filter(p -> {
+            String key = (String) p.get("source_no");
+            if (key.startsWith("FR.")) return receiptKeys.contains(key);
+            return sources.contains(key) || orders.contains(((Number) p.get("order_id")).longValue());
+        }).toList();
         if (matched.isEmpty()) return null;
         String sourceKey = paymentNo != null ? paymentNo : receiptNo != null ? receiptNo : sourceNo;
         String payload = JSON.writeValueAsString(command);

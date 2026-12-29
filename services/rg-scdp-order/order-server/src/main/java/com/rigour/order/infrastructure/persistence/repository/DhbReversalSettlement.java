@@ -78,7 +78,7 @@ final class DhbReversalSettlement {
         Object customer=order.get("customer_id");
         if (customer==null || !customer.equals(s.get("customer_id"))
                 || !same(amount(order,"payable_amount"),e.payable())
-                || count("SELECT COUNT(*) FROM order_manual_sync_protection WHERE tenant_id=? AND connector_id=? AND (order_id=? OR source_no=?)",tenant,c,id,n)>0
+                || count("SELECT COUNT(*) FROM order_manual_sync_protection WHERE tenant_id=? AND connector_id=? AND ((order_id=? AND source_no NOT LIKE 'FR.%') OR source_no=?)",tenant,c,id,n)>0
                 || count("SELECT COUNT(*) FROM order_refund_record WHERE tenant_id=? AND order_id=? AND deleted=0",tenant,id)>0
                 || count("SELECT COUNT(*) FROM order_sync_product_allocation WHERE tenant_id=? AND order_id=?",tenant,id)>0) return REVIEW;
 

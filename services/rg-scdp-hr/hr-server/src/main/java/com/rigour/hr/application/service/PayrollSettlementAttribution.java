@@ -102,7 +102,7 @@ public class PayrollSettlementAttribution {
             String order = Objects.toString(row.orderNo(), "未知订单");
             if ("PAYMENT_OWNER_PENDING".equals(row.qualityStatus())
                     || !hasText(row.paymentOwnerCode()) || !hasText(row.paymentOwnerEvidence())) {
-                String message = "首次收齐尾款的收款记录缺少回款人归属依据";
+                String message = "结清前的收款记录缺少回款人归属依据";
                 issues.add(order + "：" + message);
                 orderIssues.add(orderIssue(row, "CLOSING_PAYER_UNVERIFIED", message));
                 complete = false;

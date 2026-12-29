@@ -59,7 +59,7 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     @Override @Transactional(readOnly = true)
     public Totals performanceTotals(String tenant, String employee, String action, Instant from, Instant until) {
         var scope = scopes.paymentPredicate(action, "o.", "p.");
-        return queryCache.read(tenant, "workbench-settled-performance-v2", List.of(employee, action, scope, from, until), 10,
+        return queryCache.read(tenant, "workbench-settled-performance-v3", List.of(employee, action, scope, from, until), 10,
                 new tools.jackson.core.type.TypeReference<Totals>() {}, () -> {
                     var page = performance(tenant, employee, scope, from, until, 0, 0);
                     return new Totals(page.total(), page.amount());
