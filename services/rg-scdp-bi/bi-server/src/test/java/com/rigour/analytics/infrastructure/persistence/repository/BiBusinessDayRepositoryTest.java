@@ -35,7 +35,10 @@ class BiBusinessDayRepositoryTest {
         jdbc.execute("CREATE TABLE bi_sales_order_fact (tenant_id VARCHAR(64), order_date DATETIME(6), payable_amount DECIMAL(24,6), paid_amount DECIMAL(24,6), deleted INT, order_status_code VARCHAR(32))");
         jdbc.execute("ALTER TABLE bi_sales_order_fact ADD (owner_staff_code VARCHAR(64) DEFAULT 'E1', owner_staff_name VARCHAR(64) DEFAULT '销售', region_code VARCHAR(64) DEFAULT 'BJ', region_name VARCHAR(64) DEFAULT '北京', unpaid_amount DECIMAL(24,6) DEFAULT 0, customer_id BIGINT DEFAULT 1)");
         jdbc.execute("ALTER TABLE bi_sales_order_fact ADD (order_id BIGINT, payment_due_date DATETIME(6), source_updated_time DATETIME(6))");
-        jdbc.execute("CREATE TABLE bi_sales_payment_fact (tenant_id VARCHAR(64), payment_time DATETIME(6), paid_amount DECIMAL(24,6), deleted INT)");
+        jdbc.execute("CREATE TABLE bi_sales_payment_fact (tenant_id VARCHAR(64), payment_id BIGINT, payment_time DATETIME(6), paid_amount DECIMAL(24,6), deleted INT)");
+        jdbc.execute("CREATE ALIAS IF NOT EXISTS UNHEX FOR '" + SalesDashboardRepositoryTest.class.getName() + ".unhex'");
+        jdbc.execute("CREATE TABLE bi_cash_application(tenant_id VARCHAR(64), id BIGINT, cash_key CHAR(32), PRIMARY KEY(tenant_id,id))");
+        jdbc.execute("CREATE TABLE bi_cash_receipt(tenant_id VARCHAR(64), id BINARY(16), cash_at DATETIME(6), PRIMARY KEY(tenant_id,id))");
         jdbc.execute("CREATE TABLE bi_city_cost_record (tenant_id VARCHAR(64), cost_date DATETIME(6), cost_amount DECIMAL(24,6), budget_amount DECIMAL(24,6), deleted INT)");
         add("T", "2026-08-31T15:59:59.999999", "1.11");
         add("T", "2026-08-31T16:00:00", "2.22");
@@ -64,6 +67,18 @@ class BiBusinessDayRepositoryTest {
         assertThat(rows).extracting(row -> row.get("period")).containsExactly("2026-08-31", "2026-09-01", "2026-09-02");
         assertThat(rows.stream().map(row -> (BigDecimal) row.get("value")).reduce(BigDecimal.ZERO, BigDecimal::add))
                 .isEqualByComparingTo("16.65");
+    }
+
+    @Test void collectionTrendMovesOnlyTheMatchedReceiptAcrossBusinessMidnight() {
+        String key = "000000000000000000000000000000ab";
+        jdbc.update("UPDATE bi_sales_payment_fact SET payment_id=7 WHERE tenant_id='T' AND paid_amount=1.11");
+        jdbc.update("INSERT INTO bi_cash_application VALUES ('T',7,?),('OTHER',7,?)", key, key);
+        jdbc.update("INSERT INTO bi_cash_receipt VALUES ('T',UNHEX(?),?),('OTHER',UNHEX(?),?)",
+                key, LocalDateTime.parse("2026-08-31T16:00:00"), key, LocalDateTime.parse("2026-09-01T12:00:00"));
+        var rows = query("collectionTrend", "2026-08-31T15:59:59.999999", "2026-09-01T16:00:00");
+        assertThat(rows).extracting(row -> row.get("period")).containsExactly("2026-09-01", "2026-09-02");
+        assertThat((BigDecimal) rows.getFirst().get("value")).isEqualByComparingTo("11.10");
+        assertThat((BigDecimal) rows.getLast().get("value")).isEqualByComparingTo("5.55");
     }
 
     @Test void salesMonthlyPerformanceUsesTheSameOrderDatesAsDailyTrend() {
@@ -218,7 +233,7 @@ class BiBusinessDayRepositoryTest {
         var time = LocalDateTime.parse(date);
         var value = new BigDecimal(amount);
         jdbc.update("INSERT INTO bi_sales_order_fact (tenant_id,order_date,payable_amount,paid_amount,deleted,order_status_code) VALUES (?,?,?,?,0,'COMPLETED')", tenant, time, value, value);
-        jdbc.update("INSERT INTO bi_sales_payment_fact VALUES (?,?,?,0)", tenant, time, value);
+        jdbc.update("INSERT INTO bi_sales_payment_fact (tenant_id,payment_time,paid_amount,deleted) VALUES (?,?,?,0)", tenant, time, value);
         jdbc.update("INSERT INTO bi_city_cost_record VALUES (?,?,?,?,0)", tenant, time, value, value);
     }
 
@@ -234,8 +249,9 @@ class BiBusinessDayRepositoryTest {
         for (String key : List.of("regionCode", "ownerStaffCode", "customerTypeCode", "sourceSystemCode")) parameters.put(key, null);
         parameters.putAll(filters);
         var bound = configuration.getMappedStatement(SupplyDashboardQueryMapper.class.getName() + "." + method).getBoundSql(parameters);
-        // Only adapt MySQL date functions; preserve the actual branches, filters, sums and sort.
-        String sql = bound.getSql().replace("DATE_FORMAT(", "FORMATDATETIME(")
+        // Adapt MySQL collation and date functions, preserving joins, filters, sums and sort.
+        String sql = bound.getSql().replace(" COLLATE utf8mb4_general_ci", "")
+                .replace("DATE_FORMAT(", "FORMATDATETIME(")
                 .replace("'%Y-%m-%d'", "'yyyy-MM-dd'").replace("'%Y-%m'", "'yyyy-MM'")
                 .replace("DATEDIFF(TIMESTAMPADD(HOUR, 8, ?), TIMESTAMPADD(HOUR, 8, o.payment_due_date))",
                         "DATEDIFF('DAY', TIMESTAMPADD(HOUR, 8, o.payment_due_date), TIMESTAMPADD(HOUR, 8, CAST(? AS TIMESTAMP)))");
