@@ -1811,11 +1811,10 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
         long orderId = num(rows.getFirst(), "order_id");
         if (rows.stream().anyMatch(p -> num(p, "order_id") != orderId || num(p, "customer_id") != customer)) return false;
         // 实际回款时间是业绩归属依据；已确认后来源改期必须进入差异核实。
-        if (old.get("occurred_at") != null && !instant(old.get("occurred_at")).isBefore(HistorySyncRules.CUTOVER)
+        if (old.get("occurred_at") != null
                 && rows.stream().anyMatch(p -> p.get("payment_owner_evidence") != null
                     && Objects.equals(instant(p.get("payment_time")), instant(old.get("occurred_at")))
-                    && !Objects.equals(instant(p.get("payment_time")), HistorySyncRules.businessDate(
-                        "DINGHUOBAO", c.occurredAt(), instant(p.get("payment_time")))))) return false;
+                    && !Objects.equals(instant(p.get("payment_time")), c.occurredAt()))) return false;
         boolean cancelled = "CANCELLED".equals(c.status());
         var o = cancelled ? one("SELECT * FROM order_sales_order WHERE tenant_id=? AND id=? FOR UPDATE", t, orderId)
                 : order(t, orderId);
@@ -1842,10 +1841,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
             // 凭证校准后的日期已不同于上次来源日期，确认状态或来源重录不能覆盖该业务日期。
             boolean correctedDate = old.get("occurred_at") != null && row.get("payment_time") != null
                     && !Objects.equals(instant(row.get("payment_time")), instant(old.get("occurred_at")));
-            Object paymentTime = correctedDate || (old.get("occurred_at") != null
-                    && instant(old.get("occurred_at")).isBefore(HistorySyncRules.CUTOVER))
-                    ? row.get("payment_time") : ts(HistorySyncRules.businessDate(
-                            "DINGHUOBAO", c.occurredAt(), instant(row.get("payment_time"))));
+            Object paymentTime = correctedDate ? row.get("payment_time") : ts(c.occurredAt());
             jdbc.update("UPDATE order_payment_record SET paid_amount=?,payment_time=?,payment_status_code=?,deleted=?,"
                     + "revision=revision+1,updated_by='SYSTEM',updated_time=? WHERE tenant_id=? AND id=?",
                     cancelled ? money(row, "paid_amount") : part, paymentTime,
@@ -2089,7 +2085,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 o.get("customer_name_snapshot"),
                 receipt.get("employee_code"),
                 receipt.get("employee_name"),
-                ts(HistorySyncRules.businessDate("DINGHUOBAO", instant(receipt.get("occurred_at")), null)),
+                ts(instant(receipt.get("occurred_at"))),
                 a.amount(),
                 "历史关联组核销：" + c.evidence(),
                 "SYSTEM",

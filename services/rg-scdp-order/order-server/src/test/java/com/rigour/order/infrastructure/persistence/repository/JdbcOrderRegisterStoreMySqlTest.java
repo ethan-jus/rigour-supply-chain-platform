@@ -60,7 +60,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         var ds = new DriverManagerDataSource(url, MYSQL.getUsername(), MYSQL.getPassword());
         Flyway.configure()
                 .dataSource(ds)
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration", "classpath:db/bootstrap")
                 .load()
                 .migrate();
         jdbc = new JdbcTemplate(ds);
@@ -447,7 +447,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         try(var context=org.mockito.Mockito.mockStatic(com.rigour.shared.context.AuthorizationContext.class)) {
             context.when(com.rigour.shared.context.AuthorizationContext::requireCurrent).thenReturn(actor);
             var history=org.mockito.Mockito.mock(OrderRegisterDepartmentWriter.class);
-            org.mockito.Mockito.when(history.assignmentAt(tenant,"LI",Instant.parse("2026-09-02T00:00:00Z")))
+            org.mockito.Mockito.when(history.paymentAssignment(tenant,"LI",Instant.parse("2026-09-02T00:00:00Z")))
                     .thenReturn(new com.rigour.order.application.port.out.HrEmployeeDisplayClient.Assignment(99,12,"杭州二部"));
             var resolver=new PaymentOwnerResolver(jdbc,owners,history);
             // 查询暂失败时不能用旧订单业务员替代新的回款人。
