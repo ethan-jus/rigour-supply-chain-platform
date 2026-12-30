@@ -62,8 +62,11 @@ class HrPayrollSalaryTemplateMySqlTest {
         var upgraded = Flyway.configure().dataSource(dataSource)
                 .locations("classpath:db/migration", "classpath:db/bootstrap").load();
 
-        assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(1);
-        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("32");
+        // 校验 V31 升级时确实执行薪资模板迁移，同时覆盖后续迁移对已确认工资的保护。
+        var pending = upgraded.info().pending();
+        assertThat(pending[0].getVersion().getVersion()).isEqualTo("32");
+        assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(pending.length);
+        assertThat(upgraded.info().pending()).isEmpty();
         upgraded.validate();
         assertThat(jdbc.queryForObject("""
                 SELECT employee_name FROM hr_employee WHERE tenant_id=? AND employee_code='SENTINEL'
