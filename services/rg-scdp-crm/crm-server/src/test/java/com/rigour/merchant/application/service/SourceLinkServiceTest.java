@@ -53,6 +53,18 @@ class SourceLinkServiceTest {
     }
     @AfterEach void close() { TestAuthorizationContext.clear(); }
 
+    @Test void nationalLookupDoesNotGrantPilotOrCrossTenantWrites() {
+        flags.add(tenant+"/ALL/DINGHUOBAO/lookup");
+        assertThat(service.capabilities()).isEqualTo(new SourceLinkService.Capabilities(false,false,true));
+        service.lookup("OLD",null,null);
+        verify(orders).history("__LINKED__");
+        assertThatThrownBy(service::generate).isInstanceOf(AuthorizationDeniedException.class);
+        assertThatThrownBy(() -> service.decide(decision,false)).isInstanceOf(AuthorizationDeniedException.class);
+        signIn(Set.of(LIBRARY,LEDGER));
+        assertThatThrownBy(() -> service.lookup("OLD",null,null)).isInstanceOf(AuthorizationDeniedException.class);
+        verify(links,never()).decide(anyList(),any(),anyList());
+    }
+
     @Test void defaultOffAndOtherCitiesAreNotConnected() {
         flags.add(tenant + "/610400/" + SOURCE + "/read");
         assertThat(service.capabilities().enabled()).isFalse();

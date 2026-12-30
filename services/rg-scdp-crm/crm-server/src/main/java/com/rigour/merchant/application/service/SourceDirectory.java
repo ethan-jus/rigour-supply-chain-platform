@@ -28,6 +28,16 @@ public class SourceDirectory {
         return sources && flags.contains(tenant + "/" + CITY + "/DINGHUOBAO/" + action);
     }
 
+    boolean national(String tenant) {
+        return sources && flags.contains(tenant + "/ALL/DINGHUOBAO/lookup");
+    }
+
+    List<History> linkedHistory(String tenant) {
+        if (!national(tenant)) return history(tenant);
+        if (!AuthorizationContext.hasPermission(LEDGER)) return List.of();
+        return Objects.requireNonNull(orders.history("__LINKED__"));
+    }
+
     List<History> history(String tenant) {
         if (!AuthorizationContext.hasPermission(LEDGER)) return List.of();
         return Objects.requireNonNull(orders.history(links.region(tenant)));
@@ -35,8 +45,8 @@ public class SourceDirectory {
 
     StoreSources sources(StoreScope scope, String id) {
         String tenant = scope.access().tenantId();
-        if (!enabled(tenant, "read")) return new StoreSources(id, "NOT_CONNECTED");
-        var items = links.sources(tenant, id, history(tenant));
+        if (!national(tenant) && !enabled(tenant, "read")) return new StoreSources(id, "NOT_CONNECTED");
+        var items = links.sources(tenant, id, linkedHistory(tenant));
         return new StoreSources(id, items.isEmpty() ? "CONFIRMED_EMPTY" : "CONNECTED", items);
     }
 }

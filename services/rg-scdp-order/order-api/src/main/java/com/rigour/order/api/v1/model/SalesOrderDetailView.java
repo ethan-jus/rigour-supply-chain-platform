@@ -51,11 +51,70 @@ public record SalesOrderDetailView(
         Instant updatedTime,
         List<String> paymentVoucherKeys,
         List<FundDocumentAttachmentView> paymentAttachments,
-        List<SalesOrderLineView> lines) {
+        List<SalesOrderLineView> lines,
+        String storeId,
+        String storeName) {
     public SalesOrderDetailView {
         paymentVoucherKeys = paymentVoucherKeys == null ? List.of() : List.copyOf(paymentVoucherKeys);
         paymentAttachments = paymentAttachments == null ? List.of() : List.copyOf(paymentAttachments);
         lines = lines == null ? List.of() : List.copyOf(lines);
+    }
+
+    public SalesOrderDetailView(
+        Long id,
+        String orderNo,
+        String sourceSystemCode,
+        String sourceOrderNo,
+        String sourceStatusCode,
+        String sourceCreatorId,
+        String sourceCreatorStaffCode,
+        String sourceCreatorName,
+        String dataQualityStatusCode,
+        String dataQualityMessage,
+        Long customerId,
+        String customerCodeSnapshot,
+        String customerNameSnapshot,
+        String contactNameSnapshot,
+        String contactPhoneSnapshot,
+        String regionCode,
+        String regionName,
+        String ownerSalesUserId,
+        String ownerSalesName,
+        String ownerEmployeeCode,
+        String ownerEmployeeNameSnapshot,
+        Instant orderDate,
+        Instant paymentTime,
+        Instant shipmentTime,
+        String shipmentStatusCode,
+        String orderStatusCode,
+        String orderTypeCode,
+        String paymentMethodCode,
+        String paymentStatusCode,
+        String outboundStatusCode,
+        BigDecimal totalQuantity,
+        BigDecimal originalAmount,
+        BigDecimal discountRate,
+        BigDecimal discountAmount,
+        BigDecimal payableAmount,
+        BigDecimal paidAmount,
+        BigDecimal unpaidAmount,
+        String remark,
+        Integer revision,
+        String createdBy,
+        Instant createdTime,
+        String updatedBy,
+        Instant updatedTime,
+        List<String> paymentVoucherKeys,
+        List<FundDocumentAttachmentView> paymentAttachments,
+        List<SalesOrderLineView> lines) {
+        this(id, orderNo, sourceSystemCode, sourceOrderNo, sourceStatusCode, sourceCreatorId,
+                sourceCreatorStaffCode, sourceCreatorName, dataQualityStatusCode, dataQualityMessage, customerId, customerCodeSnapshot,
+                customerNameSnapshot, contactNameSnapshot, contactPhoneSnapshot, regionCode, regionName, ownerSalesUserId,
+                ownerSalesName, ownerEmployeeCode, ownerEmployeeNameSnapshot, orderDate, paymentTime, shipmentTime,
+                shipmentStatusCode, orderStatusCode, orderTypeCode, paymentMethodCode, paymentStatusCode, outboundStatusCode,
+                totalQuantity, originalAmount, discountRate, discountAmount, payableAmount, paidAmount,
+                unpaidAmount, remark, revision, createdBy, createdTime, updatedBy,
+                updatedTime, paymentVoucherKeys, paymentAttachments, lines, null, null);
     }
 
     public SalesOrderDetailView(Long id, String orderNo, String sourceSystemCode, String sourceOrderNo,

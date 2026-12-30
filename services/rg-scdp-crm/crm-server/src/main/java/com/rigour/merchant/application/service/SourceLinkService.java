@@ -47,7 +47,19 @@ public class SourceLinkService {
                 && AuthorizationContext.hasPermission(CORRECT);
     }
 
-    public record Capabilities(boolean enabled, boolean generate) {}
+    private List<StoreScope> lookupScopes() {
+        var caller = AuthorizationContext.requireCurrent();
+        if (caller.tenantId() == null || !directory.national(caller.tenantId().toString()))
+            return scopes(List.of(LIBRARY, SOURCE_READ));
+        if (!"TENANT".equals(caller.principalScope()) || caller.userId() == null
+                || !AuthorizationContext.hasPermission(LIBRARY) || !AuthorizationContext.hasPermission(SOURCE_READ))
+            throw new AuthorizationDeniedException(SOURCE_READ);
+        return PersonLinkService.readScopes(pools,List.of(LIBRARY,SOURCE_READ));
+    }
+
+    public record Capabilities(boolean enabled, boolean generate, boolean linked) {
+        public Capabilities(boolean enabled, boolean generate) { this(enabled,generate,enabled); }
+    }
     private boolean generator(List<StoreScope> access) {
         return directory.enabled(access.getFirst().access().tenantId(), "generate")
                 && AuthorizationContext.hasPermission(LEDGER) && access.stream().allMatch(StoreScope::unrestricted);
@@ -55,7 +67,11 @@ public class SourceLinkService {
 
     public Capabilities capabilities() {
         try {
-            var access = scopes(List.of(LIBRARY, SOURCE_READ));
+            var access = lookupScopes();
+            if (directory.national(access.getFirst().access().tenantId())) {
+                try { access = scopes(List.of(LIBRARY, SOURCE_READ)); }
+                catch (AuthorizationDeniedException disabled) { return new Capabilities(false,false,true); }
+            }
             if (generator(access) && WRITE.stream().allMatch(AuthorizationContext::hasPermission)) {
                 try { return new Capabilities(true, generator(scopes(WRITE))); }
                 catch (AuthorizationDeniedException denied) { return new Capabilities(true,false); }
@@ -134,9 +150,9 @@ public class SourceLinkService {
         require(customers == null || !customers.isEmpty() && customers.size() <= 200
                 && customers.stream().allMatch(SourceLinkService::validId));
         if (customers != null) AuthorizationContext.requirePermission("crm:customer:read");
-        var access = scopes(List.of(LIBRARY, SOURCE_READ));
+        var access = lookupScopes();
         var tenant = access.getFirst().access().tenantId();
         return links.lookup(access, code, sourceCode, customers == null ? Set.of() : Set.copyOf(customers),
-                code == null ? List.of() : directory.history(tenant));
+                code == null ? List.of() : directory.linkedHistory(tenant));
     }
 }

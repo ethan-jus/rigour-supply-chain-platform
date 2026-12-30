@@ -61,7 +61,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
             JOIN crm_store_master s ON s.tenant_id=l.tenant_id AND s.id=l.store_id
             JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                 AND q.admin_area_code=s.admin_area_code AND q.admin_area_version=s.admin_area_version
-            WHERE l.tenant_id=? AND l.status='ACTIVE' AND q.city_code='610100'
+            WHERE l.tenant_id=? AND l.status='ACTIVE' AND (l.match_source_id IS NULL OR q.city_code='610100')
                 AND s.record_status='ACTIVE' AND q.record_status='ACTIVE' AND q.pool_type IN ('PUBLIC','PRIVATE')
                 AND
             """ + VALID_SOURCE;
@@ -70,7 +70,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
         return db.query("""
                 SELECT l.store_id,l.effective_from,l.effective_to,l.branch_key
                 """ + ACTIVE + """
-                AND l.binding_id=UUID_TO_BIN(?) AND l.effective_from<=? AND l.effective_to>?
+                AND q.city_code='610100' AND l.binding_id=UUID_TO_BIN(?) AND l.effective_from<=? AND l.effective_to>?
                 AND (l.branch_key='' OR ?='' OR l.branch_key=?)
                 """, (r,i) -> new StoreMatcher.Link(r.getLong(1),r.getLong(2),r.getLong(3),true,
                         r.getString(4).isEmpty() || r.getString(4).equals(ref.branch())),
@@ -330,7 +330,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
         var before = db.queryForList("""
                 SELECT a.after_value FROM crm_source_store_change a
                 JOIN crm_source_store_link l ON l.tenant_id=a.tenant_id AND l.id=a.link_id AND l.revision=a.revision
-                WHERE a.tenant_id=? AND a.link_id=? AND a.revision=1 AND l.status='ACTIVE'
+                WHERE a.tenant_id=? AND a.link_id=? AND a.revision=1 AND l.status='ACTIVE' AND l.match_source_id IS NOT NULL
                 AND l.binding_id=UUID_TO_BIN(?) AND l.store_id=? AND l.customer_id=?
                 FOR UPDATE
                 """,String.class,tenant,id,source.binding(),command.storeId(),source.customerId());

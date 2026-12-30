@@ -143,6 +143,9 @@ public class JdbcStoreFactStore implements StoreFactStore {
     }
     @Override @Transactional
     public void acceptOrder(StoreOrderResult r,Instant now) {
+        if (r.ownershipId()==null || r.ownershipId().isBlank() || r.requestId()==null || r.requestId().isBlank()
+                || r.submissionStatus()==null)
+            throw new StateConflictException("缺少门店授权凭据，不能写入成交事实");
         queryCache.changed(r.tenantId());
         lock(r.tenantId(),r.storeId());
         var owners=jdbc.queryForList("SELECT owner_employee_id FROM crm_store_ownership WHERE tenant_id=? AND id=? AND store_id=?",r.tenantId(),r.ownershipId(),r.storeId());

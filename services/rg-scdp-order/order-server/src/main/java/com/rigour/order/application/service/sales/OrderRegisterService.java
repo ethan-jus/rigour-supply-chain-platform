@@ -125,8 +125,7 @@ public class OrderRegisterService {
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
         var result = store.orders(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
-        return withInvoiceStatuses(
-                actor, withRegionNames(actor, result));
+        return withStores(actor, withInvoiceStatuses(actor, withRegionNames(actor, result)), OrderRegisterOrderView::id);
     }
 
     /** 同字段多值取并集，商品和规格必须命中同一明细；兼容旧版单规格参数。 */
@@ -233,7 +232,17 @@ public class OrderRegisterService {
                         filterProductIds(productIds),
                         text(paymentStatusCode, 64, "paymentStatusCode"), hasDiscount, sortBy, sortDirection, null, productVariantIds, paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"));
         var result = store.lines(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
-        return withRegionNames(actor, result);
+        return withStores(actor, withRegionNames(actor, result), OrderRegisterLineView::orderId);
+    }
+
+    // The only ids sent to the projection are from this caller's authorised, paginated results.
+    private <T> OrderRegisterPage<T> withStores(CallerIdentity actor, OrderRegisterPage<T> page,
+                                                java.util.function.Function<T,Long> orderId) {
+        if (page.items().isEmpty() || RegisterPage.snapshot()!=null) return page;
+        var ids = page.items().stream().map(orderId).filter(java.util.Objects::nonNull).distinct().toList();
+        var links = store.linkedStores(actor.tenantId().toString(),ids);
+        if (links==null || links.isEmpty()) return page;
+        return new OrderRegisterPage<>(page.total(),page.begin(),page.step(),page.items(),page.totals(),page.coverage(),links);
     }
 
     public OrderRegisterPage<OrderRegisterPaymentView> payments(
@@ -294,9 +303,9 @@ public class OrderRegisterService {
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);
         var page = withAttachmentViews(actor, withRegionNames(actor, result));
         var numbers = store.voucherTransactionNos(actor.tenantId().toString(), page.items().stream().map(OrderRegisterPaymentView::id).filter(java.util.Objects::nonNull).toList());
-        return new OrderRegisterPage<>(page.total(), page.begin(), page.step(),
+        return withStores(actor, new OrderRegisterPage<>(page.total(), page.begin(), page.step(),
                 page.items().stream().map(item -> item.withVoucherTransactionNos(item.id()==null?List.of():numbers.getOrDefault(item.id(), List.of()))).toList(),
-                page.totals(), page.coverage());
+                page.totals(), page.coverage()), OrderRegisterPaymentView::orderId);
     }
 
     public com.rigour.order.api.v1.model.OrderRegisterModels.MonthlyPerformanceReport monthlyPerformance(

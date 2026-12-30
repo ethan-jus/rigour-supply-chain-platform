@@ -110,6 +110,49 @@ class JdbcStoreRehearsalTest {
         } finally { TestAuthorizationContext.clear(); }
     }
 
+    @Test void nationalMappingPreservesTransactionsAndDoesNotEmitCrmFacts() throws Exception {
+        String t=tenant.toString(), other=UUID.randomUUID().toString(), link=UUID.randomUUID().toString();
+        long id=db.queryForObject("SELECT id FROM order_sales_order WHERE tenant_id=? AND order_no='N1'",Long.class,t);
+        String columns="customer_id,customer_code_snapshot,owner_employee_code,region_code,order_status_code,"
+                +"payable_amount,paid_amount,unpaid_amount,revision,updated_time,crm_fact_revision";
+        String check="SELECT "+columns+" FROM order_sales_order WHERE tenant_id=? AND id=?";
+        var before=db.queryForMap(check,t,id);
+        db.update("""
+                INSERT INTO order_customer_store_link
+                VALUES(?,1,?,UUID(),9007199254740995,'新店',0,253402300799999,'ACTIVE'),
+                      (?,1,UUID(),UUID(),2,'外企',0,253402300799999,'ACTIVE')
+                """,t,link,other);
+        var config=new org.apache.ibatis.session.Configuration(new org.apache.ibatis.mapping.Environment(
+                "test",new org.apache.ibatis.transaction.jdbc.JdbcTransactionFactory(),db.getDataSource()));
+        var type=com.rigour.order.infrastructure.persistence.mapper.InternalSalesOrderMapper.class;
+        config.addMapper(type);
+        var factory=new org.apache.ibatis.session.SqlSessionFactoryBuilder().build(config);
+        var outbox=new JdbcStoreOrderOutbox(db,new tools.jackson.databind.ObjectMapper(),java.time.Clock.systemUTC());
+        try(var session=factory.openSession(true)) {
+            var mapper=session.getMapper(type);
+            assertThat(mapper.resolveStore(other,id)).isZero();
+            assertThat(mapper.resolveStore(t,id)).isOne();
+            mapper.resolveStore(t,id);
+            outbox.enqueue(t,id);
+            outbox.expirePending();
+            assertThat(db.queryForMap(check,t,id)).isEqualTo(before);
+            var linked=new JdbcOrderRegisterStore(db,mock(OrderDataScope.class)).linkedStores(t,List.of(id));
+            assertThat(linked.get(Long.toString(id)).storeId()).isEqualTo("9007199254740995");
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM order_crm_result_outbox WHERE tenant_id=?",Integer.class,t)).isZero();
+            assertThat(db.queryForObject("SELECT store_link_id FROM order_sales_order WHERE tenant_id=? AND id=?",
+                    String.class,t,id)).isEqualTo(link);
+            db.update("UPDATE order_sales_order SET customer_id=2 WHERE tenant_id=? AND id=?",t,id);
+            mapper.resolveStore(t,id);
+            assertThat(db.queryForObject("SELECT store_id FROM order_sales_order WHERE tenant_id=? AND id=?",
+                    Long.class,t,id)).isNull();
+            db.update("UPDATE order_sales_order SET customer_id=1,store_id=7,ownership_id=8,store_request_id='request',"
+                    +"store_submission_status='AUTHORIZED' WHERE tenant_id=? AND id=?",t,id);
+            assertThat(mapper.resolveStore(t,id)).isZero();
+            outbox.enqueue(t,id);
+            assertThat(db.queryForObject("SELECT COUNT(*) FROM order_crm_result_outbox WHERE tenant_id=?",Integer.class,t)).isOne();
+        }
+    }
+
     @Test void independentGroupsAndTwoDepartmentBasesInReadOnlyTransaction() {
         var result = report("ALL");
         assertThat(result.buckets()).containsExactlyInAnyOrderEntriesOf(Map.of(

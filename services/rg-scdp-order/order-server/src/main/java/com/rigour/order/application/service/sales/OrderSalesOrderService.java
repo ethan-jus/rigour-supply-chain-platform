@@ -1029,7 +1029,7 @@ public final class OrderSalesOrderService {
                 detail.updatedTime(),
                 voucherKeys,
                 paymentAttachments,
-                detail.lines());
+                detail.lines(),detail.storeId(),detail.storeName());
     }
 
     private List<FundDocumentAttachmentView> paymentAttachmentViews(

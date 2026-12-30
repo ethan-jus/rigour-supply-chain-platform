@@ -188,6 +188,7 @@ public class MybatisPlusSalesOrderRepository
         InternalSalesOrderEntity entity = orderEntity(tenantId, orderNo, command, actorId, now);
         try {
             getBaseMapper().insert(entity);
+            getBaseMapper().resolveStore(tenantId, entity.getId());
             insertLines(tenantId, entity.getId(), command.lines(), actorId, now);
             attribution.prepare(
                     tenantId, entity.getId(), "SUBMITTED".equals(command.orderStatusCode()), true);
@@ -209,7 +210,7 @@ public class MybatisPlusSalesOrderRepository
         attribution.requireNoExecution(tenantId, id);
         scopes.requireOrder(tenantId, id, "order:update");
         InternalSalesOrderEntity existing = requireDraft(tenantId, id);
-        if (existing.getStoreId() != null) throw conflict("门店提交中的订单禁止编辑，请取消后重新建单");
+        if (existing.usesStoreAuthorization()) throw conflict("门店提交中的订单禁止编辑，请取消后重新建单");
         LocalDateTime now = now();
         int updated =
                 getBaseMapper()
@@ -326,6 +327,7 @@ public class MybatisPlusSalesOrderRepository
                                                 existing.getOrderStatusCode())
                                         .eq(InternalSalesOrderEntity::getDeleted, 0));
         if (updated != 1) throw conflict("销售订单已被其他人修改，请刷新后重试");
+        getBaseMapper().resolveStore(tenantId, id);
         crmOutbox.enqueue(tenantId,id);
         logicDeleteLines(tenantId, id, actorId, now);
         insertLines(tenantId, id, command.lines(), actorId, now);
@@ -513,6 +515,7 @@ public class MybatisPlusSalesOrderRepository
                                                 command.revision())
                                         .eq(InternalSalesOrderEntity::getDeleted, 0));
         if (updated != 1) throw conflict("销售订单已被其他人修改，请刷新后重试");
+        getBaseMapper().resolveStore(tenantId, id);
         crmOutbox.enqueue(tenantId,id);
         if (!command.lines().isEmpty() || lines(tenantId, id).isEmpty()) {
             logicDeleteLines(tenantId, id, actorId, now);
@@ -666,7 +669,7 @@ public class MybatisPlusSalesOrderRepository
                 .eq(InternalSalesOrderEntity::getTenantId, tenantId)
                 .eq(InternalSalesOrderEntity::getId, id).last("FOR UPDATE"));
         InternalSalesOrderEntity existing = requireDraft(tenantId, id);
-        if (existing.getStoreId() != null) {
+        if (existing.usesStoreAuthorization()) {
             var actor = com.rigour.shared.context.AuthorizationContext.requireCurrent();
             if (!"AUTHORIZED".equals(existing.getStoreSubmissionStatus())
                     || existing.getStoreAuthorizationExpiresAt() == null
@@ -683,10 +686,10 @@ public class MybatisPlusSalesOrderRepository
                         .update(
                                 null,
                                 Wrappers.<InternalSalesOrderEntity>lambdaUpdate()
-                                        .set(existing.getStoreId() != null, InternalSalesOrderEntity::getStoreSubmissionStatus, "COMPLETED")
-                                        .set(existing.getStoreId() != null, InternalSalesOrderEntity::getStoreEffectiveAt, existing.getStoreAuthorizedAt())
-                                        .eq(existing.getStoreId() != null, InternalSalesOrderEntity::getStoreSubmissionStatus, "AUTHORIZED")
-                                        .gt(existing.getStoreId() != null, InternalSalesOrderEntity::getStoreAuthorizationExpiresAt, now)
+                                        .set(existing.usesStoreAuthorization(), InternalSalesOrderEntity::getStoreSubmissionStatus, "COMPLETED")
+                                        .set(existing.usesStoreAuthorization(), InternalSalesOrderEntity::getStoreEffectiveAt, existing.getStoreAuthorizedAt())
+                                        .eq(existing.usesStoreAuthorization(), InternalSalesOrderEntity::getStoreSubmissionStatus, "AUTHORIZED")
+                                        .gt(existing.usesStoreAuthorization(), InternalSalesOrderEntity::getStoreAuthorizationExpiresAt, now)
                                         .set(
                                                 InternalSalesOrderEntity::getOrderStatusCode,
                                                 SalesOrderStatus.SUBMITTED.code())
@@ -1275,7 +1278,9 @@ public class MybatisPlusSalesOrderRepository
                 instant(entity.getUpdatedTime()),
                 parseStrings(entity.getPaymentVoucherKeysJson()),
                 List.of(),
-                lines);
+                lines,
+                entity.getStoreId()==null ? null : entity.getStoreId().toString(),
+                entity.getStoreNameSnapshot());
     }
 
     private static SalesOrderLineView line(InternalSalesOrderLineEntity entity) {

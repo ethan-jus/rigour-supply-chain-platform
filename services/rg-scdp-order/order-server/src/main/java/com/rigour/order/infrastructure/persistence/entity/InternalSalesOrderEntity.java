@@ -9,6 +9,13 @@ import java.time.LocalDateTime;
 /** 自研销售订单头实体，对应 `order_sales_order`。 */
 @TableName("order_sales_order")
 public class InternalSalesOrderEntity {
+    private String storeNameSnapshot;
+    public String getStoreNameSnapshot() { return storeNameSnapshot; }
+    public void setStoreNameSnapshot(String value) { storeNameSnapshot=value; }
+    private String storeLinkId;
+    public String getStoreLinkId() { return storeLinkId; }
+    public void setStoreLinkId(String value) { storeLinkId=value; }
+    public boolean usesStoreAuthorization() { return storeId != null && storeLinkId == null; }
     private Long storeId;
     public Long getStoreId() { return storeId; }
     public void setStoreId(Long value) { storeId=value; }

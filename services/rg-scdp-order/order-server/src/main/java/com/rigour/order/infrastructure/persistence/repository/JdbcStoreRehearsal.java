@@ -43,7 +43,13 @@ public class JdbcStoreRehearsal implements StoreRehearsal {
 
     public List<History> history(String tenant, String region) {
         var args = new ArrayList<Object>();
-        String filter = where(tenant,region,scope.registerPredicate(RegisterPage.ORDERS),args);
+        var allowed = scope.registerPredicate(RegisterPage.ORDERS);
+        String filter;
+        if ("__LINKED__".equals(region)) {
+            args.add(tenant);
+            args.addAll(allowed.args());
+            filter=" WHERE o.tenant_id=? AND o.store_link_id IS NOT NULL AND (" + allowed.sql() + ")";
+        } else filter=where(tenant,region,allowed,args);
         return db.query("SELECT o.customer_id,o.customer_code_snapshot,o.order_date " + FROM + filter
                 + " AND o.deleted=0 AND o.customer_code_snapshot IS NOT NULL AND o.order_date IS NOT NULL AND o.customer_id IS NOT NULL",
                 (r,i) -> new History(r.getString(1),r.getString(2),time(r)),args.toArray());

@@ -20,7 +20,7 @@ public class JdbcCustomerOrderStore implements CustomerOrderStore {
   if(unpaid)from+=" AND o.unpaid_amount>0";
   var totals=jdbc.queryForObject("SELECT COUNT(*) total,COALESCE(SUM(o.payable_amount),0) amount,COALESCE(SUM(o.unpaid_amount),0) unpaid"+from,(r,n)->new CustomerOrders(r.getLong("total"),r.getBigDecimal("amount"),r.getBigDecimal("unpaid"),List.of()),args.toArray());
   args.add(size);args.add(begin);
-  var rows=jdbc.query("SELECT o.id,o.order_no,o.customer_name_snapshot,o.order_date,"+(unpaid?"o.unpaid_amount":"o.payable_amount")+" amount,o.payment_status_code"+from+" ORDER BY o.order_date DESC,o.id DESC LIMIT ? OFFSET ?",(r,n)->new Row(r.getString("id"),r.getString("id"),r.getString("order_no"),r.getString("customer_name_snapshot"),r.getTimestamp("order_date")==null?null:r.getTimestamp("order_date").toInstant(),r.getBigDecimal("amount"),r.getString("payment_status_code")),args.toArray());
+  var rows=jdbc.query("SELECT o.id,o.order_no,COALESCE(o.store_name_snapshot,o.customer_name_snapshot) customer_name_snapshot,o.order_date,"+(unpaid?"o.unpaid_amount":"o.payable_amount")+" amount,o.payment_status_code"+from+" ORDER BY o.order_date DESC,o.id DESC LIMIT ? OFFSET ?",(r,n)->new Row(r.getString("id"),r.getString("id"),r.getString("order_no"),r.getString("customer_name_snapshot"),r.getTimestamp("order_date")==null?null:r.getTimestamp("order_date").toInstant(),r.getBigDecimal("amount"),r.getString("payment_status_code")),args.toArray());
   return new CustomerOrders(totals.total(),totals.amount(),totals.unpaid(),rows);
  }
 }

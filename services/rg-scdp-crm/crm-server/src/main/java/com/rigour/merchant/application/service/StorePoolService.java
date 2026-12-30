@@ -233,7 +233,7 @@ public class StorePoolService {
         if(!profileEnabled || !sourcesEnabled || !"ALL".equals(view))throw new AuthorizationDeniedException("store-not-visible");
         id(id);
         var read = new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read");
-        return read.read(scope -> directory == null || !scope.ancestry(read.areaCode()).stream()
+        return read.read(scope -> directory == null || !directory.national(scope.access().tenantId()) && !scope.ancestry(read.areaCode()).stream()
                 .anyMatch(node -> "610100".equals(node.code())) ? new StoreSources(id,"NOT_CONNECTED")
                 : directory.sources(scope,id));
     }

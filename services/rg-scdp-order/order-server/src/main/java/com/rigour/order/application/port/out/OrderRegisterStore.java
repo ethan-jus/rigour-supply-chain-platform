@@ -16,6 +16,9 @@ import java.util.Set;
 
 /** 订单登记读取与订单号映射仓储端口；读取复用既有业务表，不得新建平行业务表。 */
 public interface OrderRegisterStore {
+    default Map<String,com.rigour.order.api.v1.model.OrderRegisterModels.LinkedStore> linkedStores(
+            String tenant, java.util.List<Long> visibleOrders) { return Map.of(); }
+
     OrderRegisterPage<OrderRegisterOrderView> orders(
             String tenantId, int begin, int step, OrderCriteria criteria);
 
