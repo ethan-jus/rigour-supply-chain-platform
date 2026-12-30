@@ -47,6 +47,8 @@ class PayrollPerformanceReportFactsTest {
         var goal = new TargetSettingsModels.Target("2026-10", "SALES_OWNER", "E1", "测试", "YANGZHANGGUI_SALES_AMOUNT", new BigDecimal("150"), 1);
         var result = PayrollPerformanceReportFacts.enrich(r, report, employee, null, List.of(goal), List.of());
         assertThat(result.collectionTarget()).isEqualByComparingTo("5000");
+        assertThat(result.metrics()).filteredOn(m -> m.code().equals("SALES_AMOUNT"))
+                .singleElement().satisfies(m -> assertThat(m.evidence()).contains("业绩所属月份", "原销售"));
         assertThat(result.metrics()).noneMatch(m -> Set.of("CONTACTED_STORE_COUNT", "ORDERED_STORE_COUNT").contains(m.code()));
         assertThat(result.metrics()).filteredOn(m -> m.code().equals("YANGZHANGGUI_SALES_AMOUNT")).singleElement().satisfies(m -> {
             assertThat(m.actual()).isNull(); assertThat(m.target()).isEqualByComparingTo("150");
@@ -88,11 +90,13 @@ class PayrollPerformanceReportFactsTest {
                 });
     }
 
-    @Test void managerExportKeepsSavedManagedSalesAndItsWeightInsteadOfPersonalSales() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER"})
+    void managerExportKeepsSavedManagedSalesAndItsWeightInsteadOfPersonalSales(String role) {
         var node = (ObjectNode)json.valueToTree(row());
         var scheme = (ObjectNode)node.get("calculation").get("scheme");
         var definition = (ObjectNode)scheme.get("scheme").get("definition");
-        definition.put("role", "CITY_MANAGER");
+        definition.put("role", role);
         definition.put("performanceMode", "MANAGER");
         definition.set("manager", json.valueToTree(new PayrollManagerPolicy(
                 List.of(new PayrollMetricDefinition("city-sales", "销售总额", "ORDER_SALES",
@@ -103,7 +107,7 @@ class PayrollPerformanceReportFactsTest {
         scheme.set("metrics", json.valueToTree(List.of(saved)));
         var r = json.treeToValue(node, PayrollDetailView.class);
         var employee = new PayrollEmployeeView("E1", "测试", 1L, "北京", "北京",
-                LocalDate.of(2026, 1, 1), null, "CITY_MANAGER");
+                LocalDate.of(2026, 1, 1), null, role);
         var personal = new TargetSettingsModels.Target("2026-10", "SALES_OWNER", "E1", "测试",
                 "SALES_AMOUNT", new BigDecimal("999"), 1);
         var report = HrPayrollPerformanceExportService.summarize(r, List.of(), Map.of(), Map.of(), null, null);

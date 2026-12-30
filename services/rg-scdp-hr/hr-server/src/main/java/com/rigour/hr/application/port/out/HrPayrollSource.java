@@ -22,7 +22,7 @@ public interface HrPayrollSource {
 
     default List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView> cityCollections(
             String tenant, String city, LocalDate from, LocalDate to) {
-        throw new UnsupportedOperationException("城市到账来源尚未接入");
+        throw new UnsupportedOperationException("城市结清来源尚未接入");
     }
 
     default com.rigour.settings.api.v1.model.StatutoryCalendarView statutoryCalendar(

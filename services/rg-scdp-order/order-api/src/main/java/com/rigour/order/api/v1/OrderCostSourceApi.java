@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 public interface OrderCostSourceApi {
-    @GetMapping("/api/v1/orders/cost-sources/city-collections")
+    @GetMapping("/api/v1/orders/cost-sources/city-settlements")
     ApiResponse<List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView>> cityCollections(
             @RequestParam String cityCode,
             @RequestParam LocalDate from,

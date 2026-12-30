@@ -27,7 +27,7 @@ public class SalesPayrollBoardService {
             publications;
     private static final String READ = "hr:payroll:read", SELF = "hr:payroll:self";
     private static final Set<String> LOCKED = Set.of("CONFIRMED", "PAID");
-    private static final Set<String> SALES = Set.of("SALES", "CITY_MANAGER", "TRAINEE_MANAGER");
+    private static final Set<String> MANAGER_ROLES = Set.of("CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER");
 
     public SalesPayrollBoardService(
             HrPayrollStore store,
@@ -115,8 +115,8 @@ public class SalesPayrollBoardService {
         if (row != null && LOCKED.contains(row.statusCode()))
             return employee(period, row, person, List.of());
         var code = row == null ? person.employeeCode() : row.employeeCode();
-        if ("SALES".equals(payrollRole(row, person == null ? null : person.payrollCategory()))
-                && settlementAttribution.applies(period))
+        // 看板个人结清业绩与报表的个人回款一致。管理岗的管辖城市绩效另取工资快照中的指标。
+        if (settlementAttribution.applies(period))
             return employee(
                     period,
                     row,
@@ -200,7 +200,11 @@ public class SalesPayrollBoardService {
 
     private static boolean sales(PayrollDetailView row, String currentCategory) {
         var role = payrollRole(row, currentCategory);
-        return role != null && SALES.contains(role);
+        return "SALES".equals(role) || managerRole(role);
+    }
+
+    static boolean managerRole(String role) {
+        return role != null && MANAGER_ROLES.contains(role);
     }
 
     static String payrollRole(PayrollDetailView row, String currentCategory) {
@@ -391,12 +395,7 @@ public class SalesPayrollBoardService {
                 row == null ? null : row.updatedTime(),
                 row == null ? null : row.id(),
                 row == null ? person.departmentName() : row.departmentName(),
-                c != null
-                                && c.scheme() != null
-                                && c.scheme().scheme() != null
-                                && c.scheme().scheme().definition() != null
-                        ? c.scheme().scheme().definition().role()
-                        : person != null ? person.payrollCategory() : null,
+                payrollRole(row, person == null ? null : person.payrollCategory()),
                 perf == null ? null : perf.collectionTarget(),
                 c != null && c.corrections() != null ? c.corrections() : List.of());
     }

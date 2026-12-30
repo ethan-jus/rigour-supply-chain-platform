@@ -146,7 +146,7 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
             String tenant, String city, LocalDate from, LocalDate to) {
         var uri =
                 UriComponentsBuilder.fromUriString(order)
-                        .path("/api/v1/orders/cost-sources/city-collections")
+                        .path("/api/v1/orders/cost-sources/city-settlements")
                         .queryParam("cityCode", city)
                         .queryParam("from", from)
                         .queryParam("to", to)
@@ -173,7 +173,7 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
                                                         com.rigour.order.api.v1.model
                                                                 .OrderCityCollectionSourceView>>>() {});
         if (response == null || !"OK".equals(response.code()) || response.data() == null)
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "城市到账依据暂不可用", List.of());
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "城市结清依据暂不可用", List.of());
         return response.data();
     }
 

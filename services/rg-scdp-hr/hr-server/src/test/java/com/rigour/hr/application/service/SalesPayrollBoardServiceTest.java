@@ -134,8 +134,9 @@ class SalesPayrollBoardServiceTest {
         assertThat(after.withPayment(new BigDecimal("5620")).status()).isEqualTo("PAID");
     }
 
-    @Test
-    void teamAwardsTheWholeOrderOnlyToTheClosingPaymentOwner() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SALES", "CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER"})
+    void personalReceiptsFollowSettlementMonthAndPaymentOwnerAcrossSalesRoles(String role) {
         var tenant = UUID.randomUUID();
         var user = UUID.randomUUID();
         var action = "hr:payroll:read";
@@ -148,12 +149,13 @@ class SalesPayrollBoardServiceTest {
         var attribution = new PayrollSettlementAttribution(source, store, month.toString());
         var closing = new OrderPayrollSettlementView(
                 "1", "SO-1", "A", "P-2", "RC-2", "B", "回款人乙", "MANUAL",
-                month.atDay(4), month.atDay(3), new BigDecimal("10000"), BigDecimal.ZERO,
+                month.atDay(4), month.minusMonths(1).atEndOfMonth(), new BigDecimal("10000"), BigDecimal.ZERO,
                 "COMPLETE", List.of());
         when(source.payrollSettlements(tenant.toString(), "B", month.atDay(1), month.atEndOfMonth()))
                 .thenReturn(List.of(closing));
         when(store.employees(tenant.toString(), action))
-                .thenReturn(List.of(salesperson("A"), salesperson("B")));
+                .thenReturn(List.of(salesperson("A"), new PayrollEmployeeView(
+                        "B", "回款人乙", 1L, "销售部", null, null, null, role)));
         var service = new SalesPayrollBoardService(
                 store, source, mock(SupplyAuthorizationClient.class),
                 mock(SalesStatementPublications.class), mock(HrAttendanceStore.class), attribution);
@@ -163,8 +165,11 @@ class SalesPayrollBoardServiceTest {
         assertThat(rows.getFirst().basis()).isZero();
         assertThat(rows.getFirst().orders()).isEmpty();
         assertThat(rows.getLast().basis()).isEqualByComparingTo("10000");
+        assertThat(rows.getLast().basisSource()).isEqualTo("SETTLEMENT_PAYMENT");
+        assertThat(rows.getLast().role()).isEqualTo(role);
         assertThat(rows.getLast().orders()).singleElement().satisfies(order -> {
             assertThat(order.orderNo()).isEqualTo("SO-1");
+            assertThat(order.settledOn()).isEqualTo(month.atDay(4));
             assertThat(order.settlementPaymentNo()).isEqualTo("RC-2");
             assertThat(order.paymentOwnerCode()).isEqualTo("B");
         });

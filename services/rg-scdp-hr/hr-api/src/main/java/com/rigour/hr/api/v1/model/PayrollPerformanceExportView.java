@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
-/** 销售按下单月，回款按首次整单付清月，提成沿用工资快照。 */
+/** 销售额归原销售，回款额按核算规则归属，均按订单业绩所属月份汇总。提成沿用工资快照。 */
 public record PayrollPerformanceExportView(
         String payrollId, int payrollRevision, String month, String employeeCode, String employeeName, String cityName,
         List<Category> categories, List<ClothSales> clothSales,
@@ -19,7 +19,7 @@ public record PayrollPerformanceExportView(
     public record CityPerformance(String cityCode, String cityName, List<Category> categories,
                                   BigDecimal salesAmount, BigDecimal collectionAmount, BigDecimal commission) {}
     public record CommissionCity(String sourceLineId, String cityCode, String cityName) {}
-    /** 金额按下单月；数量按首次整单付清月、订单原单位分别保存，不跨单位相加。 */
+    /** 销售金额与回款对应的数量按业绩所属月份统计，数量保留订单原单位，不跨单位相加。 */
     public record ClothSales(String code, String name, BigDecimal salesAmount, List<UnitQuantity> quantities) {}
     public record UnitQuantity(String unitCode, BigDecimal quantity) {}
     public record Summary(BigDecimal expectedDays, BigDecimal actualDays,

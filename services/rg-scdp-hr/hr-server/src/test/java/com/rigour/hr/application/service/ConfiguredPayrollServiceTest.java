@@ -705,7 +705,8 @@ class ConfiguredPayrollServiceTest {
         assertThat(result.settledOrders()).singleElement().satisfies(order -> {
             assertThat(order.paymentOwnerCode()).isEqualTo("B");
             assertThat(order.settlementPaymentId()).isEqualTo("tail");
-            assertThat(order.date()).isEqualTo(paid.fullyPaidDate());
+            assertThat(order.date()).isEqualTo(LocalDate.of(2026, 11, 3));
+            assertThat(order.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 31));
             assertThat(order.productLines()).hasSize(1);
         });
         assertThat(original.commission()).isZero();
@@ -821,7 +822,7 @@ class ConfiguredPayrollServiceTest {
             String paymentId, String owner, String evidence, String quality) {
         return new OrderPayrollSettlementView(
                 "O", "SO", "A", paymentId, "R-2", owner, owner, evidence,
-                LocalDate.of(2026, 11, 3), LocalDate.of(2026, 11, 2),
+                LocalDate.of(2026, 11, 3), LocalDate.of(2026, 10, 31),
                 new BigDecimal("10000"), BigDecimal.ZERO, quality,
                 List.of(new OrderPayrollSettlementView.ProductLine(
                         "L", 1L, 1L, "商品", "BOX", BigDecimal.ONE, new BigDecimal("10000"))),

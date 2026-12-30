@@ -74,6 +74,29 @@ class HttpHrPayrollSourceTest {
     }
 
     @Test
+    void cityPerformanceUsesSettlementRouteEvenWhenNoMoneyArrivedThisMonth() {
+        var tenant = UUID.randomUUID().toString();
+        var trust = new ContextTrustProperties();
+        trust.setKeysBase64(Map.of("v1", Base64.getEncoder().encodeToString(new byte[32])));
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var source = new HttpHrPayrollSource(builder, new TrustedContextSigner(trust), "https://sales.test", ORDER,
+                "https://erp.test", "https://settings.test", "https://crm.test");
+        server.expect(requestTo(ORDER + "/api/v1/orders/cost-sources/city-settlements?cityCode=HZ&from=" + FROM + "&to=" + TO))
+                .andExpect(header(RequestHeaders.TENANT_ID, tenant))
+                .andExpect(header(RequestHeaders.PERMISSIONS, "order:payroll:source-read"))
+                .andRespond(withSuccess("""
+                        {"code":"OK","data":[{"sourceId":"FULL:42","orderNo":"SO-1","cityCode":"HZ",
+                          "date":"2026-11-01","amount":500,"qualityStatus":"COMPLETE"}]}
+                        """, MediaType.APPLICATION_JSON));
+        assertThat(source.cityCollections(tenant, "HZ", FROM, TO)).singleElement().satisfies(row -> {
+            assertThat(row.date()).isEqualTo(FROM);
+            assertThat(row.amount()).isEqualByComparingTo("500");
+        });
+        server.verify();
+    }
+
+    @Test
     void signsBatchPostsAndRequiresAnExplicitResultForEveryEmployee() {
         var tenant = UUID.randomUUID().toString();
         var trust = new ContextTrustProperties();

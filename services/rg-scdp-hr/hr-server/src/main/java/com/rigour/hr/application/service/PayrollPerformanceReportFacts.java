@@ -20,7 +20,7 @@ final class PayrollPerformanceReportFacts {
         boolean confirmed = attendance != null && "CONFIRMED".equals(attendance.attendanceStatus());
         var entryDate = employee != null ? employee.entryDate() : confirmed ? attendance.entryDate() : null;
         var leaveDate = employee != null ? employee.leaveDate() : confirmed ? attendance.leaveDate() : null;
-        var manager = "CITY_MANAGER".equals(role) || "TRAINEE_CITY_MANAGER".equals(role)
+        var manager = SalesPayrollBoardService.managerRole(role)
                 || definition != null && "MANAGER".equals(definition.performanceMode());
         var issues = new LinkedHashSet<>(report.issues());
         if (employee == null && entryDate == null) issues.add("可见快照缺少入职日期，入职阶段待核定");
@@ -46,7 +46,7 @@ final class PayrollPerformanceReportFacts {
             String evidence = saved != null ? saved.evidence() : "";
             if (saved == null && !manager && "SALES_AMOUNT".equals(item.getKey())) {
                 actual = report.salesAmount();
-                evidence = personal == null ? "按本次导出的订单汇总" : "按本次导出的订单汇总；目标来自员工月度指标";
+                evidence = "按订单业绩所属月份汇总原销售的销售额" + (personal == null ? "" : "，目标来自员工月度指标");
             }
             metrics.add(new PayrollPerformanceExportView.Metric(item.getKey(), item.getValue(), actual, target,
                     saved != null ? saved.weight() : configured == null ? null : configured.weight(), evidence));

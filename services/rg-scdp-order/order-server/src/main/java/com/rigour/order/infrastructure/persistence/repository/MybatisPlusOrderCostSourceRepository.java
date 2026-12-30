@@ -63,7 +63,7 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
         if (rows.size() > 20000)
             throw new com.rigour.shared.core.exception.BusinessException(
                     com.rigour.shared.core.api.ErrorCode.BAD_REQUEST,
-                    "城市到账来源超过上限，请分期核对",
+                    "城市结清业绩来源超过上限，请分期核对",
                     List.of());
         return rows;
     }

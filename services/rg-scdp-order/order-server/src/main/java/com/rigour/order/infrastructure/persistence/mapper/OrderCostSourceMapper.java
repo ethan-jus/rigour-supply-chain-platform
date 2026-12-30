@@ -41,22 +41,34 @@ public interface OrderCostSourceMapper extends BaseMapper<InternalSalesOrderEnti
                  THEN 1 ELSE 0 END
             """;
 
+    // 城市整单和提成商品行共用订单归属及非现金核销检查，历史导入单仅在未建归属快照时回退。
+    String PAYROLL_ORDER_QUALITY = """
+            CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review
+                    WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING')
+                 THEN 'ATTRIBUTION_PENDING'
+                 WHEN EXISTS (SELECT 1 FROM order_financial_event e
+                    WHERE e.tenant_id=o.tenant_id AND e.order_id=o.id AND e.deleted=0
+                      AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND #{until}>e.effective_at)
+                 THEN 'NON_CASH_SETTLEMENT'
+                 WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
+                 WHEN NULLIF(o.source_system_code,'') IS NOT NULL
+                  AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
+                      WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
+                 THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END
+            """;
+
+    // 与订单台账取同一条整单结清事实。城市按调减后应收计一次，不依赖商品行或个人回款份额。
     @Select(
 """
-SELECT CONCAT('PAYMENT:',p.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
- DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) `date`,p.paid_amount amount,
- CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING') THEN 'ATTRIBUTION_PENDING'
-      WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
-      WHEN NULLIF(o.source_system_code,'') IS NOT NULL
-       AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
-           WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus
-FROM order_verified_payment_v p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+SELECT CONCAT('FULL:',o.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
+ DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) `date`,o.payable_amount amount,
+ """ + PAYROLL_ORDER_QUALITY + """
+ AS qualityStatus
+FROM order_sales_settlement_contribution_v p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
-WHERE p.tenant_id=#{tenant} AND COALESCE(a.region_code,o.region_code)=#{city} AND p.deleted=0 AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
- AND p.payment_status_code IN ('RECEIVED','CHECKED')
- AND p.actual_cash_at>=#{from} AND p.actual_cash_at<#{until}
+WHERE p.tenant_id=#{tenant} AND p.seq=1 AND COALESCE(a.region_code,o.region_code)=#{city}
+ AND p.settled_at>=#{from} AND p.settled_at<#{until}
 ORDER BY `date`,sourceId LIMIT 20001
 """)
     List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView> cityCollections(
@@ -176,14 +188,8 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
  COALESCE((SELECT amount FROM confirmed WHERE order_id=o.id),0) paidAmount,
  DATE(CONVERT_TZ(paid.fully_paid_time,'+00:00','+08:00')) fullyPaidDate,COALESCE(refunds.amount,0) refundedAmount,
  DATE(CONVERT_TZ(refunds.last_time,'+00:00','+08:00')) lastRefundDate,
- CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING') THEN 'ATTRIBUTION_PENDING'
-      WHEN EXISTS (SELECT 1 FROM order_financial_event e WHERE e.tenant_id=o.tenant_id AND e.order_id=o.id AND e.deleted=0 AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND e.effective_at&lt;#{until}) THEN 'NON_CASH_SETTLEMENT'
-      WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
-      WHEN NULLIF(o.source_system_code,'') IS NOT NULL
-       AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
-           WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus,o.order_date orderAtUtc
+ """ + PAYROLL_ORDER_QUALITY + """
+ AS qualityStatus,o.order_date orderAtUtc
 FROM scoped o JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
 LEFT JOIN paid ON paid.order_id=o.id LEFT JOIN refunds ON refunds.order_id=o.id

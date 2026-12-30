@@ -25,6 +25,8 @@ import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.*;
 
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.*;
 
 /** 使用真实 MySQL 迁移验证归属冻结、失败回滚、历史部门路径及多角色条件组合。 */
@@ -216,24 +218,50 @@ class OrderAttributionAndScopeIntegrationTest {
 
     @Test
     void partialCashOnlyQualifiesInMonthOfFirstVerifiedFullSettlement() {
-        jdbc.update("INSERT INTO order_sales_order(tenant_id,order_no,owner_employee_code,region_code,source_system_code,order_status_code,order_date,payable_amount) VALUES(?,'S-LOCAL','A','HZ','LOCAL','CONFIRMED','2026-09-05',6000)",tenant);
+        // 订单头统计已收和已核销款，结清业绩只认可已核销的 2,000 + 4,000。
+        jdbc.update("""
+                INSERT INTO order_sales_order(tenant_id,order_no,owner_employee_code,region_code,source_system_code,
+                    order_status_code,order_date,payable_amount,paid_amount,unpaid_amount,payment_status_code)
+                VALUES (?,'S-LOCAL','A','HZ','LOCAL','COMPLETED','2026-09-05',6000,10000,0,'PAID')
+                """,tenant);
         long id=jdbc.queryForObject("SELECT id FROM order_sales_order WHERE tenant_id=? AND order_no='S-LOCAL'",Long.class,tenant);
         jdbc.update("INSERT INTO order_sales_order_line(tenant_id,order_id,line_no,line_amount) VALUES(?,?,1,3500),(?,?,2,2500)",tenant,id,tenant,id);
         jdbc.update("INSERT INTO order_payment_record(tenant_id,payment_no,order_id,payment_time,paid_amount,payment_status_code) VALUES(?,'R1',?,'2026-09-15',2000,'CHECKED'),(?,'R3',?,'2026-10-12',4000,'CHECKED'),(?,'UNVERIFIED',?,'2026-09-20',4000,'RECEIVED')",tenant,id,tenant,id,tenant,id);
-        var sept=payrollSource.payrollLines(tenant,"A",null,java.time.LocalDateTime.parse("2026-09-30T16:00:00"));
+        var septemberStart = LocalDateTime.parse("2026-08-31T16:00:00");
+        var octoberStart = LocalDateTime.parse("2026-09-30T16:00:00");
+        var novemberStart = LocalDateTime.parse("2026-10-31T16:00:00");
+        var decemberStart = LocalDateTime.parse("2026-11-30T16:00:00");
+        var sept=payrollSource.payrollLines(tenant,"A",null,octoberStart);
         assertThat(sept).hasSize(2).allSatisfy(line->{assertThat(line.fullyPaidDate()).isNull();assertThat(line.paidAmount()).isEqualByComparingTo("2000");});
-        var oct=payrollSource.payrollLines(tenant,"A",null,java.time.LocalDateTime.parse("2026-10-31T16:00:00"));
-        assertThat(oct).allSatisfy(line->{assertThat(line.fullyPaidDate()).isEqualTo(java.time.LocalDate.of(2026,10,12));assertThat(line.orderAmount()).isEqualByComparingTo("6000");assertThat(line.qualityStatus()).isEqualTo("COMPLETE");});
-        var nov=payrollSource.payrollLines(tenant,"A",null,java.time.LocalDateTime.parse("2026-11-30T16:00:00"));
-        assertThat(nov).noneMatch(line->line.fullyPaidDate().getMonthValue()==11);
+        assertThat(payrollSource.cityCollections(tenant, "HZ", septemberStart, octoberStart)).isEmpty();
+        var oct=payrollSource.payrollLines(tenant,"A",null,novemberStart);
+        assertThat(oct).hasSize(2).allSatisfy(line -> {
+            assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 12));
+            assertThat(line.orderAmount()).isEqualByComparingTo("6000");
+            assertThat(line.paidAmount()).isEqualByComparingTo("6000");
+            assertThat(line.qualityStatus()).isEqualTo("COMPLETE");
+        });
+        assertThat(payrollSource.cityCollections(tenant, "HZ", octoberStart, novemberStart))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.sourceId()).isEqualTo("FULL:" + id);
+                    assertThat(row.orderNo()).isEqualTo("S-LOCAL");
+                    assertThat(row.date()).isEqualTo(oct.getFirst().fullyPaidDate());
+                    assertThat(row.amount()).isEqualByComparingTo("6000");
+                    assertThat(row.qualityStatus()).isEqualTo("COMPLETE");
+                });
+        var nov=payrollSource.payrollLines(tenant,"A",null,decemberStart);
+        assertThat(nov).hasSize(2).allSatisfy(line -> assertThat(line.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 12)));
+        assertThat(payrollSource.cityCollections(tenant, "HZ", novemberStart, decemberStart)).isEmpty();
         var cash=jdbc.queryForObject("SELECT SUM(amount) FROM order_cash_receipt_v WHERE tenant_id=? AND verified=1",java.math.BigDecimal.class,tenant);
         assertThat(cash).isEqualByComparingTo("6000");
     }
 
     @Test void verifiedAdvanceRetainsCashDayWhenAllocatedToTwoOrdersNextMonth() {
         jdbc.update("""
-            INSERT INTO order_sales_order(tenant_id,order_no,owner_employee_code,region_code,source_system_code,order_status_code,order_date,payable_amount)
-            VALUES (?,'A-1','A','HZ','LOCAL','CONFIRMED','2026-09-05',1200),(?,'A-2','A','HZ','LOCAL','CONFIRMED','2026-09-06',900)
+            INSERT INTO order_sales_order(tenant_id,order_no,owner_employee_code,region_code,source_system_code,
+                order_status_code,order_date,payable_amount,paid_amount,unpaid_amount,payment_status_code)
+            VALUES (?,'A-1','A','HZ','LOCAL','SUBMITTED','2026-09-05',1200,1200,0,'PAID'),
+                   (?,'A-2','A','HZ','LOCAL','SUBMITTED','2026-09-06',900,300,600,'PARTIAL_PAID')
             """,tenant,tenant);
         jdbc.update("""
             INSERT INTO order_fund_document(tenant_id,document_no,direction_code,counterparty_type_code,document_status_code,business_type_code,
@@ -266,9 +294,26 @@ class OrderAttributionAndScopeIntegrationTest {
             """,connector, tenant);
         assertThat(jdbc.queryForObject("SELECT SUM(amount) FROM order_cash_receipt_v WHERE tenant_id=? AND verified=1 AND cash_at<'2026-10-01'",java.math.BigDecimal.class,tenant)).isEqualByComparingTo("1500");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM order_cash_application_v WHERE tenant_id=? AND effective_at<'2026-10-01'",Integer.class,tenant)).isZero();
-        var october=payrollSource.payrollLines(tenant,"A",null,java.time.LocalDateTime.parse("2026-10-31T16:00:00"));
-        assertThat(october).filteredOn(e->e.orderNo().equals("A-1")).singleElement().satisfies(e->assertThat(e.fullyPaidDate()).isEqualTo(java.time.LocalDate.of(2026,10,8)));
-        assertThat(october).filteredOn(e->e.orderNo().equals("A-2")).singleElement().satisfies(e->assertThat(e.fullyPaidDate()).isNull());
+        var octoberStart = LocalDateTime.parse("2026-09-30T16:00:00");
+        var novemberStart = LocalDateTime.parse("2026-10-31T16:00:00");
+        var october=payrollSource.payrollLines(tenant,"A",null,novemberStart);
+        assertThat(october).filteredOn(e -> e.orderNo().equals("A-1")).singleElement().satisfies(e -> {
+            assertThat(e.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 8));
+            assertThat(e.paidAmount()).isEqualByComparingTo("1200");
+        });
+        assertThat(october).filteredOn(e -> e.orderNo().equals("A-2")).singleElement().satisfies(e -> {
+            assertThat(e.fullyPaidDate()).isNull();
+            assertThat(e.paidAmount()).isEqualByComparingTo("300");
+        });
+        assertThat(payrollSource.cityCollections(tenant, "HZ",
+                LocalDateTime.parse("2026-08-31T16:00:00"), octoberStart)).isEmpty();
+        assertThat(payrollSource.cityCollections(tenant, "HZ", octoberStart, novemberStart))
+                .singleElement().satisfies(row -> {
+                    assertThat(row.orderNo()).isEqualTo("A-1");
+                    assertThat(row.date()).isEqualTo(LocalDate.of(2026, 10, 8));
+                    assertThat(row.amount()).isEqualByComparingTo("1200");
+                    assertThat(row.qualityStatus()).isEqualTo("COMPLETE");
+                });
     }
 
     @BeforeEach

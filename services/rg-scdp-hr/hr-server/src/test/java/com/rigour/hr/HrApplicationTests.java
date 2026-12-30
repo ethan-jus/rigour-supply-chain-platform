@@ -739,7 +739,7 @@ class HrApplicationTests {
                 .andRespond(withSuccess("""
                         {"code":"OK","data":{"A-SELLER":[{"orderId":"42","orderNo":"SO-42","employeeCode":"A-SELLER",
                           "cityCode":"BEIJING","productId":20,"productVariantId":20,"productName":"方便面","unitCode":"BOX",
-                          "lineId":"41","orderDate":"2026-11-10","quantity":12,"lineAmount":936,"orderLineTotal":936,
+                          "lineId":"41","orderDate":"2026-10-10","quantity":12,"lineAmount":936,"orderLineTotal":936,
                           "orderAmount":936,"paidAmount":936,"fullyPaidDate":"2026-11-18","refundedAmount":0,
                           "qualityStatus":"COMPLETE"},{"orderId":"45","orderNo":"SO-45","employeeCode":"A-SELLER",
                           "cityCode":"BEIJING","productId":20,"productVariantId":20,"productName":"方便面","unitCode":"BOX",
@@ -760,9 +760,9 @@ class HrApplicationTests {
                 .andRespond(withSuccess("""
                         {"code":"OK","data":{"A-SELLER":[],"B-PAYER":[{"orderId":"42","orderNo":"SO-42",
                           "originalEmployeeCode":"A-SELLER","paymentId":"456","paymentNo":"RC-42","paymentOwnerCode":"B-PAYER",
-                          "paymentOwnerEvidence":"人工确认","fullyPaidDate":"2026-11-18","actualCashDate":"2026-11-18",
+                          "paymentOwnerEvidence":"人工确认","fullyPaidDate":"2026-11-18","actualCashDate":"2026-10-18",
                           "orderAmount":936,"refundedAmount":0,"qualityStatus":"COMPLETE","orderCityCode":"BEIJING",
-                          "orderDate":"2026-11-10","verifiedPaidAmount":936,"lines":[{"lineId":"41","productId":20,
+                          "orderDate":"2026-10-10","verifiedPaidAmount":936,"lines":[{"lineId":"41","productId":20,
                           "productVariantId":20,"productName":"方便面","unit":"BOX","quantity":12,"lineAmount":936}]}]}}
                         """, MediaType.APPLICATION_JSON));
         upstream.expect(requestTo("https://erp.test/api/v1/erp/payroll-products/by-variants?ids=20"))
@@ -784,12 +784,12 @@ class HrApplicationTests {
             assertThat(facts.get(i).get("payrollRevision").asInt()).isEqualTo(records.get(i).get("revision").asInt());
         }
         assertThat(facts.get(0).get("employeeCode").asText()).isEqualTo("A-SELLER");
-        assertThat(facts.get(0).get("salesAmount").decimalValue()).isEqualByComparingTo("1014");
+        assertThat(facts.get(0).get("salesAmount").decimalValue()).isEqualByComparingTo("936");
         assertThat(facts.get(0).get("collectionAmount").decimalValue()).isEqualByComparingTo("0");
         assertThat(facts.get(0).get("commission").decimalValue()).isEqualByComparingTo("0");
         var sellerCategory = facts.get(0).get("categories").get(0);
         assertThat(sellerCategory.get("code").asText()).isEqualTo("NOODLES");
-        assertThat(sellerCategory.get("salesAmount").decimalValue()).isEqualByComparingTo("1014");
+        assertThat(sellerCategory.get("salesAmount").decimalValue()).isEqualByComparingTo("936");
         assertThat(facts.get(1).get("employeeCode").asText()).isEqualTo("B-PAYER");
         assertThat(facts.get(1).get("salesAmount").decimalValue()).isEqualByComparingTo("0");
         assertThat(facts.get(1).get("collectionAmount").decimalValue()).isEqualByComparingTo("936");
