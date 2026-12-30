@@ -36,8 +36,9 @@ public class PaymentOwnerResolver {
                     || owner.customerId() != ((Number) row.get("customer_id")).longValue()
                     || owner.employeeCode() == null || owner.employeeCode().isBlank()
                     || owner.employeeName() == null || owner.employeeName().isBlank()) return;
-            var assignment=departments.assignmentAt(tenant,owner.employeeCode(),instant(row.get("payment_time")));
-            String evidence=currentEvidence(owner)+(assignment==null ? "，回款时部门待核" : "，回款时任职#"+assignment.id());
+            var assignment=departments.paymentAssignment(tenant,owner.employeeCode(),instant(row.get("payment_time")));
+            String evidence=currentEvidence(owner)+(assignment==null ? "，回款时部门待核"
+                    : (assignment.beforeDeparture() ? "，离职前任职#" : "，回款时任职#") + assignment.id());
             jdbc.update("UPDATE order_payment_record SET payment_owner_code=?,payment_owner_name=?,payment_owner_evidence=?,payment_owner_department_id=?,payment_owner_department_name=?,payment_owner_region_code=?,updated_time=?,revision=revision+1 WHERE tenant_id=? AND id=? AND customer_id=? AND payment_time=? AND payment_owner_evidence IS NULL AND deleted=0",
                 owner.employeeCode(),owner.employeeName(),evidence,
                 assignment==null ? null : assignment.departmentId(),

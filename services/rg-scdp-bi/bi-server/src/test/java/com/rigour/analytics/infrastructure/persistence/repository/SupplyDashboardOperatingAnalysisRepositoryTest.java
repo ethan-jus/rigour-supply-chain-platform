@@ -121,6 +121,8 @@ CREATE TABLE bi_sales_payment_fact (
     payment_time DATETIME(6), paid_amount DECIMAL(24,6), deleted INT DEFAULT 0,
     source_updated_time DATETIME(6), UNIQUE (tenant_id, payment_id))
 """);
+        jdbc.execute("CREATE TABLE bi_cash_application(tenant_id VARCHAR(64),id BIGINT,cash_key VARCHAR(64),verified INT, UNIQUE(tenant_id,id))");
+        jdbc.execute("CREATE TABLE bi_cash_receipt(tenant_id VARCHAR(64),id VARCHAR(64),cash_at DATETIME(6),verified INT, UNIQUE(tenant_id,id))");
         jdbc.execute("CREATE TABLE bi_dashboard_customer_history(tenant_id VARCHAR(64),customer_id BIGINT,first_order_date DATETIME(6))");
         jdbc.execute("CREATE TABLE bi_employee_dim(tenant_id VARCHAR(64),employee_code VARCHAR(64),employee_name VARCHAR(100),employment_status VARCHAR(32),department_id BIGINT,department_path VARCHAR(256))");
         jdbc.execute("CREATE TABLE bi_sales_contact_city_dim(tenant_id VARCHAR(64),region_code VARCHAR(64),city_name VARCHAR(160),department_id BIGINT,department_path VARCHAR(1000))");
@@ -270,6 +272,21 @@ WHERE l.tenant_id=?
         assertThat(result.cityCustomers().get(1).repeatCustomerCount()).isZero();
         assertThat(query("BJ", "S1", null, null).cityCustomers().getFirst().repeatCustomerCount())
                 .isZero();
+    }
+
+    @Test
+    void cashDateAndVerificationAreSharedAcrossReceiptCardsWithoutCrossTenantMatches() {
+        payment(1, 10L, "S1", "S9", PREVIOUS_FROM, "135");
+        payment(2, 10L, "S1", "S9", FROM, "78");
+        payment(3, 10L, "S1", "S9", FROM, "999");
+        jdbc.update("INSERT INTO bi_cash_application VALUES (?,1,'a',0),(?,2,'b',1),(?,3,'c',1)",
+                TENANT.toString(), TENANT.toString(), TENANT.toString());
+        jdbc.update("INSERT INTO bi_cash_receipt VALUES (?, 'a', ?, 1),(?, 'b', ?, 0),(?, 'c', ?, 1),('other', 'a', ?, 0)",
+                TENANT.toString(), local(FROM), TENANT.toString(), local(FROM), TENANT.toString(), local(PREVIOUS_FROM), local(FROM));
+        var days = mapper.operatingReceiptDays(TENANT.toString(), local(FROM), local(TO), null, "S1", null, null);
+        assertThat(days).hasSize(1);
+        assertThat(decimal(days.getFirst(),"receiptAmount")).isEqualByComparingTo("213");
+        assertThat(decimal(days.getFirst(),"confirmedAmount")).isEqualByComparingTo("135");
     }
 
     @Test
@@ -545,7 +562,7 @@ WHERE l.tenant_id=?
                         "customerRetention", "citySalesPeople");
         assertThat(guard.tables)
                 .containsExactlyInAnyOrder(
-                        "bi_sales_order_fact", "bi_sales_order_line_fact", "bi_sales_payment_fact", "bi_dashboard_customer_history", "bi_sales_contact_city_dim", "bi_employee_dim");
+                        "bi_sales_order_fact", "bi_sales_order_line_fact", "bi_sales_payment_fact", "bi_cash_application", "bi_cash_receipt", "bi_dashboard_customer_history", "bi_sales_contact_city_dim", "bi_employee_dim");
         assertThat(
                         MybatisPlusSupplyDashboardRepository.class
                                 .getMethod(
@@ -751,6 +768,8 @@ INSERT INTO bi_sales_payment_fact (tenant_id, payment_id, customer_id, owner_sta
 
     /** 拦截真实读路径，任何写命令、跨 schema 表或缺少租户参数都会立即使测试失败。 */
     @Intercepts({
+        @Signature(type = org.apache.ibatis.executor.statement.StatementHandler.class,
+                method = "prepare", args = {java.sql.Connection.class, Integer.class}),
         @Signature(
                 type = Executor.class,
                 method = "query",
@@ -765,7 +784,7 @@ INSERT INTO bi_sales_payment_fact (tenant_id, payment_id, customer_id, owner_sta
                 Set.of(
                         "bi_sales_order_fact",
                         "bi_sales_order_line_fact",
-                        "bi_sales_payment_fact",
+                        "bi_sales_payment_fact", "bi_cash_application", "bi_cash_receipt",
                         "bi_product_category_dim",
                         "bi_product_category_closure",
                         "bi_target_default", "bi_product_dim", "bi_dashboard_customer_history", "bi_sales_contact_city_dim", "bi_employee_dim");
@@ -778,6 +797,14 @@ INSERT INTO bi_sales_payment_fact (tenant_id, payment_id, customer_id, owner_sta
 
         @Override
         public Object intercept(Invocation invocation) throws Throwable {
+            if (invocation.getTarget() instanceof org.apache.ibatis.executor.statement.StatementHandler handler) {
+                // H2 以字符串存储现金主键，保留原 SQL 的关联、租户、金额和时间条件。
+                var bound = handler.getBoundSql();
+                var sql = bound.getSql().replace(" COLLATE utf8mb4_general_ci", "")
+                        .replace("UNHEX(allocation.cash_key)", "allocation.cash_key");
+                org.apache.ibatis.reflection.SystemMetaObject.forObject(bound).setValue("sql", sql);
+                return invocation.proceed();
+            }
             MappedStatement statement = (MappedStatement) invocation.getArgs()[0];
             assertThat(statement.getSqlCommandType()).isEqualTo(SqlCommandType.SELECT);
             Object parameters = invocation.getArgs()[1];

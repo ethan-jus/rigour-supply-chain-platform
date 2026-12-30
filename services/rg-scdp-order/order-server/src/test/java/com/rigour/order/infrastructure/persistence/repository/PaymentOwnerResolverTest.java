@@ -27,7 +27,7 @@ class PaymentOwnerResolverTest {
     }
     @Test void freezesCurrentCustomerOwnerEvenWhenNotEligibleForNewOrdersAndNeverOverwrites() {
         when(owners.resolve(any(),eq(2L))).thenReturn(owner(tenant,2,"CURRENT","当前主责",false));
-        when(departments.assignmentAt(tenant,"CURRENT",Instant.parse("2026-11-10T08:00:00Z")))
+        when(departments.paymentAssignment(tenant,"CURRENT",Instant.parse("2026-11-10T08:00:00Z")))
                 .thenReturn(new com.rigour.order.application.port.out.HrEmployeeDisplayClient.Assignment(321L,12L,"回款时部门"));
         var resolver = new PaymentOwnerResolver(jdbc,owners,departments);
         resolver.resolve(tenant,1);

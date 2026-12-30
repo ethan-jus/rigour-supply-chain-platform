@@ -1566,7 +1566,8 @@ SELECT COALESCE(display_city.region_code, NULLIF(TRIM(p.region_code), ''), 'UNKN
 SELECT DATE(TIMESTAMPADD(HOUR, 8, COALESCE(cash_entry.cash_at,p.payment_time))) AS receiptDay,
        COALESCE(display_city.region_code, NULLIF(TRIM(p.region_code), ''), 'UNKNOWN') AS regionCode,
        COALESCE(MAX(display_city.city_name), MAX(NULLIF(TRIM(p.region_name), '')), MAX(NULLIF(TRIM(p.region_code), '')), '归属待核对') AS regionName,
-       SUM(p.paid_amount) AS receiptAmount
+       SUM(p.paid_amount) AS receiptAmount,
+       SUM(CASE WHEN COALESCE(cash_entry.verified,allocation.verified,0)=1 THEN p.paid_amount ELSE 0 END) AS confirmedAmount
 """ + CITY_RECEIPT_SOURCE + """
  GROUP BY receiptDay, COALESCE(display_city.region_code, NULLIF(TRIM(p.region_code), ''), 'UNKNOWN')
  ORDER BY receiptDay, regionCode
@@ -5526,10 +5527,21 @@ LEFT JOIN (
  FROM bi_source_order_order_payment_record pay
  LEFT JOIN bi_cash_application alloc ON alloc.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci AND alloc.id=pay.id
  LEFT JOIN bi_cash_receipt receipt ON receipt.tenant_id=alloc.tenant_id AND receipt.id=UNHEX(alloc.cash_key)
+ LEFT JOIN bi_source_hr_hr_employee departed ON departed.tenant_id=pay.tenant_id
+  AND departed.employee_code=pay.payment_owner_code COLLATE utf8mb4_general_ci
+  AND departed.employment_status='LEFT' AND departed.leave_date<=COALESCE(receipt.cash_at,pay.payment_time)
  JOIN bi_hr_employee_assignment h ON h.tenant_id=pay.tenant_id COLLATE utf8mb4_general_ci
   AND h.employee_code=pay.payment_owner_code COLLATE utf8mb4_general_ci
-  AND h.effective_from<=COALESCE(receipt.cash_at,pay.payment_time)
-  AND (h.effective_to IS NULL OR h.effective_to>COALESCE(receipt.cash_at,pay.payment_time))
+  AND ((departed.leave_date IS NULL AND h.effective_from<=COALESCE(receipt.cash_at,pay.payment_time)
+        AND (h.effective_to IS NULL OR h.effective_to>COALESCE(receipt.cash_at,pay.payment_time)))
+   OR (departed.leave_date IS NOT NULL AND h.effective_from<departed.leave_date
+       AND (h.effective_to IS NULL OR h.effective_to>=departed.leave_date
+         OR (h.effective_to>h.effective_from AND NOT EXISTS(
+           SELECT 1 FROM bi_hr_employee_assignment later
+            WHERE later.tenant_id=h.tenant_id AND later.employee_code=h.employee_code
+              AND later.effective_from<departed.leave_date
+              AND (later.effective_to IS NULL OR (later.effective_to>later.effective_from AND later.effective_to>h.effective_to))
+         )))))
  WHERE pay.tenant_id=#{tenantId} AND pay.deleted=0
    AND NULLIF(TRIM(pay.payment_owner_evidence),'') IS NOT NULL AND NULLIF(TRIM(pay.payment_owner_code),'') IS NOT NULL
  GROUP BY pay.tenant_id,pay.id HAVING COUNT(*)=1 AND MIN(h.department_id)=MIN(pay.payment_owner_department_id)

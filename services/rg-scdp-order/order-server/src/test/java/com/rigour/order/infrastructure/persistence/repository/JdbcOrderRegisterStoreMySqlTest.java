@@ -309,6 +309,8 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(lines.items().getFirst().paymentContributions()).containsExactlyInAnyOrderElementsOf(contributions);
         assertThat(orders.totals().get("payableAmount")).isEqualByComparingTo("100");
         assertThat(orders.totals().get("paidAmount")).isEqualByComparingTo("40");
+        assertThat(orders.totals().get("periodReceiptAmount")).isEqualByComparingTo("20");
+        assertThat(lines.totals().get("periodReceiptAmount")).isEqualByComparingTo("20");
         assertThat(lines.total()).isEqualTo(2);
         assertThat(lines.items().getFirst().paymentOwnerNames()).containsExactlyInAnyOrder("李四","王五","待补齐");
         assertThat(lines.totals().get("orderAmount")).isEqualByComparingTo("100");
@@ -1219,7 +1221,7 @@ class JdbcOrderRegisterStoreMySqlTest {
     }
 
     @Test
-    void lineReceiptDateUsesLatestValidPaymentAndTheSameRangeForTotals() {
+    void lineReceiptDateMatchesAnyValidPaymentAndSeparatesPeriodFromLifetime() {
         String tenant = UUID.randomUUID().toString();
         long partial = order(tenant, "DATE-PARTIAL",1L,"C1","日期客户","HZ","EMP-1","张三","2026-08-01T00:00:00Z",100,0);
         long paid = order(tenant, "DATE-PAID",1L,"C1","日期客户","HZ","EMP-1","张三","2026-08-01T00:00:00Z",60,0);
@@ -1260,8 +1262,14 @@ class JdbcOrderRegisterStoreMySqlTest {
         assertThat(day.totals().get("receivedAmount")).isEqualByComparingTo("40");
         assertThat(day.totals().get("missingLineOrderCount")).isZero();
         var old = store.lines(tenant,0,20,linesWithReceiptRange(Instant.parse("2026-08-01T00:00:00Z"),Instant.parse("2026-09-01T16:00:00Z")));
-        assertThat(old.total()).isZero();
-        assertThat(old.totals().get("orderAmount")).isZero();
+        assertThat(old.total()).isOne();
+        assertThat(old.items().getFirst().paymentTime()).isEqualTo(Instant.parse("2026-08-17T16:00:00Z"));
+        assertThat(old.totals().get("orderAmount")).isEqualByComparingTo("100");
+        assertThat(old.totals().get("periodConfirmedAmount")).isEqualByComparingTo("20");
+        assertThat(old.totals().get("periodPendingAmount")).isZero();
+        assertThat(orderDay.totals().get("periodReceiptAmount")).isEqualByComparingTo("20");
+        assertThat(orderDay.totals().get("periodConfirmedAmount")).isZero();
+        assertThat(orderDay.totals().get("periodPendingAmount")).isEqualByComparingTo("20");
     }
 
     @Test

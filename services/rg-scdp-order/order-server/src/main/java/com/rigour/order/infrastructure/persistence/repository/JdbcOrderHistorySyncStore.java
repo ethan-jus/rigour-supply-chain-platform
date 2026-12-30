@@ -1280,7 +1280,18 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 + " WHERE tenant_id=? AND connector_id=? AND receipt_no=?", Integer.class,
                 tenant, c.connectorId().toString(), c.receiptNo()) == 0) return null;
         String group = text(old, "group_id");
-        if ("CONFIRMED".equals(c.status()) && money(old, "amount").compareTo(c.amount()) == 0
+        if (old.get("source_updated_at") != null && (c.updatedAt() == null
+                || c.updatedAt().isBefore(instant(old.get("source_updated_at")))))
+            return new Intake("STALE", group, "已忽略早于原收款的版本");
+        // 已红冲的原单后续撤销，不能还原毛额、再扣一次退款或继续把净额标作已核实。
+        // 保留首份待核证据及原分配，重复拉取不重复写，旧的确认重放不能清掉待核状态。
+        if ("CANCELLED".equals(c.status()) && c.updatedAt() != null && old.get("pending_payload") == null) {
+            jdbc.update("UPDATE order_sync_receipt SET pending_payload=?,pending_checksum=?,revision=revision+1"
+                            + " WHERE tenant_id=? AND connector_id=? AND receipt_no=? AND pending_payload IS NULL AND pending_checksum IS NULL",
+                    JSON.writeValueAsString(c), c.checksum(), tenant, c.connectorId().toString(), c.receiptNo());
+        }
+        if (old.get("pending_payload") == null && old.get("pending_checksum") == null
+                && "CONFIRMED".equals(c.status()) && money(old, "amount").compareTo(c.amount()) == 0
                 && Objects.equals(text(old, "source_order_no"), c.sourceOrderNo())
                 && Objects.equals(old.get("customer_id"), c.customerId())
                 && Objects.equals(instant(old.get("occurred_at")), c.occurredAt()))

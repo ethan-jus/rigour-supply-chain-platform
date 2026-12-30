@@ -117,7 +117,7 @@ public class MybatisPlusSupplyDashboardRepository
     @Transactional(readOnly = true)
     public OperatingOverviewData operatingOverview(
             String tenantId, SupplyDashboardFilter filter, boolean comparison, boolean includeReceipts) {
-        return queryCache.read(tenantId, "operatingOverviewCore", List.of(filter, comparison, includeReceipts), 60,
+        return queryCache.read(tenantId, "operatingOverviewCoreReceiptsV2", List.of(filter, comparison, includeReceipts), 60,
                 new tools.jackson.core.type.TypeReference<>() {},
                 () -> loadOperatingOverview(tenantId, filter, comparison, includeReceipts));
     }
@@ -188,7 +188,23 @@ public class MybatisPlusSupplyDashboardRepository
         return getBaseMapper().operatingReceiptDays(tenantId, local(filter.from()), local(filter.to()),
                         filter.regionCode(), filter.ownerStaffCode(), filter.customerTypeCode(), filter.sourceSystemCode())
                 .stream().map(row -> new CityReceiptDay(text(row, "receiptDay"), text(row, "regionCode"),
-                        text(row, "regionName"), decimal(row, "receiptAmount"))).toList();
+                        text(row, "regionName"), decimal(row, "receiptAmount"), decimal(row, "confirmedAmount"))).toList();
+    }
+
+    @Override
+    public BigDecimal settledPerformance(String tenantId, SupplyDashboardFilter filter) {
+        // 复用受授权及客户地区限制的结清贡献。逐人只计一次，不依赖是否设置目标或在职名册。
+        if (filter.productCategoryId() != null || filter.customerTypeCode() != null || filter.sourceSystemCode() != null)
+            return null;
+        var mapper = getBaseMapper();
+        if (!mapper.salesSettlementReady(tenantId)) return null;
+        BigDecimal total = BigDecimal.ZERO;
+        for (var row : mapper.targetSalesSettlements(tenantId, local(filter.from()), local(filter.to()),
+                filter.regionCode(), filter.ownerStaffCode())) {
+            if (row.get("actualValue") == null) return null;
+            total = total.add(decimal(row, "actualValue"));
+        }
+        return total;
     }
 
     @Override

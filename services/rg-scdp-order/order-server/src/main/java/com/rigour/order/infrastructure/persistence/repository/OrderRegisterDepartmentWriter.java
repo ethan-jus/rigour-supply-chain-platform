@@ -40,9 +40,16 @@ public class OrderRegisterDepartmentWriter {
     }
 
     HrEmployeeDisplayClient.Assignment assignmentAt(String tenant, String code, Instant at) {
-        var caller=new CallerIdentity("SERVICE",UUID.nameUUIDFromBytes(
+        return hr.assignmentAt(caller(tenant),code,at);
+    }
+
+    HrEmployeeDisplayClient.Assignment paymentAssignment(String tenant, String code, Instant at) {
+        return hr.paymentAssignment(caller(tenant), code, at);
+    }
+
+    private static CallerIdentity caller(String tenant) {
+        return new CallerIdentity("SERVICE",UUID.nameUUIDFromBytes(
                 "service:rigour-order-center-service".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
                 UUID.fromString(tenant),null,null,UUID.randomUUID(),0,0,0,Set.of(),Set.of("hr:employee:read"));
-        return hr.assignmentAt(caller,code,at);
     }
 }

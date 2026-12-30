@@ -45,7 +45,11 @@ public class JdbcSalesDashboardStore implements SalesDashboardStore {
                  AND (:customerType IS NULL OR o.customer_type_code=:customerType)
                  AND (:source IS NULL OR o.source_system_code=:source)
             ), payments AS (
-              SELECT p.*,o.order_date AS cohort_date FROM bi_sales_payment_fact p
+              SELECT p.*,o.order_date AS cohort_date,COALESCE(cash_entry.cash_at,p.payment_time) AS cash_at
+              FROM bi_sales_payment_fact p
+              LEFT JOIN bi_cash_application allocation ON allocation.tenant_id=:tenant AND allocation.id=p.payment_id
+              LEFT JOIN bi_cash_receipt cash_entry ON cash_entry.tenant_id=allocation.tenant_id
+                  AND cash_entry.id=UNHEX(allocation.cash_key)
               LEFT JOIN bi_sales_order_fact o ON o.tenant_id=p.tenant_id AND o.order_id=p.order_id
               WHERE p.tenant_id=:tenant AND p.deleted=0
                 AND (:region IS NULL OR p.region_code""" + JDBC_REGION_SCOPE + """
@@ -59,7 +63,7 @@ public class JdbcSalesDashboardStore implements SalesDashboardStore {
     @Override
     @Transactional(readOnly = true)
     public SalesDashboardSummary summary(String tenant, SupplyDashboardFilter f, List<String> owners) {
-        return queryCache.read(tenant, "summary", java.util.Arrays.asList(f, owners.stream().sorted().toList()), 60,
+        return queryCache.read(tenant, "summary-cash-v2", java.util.Arrays.asList(f, owners.stream().sorted().toList()), 60,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadSummary(tenant, f, owners));
     }
 
@@ -74,7 +78,7 @@ public class JdbcSalesDashboardStore implements SalesDashboardStore {
         return BiScopedQueries.queryForObject(jdbc, BASE + """
             SELECT COALESCE(SUM(o.payable_amount),0) sales,
                    (SELECT COALESCE(SUM(p.paid_amount),0) FROM payments p
-                     WHERE p.payment_time BETWEEN :from AND :to
+                     WHERE p.cash_at BETWEEN :from AND :to
                        AND p.owner_staff_code IN (:owners)) receipts,
                    COUNT(DISTINCT o.customer_id) customers,
                    COUNT(DISTINCT CASE WHEN h.first_order_date BETWEEN :from AND :to
@@ -105,7 +109,7 @@ public class JdbcSalesDashboardStore implements SalesDashboardStore {
     @Override
     @Transactional(readOnly = true)
     public SalesDashboardData query(String tenant, SupplyDashboardFilter f, Projection projection) {
-        return queryCache.read(tenant, "salesDashboard-settled-v1", List.of(f, projection), 60,
+        return queryCache.read(tenant, "salesDashboard-cash-v2", List.of(f, projection), 60,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadQuery(tenant, f, projection));
     }
 
@@ -154,8 +158,8 @@ public class JdbcSalesDashboardStore implements SalesDashboardStore {
            GROUP_CONCAT(DISTINCT region_name ORDER BY region_name SEPARATOR '、') city,
            SUM(payable_amount) sales,SUM(paid_amount) paid
     FROM orders WHERE order_date BETWEEN :from AND :to GROUP BY owner_staff_code),
-period_payments AS (SELECT owner_staff_code,owner_staff_name,region_name,payment_time,paid_amount
-    FROM payments WHERE payment_time BETWEEN :from AND :to),
+period_payments AS (SELECT owner_staff_code,owner_staff_name,region_name,cash_at,paid_amount
+    FROM payments WHERE cash_at BETWEEN :from AND :to),
 cash AS (SELECT owner_staff_code code,MAX(owner_staff_name) name,
            GROUP_CONCAT(DISTINCT region_name ORDER BY region_name SEPARATOR '、') city,SUM(paid_amount) receipts
     FROM period_payments GROUP BY owner_staff_code),
@@ -177,8 +181,8 @@ SELECT c.code,COALESCE(e.employee_name,s.name,p.name,b.name,c.code) name,
   LEFT JOIN bi_employee_dim e ON e.tenant_id=:tenant AND e.employee_code=c.code
  WHERE c.code IS NOT NULL AND TRIM(c.code)<>'' AND UPPER(c.code) NOT IN ('UNKNOWN','MULTI')
  UNION ALL
- SELECT NULL,NULL,NULL,NULL,0,0,SUM(paid_amount),DATE_FORMAT(TIMESTAMPADD(HOUR,8,payment_time),'%Y-%m-%d'),NULL
-   FROM period_payments GROUP BY DATE_FORMAT(TIMESTAMPADD(HOUR,8,payment_time),'%Y-%m-%d')
+ SELECT NULL,NULL,NULL,NULL,0,0,SUM(paid_amount),DATE_FORMAT(TIMESTAMPADD(HOUR,8,cash_at),'%Y-%m-%d'),NULL
+   FROM period_payments GROUP BY DATE_FORMAT(TIMESTAMPADD(HOUR,8,cash_at),'%Y-%m-%d')
  ORDER BY period,sales DESC,code
 """,
                         args,
@@ -245,7 +249,7 @@ SELECT CAST(customer_id AS CHAR) code,MAX(customer_name) name,SUM(payable_amount
 SELECT COALESCE(SUM(CASE WHEN cohort_date BETWEEN :from AND :to THEN paid_amount ELSE 0 END),0) currentOrders,
        COALESCE(SUM(CASE WHEN cohort_date<:from THEN paid_amount ELSE 0 END),0) historicalOrders,
        COALESCE(SUM(CASE WHEN cohort_date>:to OR cohort_date IS NULL THEN paid_amount ELSE 0 END),0) otherOrders
-  FROM payments WHERE payment_time BETWEEN :from AND :to
+  FROM payments WHERE cash_at BETWEEN :from AND :to
 """,
                         args,
                         (r, n) ->
@@ -262,8 +266,8 @@ SELECT COALESCE(SUM(CASE WHEN cohort_date BETWEEN :from AND :to THEN paid_amount
   SELECT DATE_FORMAT(TIMESTAMPADD(HOUR,8,order_date),'%Y-%m') periodMonth,SUM(payable_amount) sales,SUM(paid_amount) received,0 receipts,0 performance,0 review
     FROM orders WHERE order_date>=:yearStart AND order_date<:yearEnd GROUP BY periodMonth
   UNION ALL
-  SELECT DATE_FORMAT(TIMESTAMPADD(HOUR,8,payment_time),'%Y-%m'),0,0,SUM(paid_amount),0,0
-    FROM payments WHERE payment_time>=:yearStart AND payment_time<:yearEnd GROUP BY 1
+  SELECT DATE_FORMAT(TIMESTAMPADD(HOUR,8,cash_at),'%Y-%m'),0,0,SUM(paid_amount),0,0
+    FROM payments WHERE cash_at>=:yearStart AND cash_at<:yearEnd GROUP BY 1
   UNION ALL
   SELECT DATE_FORMAT(TIMESTAMPADD(HOUR,8,c.settled_at),'%Y-%m'),0,0,0,SUM(c.contribution),
          MAX(CASE WHEN c.needs_review=1 OR (c.refund_at IS NOT NULL AND DATE_FORMAT(TIMESTAMPADD(HOUR,8,c.refund_at),'%Y-%m')<=DATE_FORMAT(TIMESTAMPADD(HOUR,8,c.settled_at),'%Y-%m')) THEN 1 ELSE 0 END)
@@ -305,7 +309,7 @@ SELECT periodMonth,SUM(sales) sales,SUM(received) received,SUM(receipts) receipt
     FROM bi_dashboard_payment_product p
     JOIN payments receipt ON receipt.tenant_id=p.tenant_id AND receipt.payment_id=p.payment_id
     JOIN bi_dashboard_order_product a ON a.tenant_id=p.tenant_id AND a.order_id=p.order_id AND a.order_line_id=p.order_line_id
-   WHERE p.payment_time BETWEEN :from AND :to)
+   WHERE receipt.cash_at BETWEEN :from AND :to)
 SELECT COALESCE(CAST(product_category_id AS CHAR),'UNKNOWN') categoryId,
        COALESCE(MAX(product_category_name),'未分类') category,
        COALESCE(CAST(product_id AS CHAR),'UNKNOWN') productId,COALESCE(MAX(product_name),'无法分摊') product,sku,

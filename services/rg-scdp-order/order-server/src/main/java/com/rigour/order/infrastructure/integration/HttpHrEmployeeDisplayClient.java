@@ -175,6 +175,15 @@ public final class HttpHrEmployeeDisplayClient implements HrEmployeeDisplayClien
 
     @Override
     public Assignment assignmentAt(CallerIdentity caller, String employeeCode, java.time.Instant at) {
+        return assignment(caller, employeeCode, at, false);
+    }
+
+    @Override
+    public Assignment paymentAssignment(CallerIdentity caller, String employeeCode, java.time.Instant at) {
+        return assignment(caller, employeeCode, at, true);
+    }
+
+    private Assignment assignment(CallerIdentity caller, String employeeCode, java.time.Instant at, boolean payment) {
         URI employee = UriComponentsBuilder.fromUri(baseUri).path("/api/v1/hr/employees")
                 .queryParam("begin",0).queryParam("step",2).queryParam("employeeCode",employeeCode)
                 .build().encode().toUri();
@@ -185,14 +194,35 @@ public final class HttpHrEmployeeDisplayClient implements HrEmployeeDisplayClien
         if (id==null) return null;
         URI uri=UriComponentsBuilder.fromUri(baseUri).path("/api/v1/hr/employees/{id}/assignments")
                 .buildAndExpand(id).toUri();
-        var matches=fetchDepartments(caller,uri).stream().filter(r -> {
-            var from=java.time.Instant.parse(text(r.get("effectiveFrom")));
-            var to=text(r.get("effectiveTo"));
-            return !at.isBefore(from) && (to==null || at.isBefore(java.time.Instant.parse(to)));
+        var person = rows.getFirst();
+        var leave = payment && "LEFT".equals(text(person.get("employmentStatus"))) ? text(person.get("leaveDate")) : null;
+        return selectAssignment(fetchDepartments(caller, uri), at, leave == null ? null : java.time.Instant.parse(leave));
+    }
+
+    // 只对离职后到账回溯，销售归属仍精确按成交时刻。HR 办结时间可能晚于实际离职日。
+    static Assignment selectAssignment(List<Map<String,Object>> history, java.time.Instant at, java.time.Instant left) {
+        boolean departed = left != null && !at.isBefore(left);
+        var point = departed ? left.minusNanos(1) : at;
+        var matches = history.stream().filter(r -> {
+            var from = java.time.Instant.parse(text(r.get("effectiveFrom")));
+            var to = text(r.get("effectiveTo"));
+            return !point.isBefore(from) && (to == null || point.isBefore(java.time.Instant.parse(to)));
         }).toList();
-        if (matches.size()!=1) return null;
-        var row=matches.getFirst();
-        return new Assignment(longValue(row.get("id")),longValue(row.get("departmentId")),text(row.get("departmentName")));
+        if (departed && matches.isEmpty()) {
+            // 提前办结时，取离职前最后一段已闭合的有效任职。同一结束时间存在歧义则不猜。
+            var closed = history.stream().filter(r -> text(r.get("effectiveTo")) != null).filter(r -> {
+                var end = java.time.Instant.parse(text(r.get("effectiveTo")));
+                return !end.isAfter(left) && end.isAfter(java.time.Instant.parse(text(r.get("effectiveFrom"))));
+            }).toList();
+            var last = closed.stream().map(r -> java.time.Instant.parse(text(r.get("effectiveTo"))))
+                    .max(java.time.Instant::compareTo).orElse(null);
+            matches = closed.stream().filter(r -> java.time.Instant.parse(text(r.get("effectiveTo"))).equals(last)).toList();
+        }
+        if (matches.size() != 1) return null;
+        var row = matches.getFirst();
+        Long id = longValue(row.get("id")), department = longValue(row.get("departmentId"));
+        String name = text(row.get("departmentName"));
+        return id == null || department == null || name == null ? null : new Assignment(id, department, name, departed);
     }
 
     private EmployeeDisplay resolveOne(CallerIdentity caller, String employeeCode) {
