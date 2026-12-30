@@ -6,6 +6,7 @@ import com.rigour.merchant.api.v1.model.WecomStatus;
 import com.rigour.integration.api.v1.model.WecomDelta;
 import com.rigour.integration.api.v1.model.WecomRead.Employee;
 import com.rigour.merchant.application.port.out.WecomCustomerStore;
+import com.rigour.merchant.application.service.DirectoryPaging;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.security.*;
@@ -33,8 +34,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
     private record Candidate(long id,long added,String state,Link link,List<Segment> visible) {
         String key(){return added+"-"+id;}
     }
-    private static final Comparator<Candidate> ORDER=Comparator.comparingLong(Candidate::added)
-            .thenComparingLong(Candidate::id).reversed();
+    private record Rank(long added,long id,Candidate retained) {}
     private static final Link HIDDEN=new Link("RESTRICTED",null,List.of());
     private static StateConflictException changed(){return new StateConflictException("企微资料已变化，请重新查询");}
     private static boolean fresh(Employee e,long now){
@@ -125,12 +125,14 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
         final Map<String,UUID> batches=new TreeMap<>();
         final Set<String> people=new HashSet<>(), stores=new HashSet<>();
         final Map<String,String> employees=new TreeMap<>();
-        final PriorityQueue<Candidate> page=new PriorityQueue<>(ORDER.reversed());
+        final PriorityQueue<Rank> page=new PriorityQueue<>(Comparator.comparingLong(Rank::added).thenComparingLong(Rank::id));
+        final long offset;
         long total,active,expires;
         Long last;
         boolean partial, baselineMissing, hasMore, limited;
         final long beforeAdded,beforeId;
-        Scan(long now,boolean mine,String after){
+        Scan(long now,boolean mine,String after,long offset){
+            this.offset=offset;
             expires=now+30000;
             var key=after==null?null:after.split("-");
             beforeAdded=key==null?Long.MAX_VALUE:Long.parseLong(key[0]);
@@ -151,8 +153,14 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
             }
             // The sort key is the latest authorized follow, never a hidden follower's timestamp.
             if(c.added()>beforeAdded || c.added()==beforeAdded && c.id()>=beforeId)return;
-            page.add(c);
-            if(page.size()>q.size()){page.poll();hasMore=true;}
+            // On deep pages keep just authorized sort keys, never the skipped customers' full records.
+            page.add(new Rank(c.added(),c.id(),offset==0?c:null));
+            if(page.size()>offset+q.size()){page.poll();hasMore=true;}
+        }
+        List<Rank> selected(){
+            var rows=new ArrayList<Rank>();
+            while(page.size()>offset)rows.add(page.remove());
+            return rows.reversed();
         }
     }
 
@@ -246,7 +254,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
     }
 
     private Row render(Access a,Candidate c,List<Fact> facts,Map<String,Lease> leases,
-                       boolean detail,int skip,int size,Long last){
+                       boolean detail,int skip,int size,Long last,Set<String> tagOptions){
         var summary=new ArrayList<Interval>();
         var timeline=new ArrayList<Interval>();
         boolean active="ACTIVE".equals(c.state());
@@ -260,6 +268,9 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
             boolean inPage=detail && index>=skip && index<skip+size;
             index++;
             WecomStatus.Follow fields=null;
+            Integer addWay=null;
+            List<String> tags=List.of();
+            String remarkSummary=null;
             if(s.current()){
                 var f=facts.stream().filter(x->x.active() && x.employee().equals(s.employee())
                         && x.added()==s.added() && x.binding()==s.binding() && x.auth().equals(s.auth())
@@ -273,15 +284,22 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
                     profile=new WecomStatus.Profile(f.nickname(),WecomDelta.avatarAllowed(f.avatar())?f.avatar():null,
                             display,full?id:null,full);
                 }
-                if(inPage || mine && a.rights().containsKey("notes")){
+                if(inPage || a.rights().containsKey("notes")){
                     fields=read.follow(lease,employee,f,mine,inPage?a.rights():Map.of("notes",a.rights().get("notes")));
-                    if(mine && fields!=null && fields.remark()!=null)
-                        note=fields.remark().substring(0,Math.min(40,fields.remark().length()));
+                    if(fields!=null){
+                        addWay=fields.addWay();
+                        tags=fields.tags()==null?List.of():fields.tags();
+                        tagOptions.addAll(tags);
+                        if(fields.remark()!=null && !fields.remark().isBlank()){
+                            remarkSummary=fields.remark().substring(0,Math.min(40,fields.remark().length()));
+                            if(mine && note==null)note=remarkSummary;
+                        }
+                    }
                 }
-                summary.add(new Interval(mine,f.name(),s.added(),null,"ACTIVE",null));
+                summary.add(new Interval(mine,f.name(),s.added(),null,"ACTIVE",null,null,addWay,tags,remarkSummary));
             }
             if(inPage)timeline.add(new Interval(mine,s.current()?s.employeeName():null,s.added(),s.ended(),
-                    s.current()?"ACTIVE":s.basis(),fields));
+                    s.current()?"ACTIVE":s.basis(),fields,null,addWay,tags,remarkSummary));
         }
         if(!active && !c.visible().isEmpty()){
             var newest=c.visible().stream().max(Comparator.comparingLong(Segment::added)).orElseThrow();
@@ -291,11 +309,46 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
                 c.link().stores(),timeline,last);
     }
 
+    private boolean matchesDetailFilter(Access a,Query q,Candidate c,List<Fact> facts,Map<String,Lease> leases,long start,long end){
+        if(!"ACTIVE".equals(c.state()))return false;
+        String needle=q.tag()==null?null:q.tag().toLowerCase(Locale.ROOT);
+        for(var s:c.visible()){
+            if(!s.current() || s.added()<start || s.added()>=end)continue;
+            if(q.employeeId()!=null && !q.employeeId().equals(s.employee()))continue;
+            var lease=leases.get(s.auth());
+            var employee=lease.staff().get(s.employee());
+            var fact=facts.stream().filter(x->x.active() && x.employee().equals(s.employee())
+                    && x.added()==s.added() && x.binding()==s.binding() && x.auth().equals(s.auth())
+                    && x.key().equals(s.key())).findFirst().orElse(null);
+            if(fact==null)continue;
+            var fields=read.follow(lease,employee,fact,s.employee().equals(a.self()),Map.of("notes",a.rights().get("notes")));
+            if(fields==null)continue;
+            if(q.addWay()!=null && !Objects.equals(q.addWay(),fields.addWay()))continue;
+            if(needle!=null && (fields.tags()==null || fields.tags().stream()
+                    .noneMatch(t->t!=null && t.toLowerCase(Locale.ROOT).contains(needle))))continue;
+            return true;
+        }
+        return false;
+    }
+
+    private List<Candidate> candidates(Access a,Query q,List<Long> ids,boolean mine,Map<String,Lease> leases,
+                                       Scan scan,long now,long start,long end){
+        var groups=segments(a.tenant(),mine?a.self():null,ids);
+        var contacts=groups.values().stream().map(group->group.getFirst().contact()).filter(Objects::nonNull).distinct().toList();
+        var links=links(a,contacts,mine,now);
+        var batchCandidates=new ArrayList<Candidate>();
+        for(var group:groups.values()){
+            var c=candidate(a,q,group,links,leases,scan,now,start,end);
+            if(c!=null)batchCandidates.add(c);
+        }
+        return batchCandidates;
+    }
+
     @Override
     @Transactional(isolation=Isolation.REPEATABLE_READ,readOnly=true)
     public Result read(Access a,Query q,String identity,String after,long now){
         boolean mine="MINE".equals(q.view()),detail=identity!=null;
-        var scan=new Scan(now,mine,detail?null:after);
+        var scan=new Scan(now,mine,detail?null:after,DirectoryPaging.offset(q.page(),q.size()));
         var leases=roster(a,mine,scan,now);
         if(leases.isEmpty()){
             boolean configured=!read.customerScopes(a.tenant()).isEmpty();
@@ -306,6 +359,7 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
                     previous.stream().min(Long::compareTo).orElse(null),scan.expires,Map.of(),null,null,null,List.of());
         }
         long start=day(q.addedFrom(),Long.MIN_VALUE),end=day(q.addedTo(),Long.MAX_VALUE);
+        boolean detailFilter=!detail && (q.addWay()!=null || q.tag()!=null);
         long lastId=0;
         do {
             var ids=detail?List.of(Long.valueOf(identity)):db.queryForList(
@@ -313,22 +367,39 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
                     Long.class,a.tenant(),lastId);
             if(ids.isEmpty())break;
             lastId=ids.getLast();
-            var groups=segments(a.tenant(),mine?a.self():null,ids);
-            var contacts=groups.values().stream().map(group->group.getFirst().contact()).filter(Objects::nonNull).distinct().toList();
-            var links=links(a,contacts,mine,now);
-            for(var group:groups.values()){
-                var c=candidate(a,q,group,links,leases,scan,now,start,end);
-                if(c!=null)scan.accept(c,q);
+            var batchCandidates=candidates(a,q,ids,mine,leases,scan,now,start,end);
+            if(detailFilter && !batchCandidates.isEmpty()){
+                var activeIds=batchCandidates.stream().filter(c->"ACTIVE".equals(c.state()))
+                        .map(c->Long.toString(c.id())).toList();
+                var batchFacts=activeIds.isEmpty()?Map.<String,List<Fact>>of():read.facts(a.tenant(),
+                        new WecomStatus.Query(q.view(),null,List.of(),activeIds,false),true,false);
+                for(var c:batchCandidates)
+                    if(matchesDetailFilter(a,q,c,batchFacts.getOrDefault(Long.toString(c.id()),List.of()),leases,start,end))
+                        scan.accept(c,q);
+            } else {
+                for(var c:batchCandidates)scan.accept(c,q);
             }
             if(detail || ids.size()<BLOCK)break;
         }while(true);
-        var selected=scan.page.stream().sorted(ORDER).toList();
+        var ranks=scan.selected();
+        List<Candidate> selected;
+        if(scan.offset==0 || ranks.isEmpty()){
+            selected=ranks.stream().map(Rank::retained).toList();
+        }else{
+            // Read only the chosen page again under the same repeatable-read snapshot.
+            var byId=new HashMap<Long,Candidate>();
+            var pageIds=ranks.stream().map(Rank::id).toList();
+            for(var c:candidates(a,q,pageIds,mine,leases,scan,now,start,end))byId.put(c.id(),c);
+            if(byId.size()!=ranks.size())throw changed();
+            selected=pageIds.stream().map(byId::get).toList();
+        }
         var ids=selected.stream().filter(c->"ACTIVE".equals(c.state())).map(c->Long.toString(c.id())).toList();
         var facts=ids.isEmpty()?Map.<String,List<Fact>>of():read.facts(a.tenant(),
                 new WecomStatus.Query(q.view(),null,List.of(),ids,false),a.rights().containsKey("notes"),false);
         int skip=detail && after!=null?Integer.parseInt(after):0;
+        var tagOptions=new TreeSet<String>();
         var items=selected.stream().map(c->render(a,c,facts.getOrDefault(Long.toString(c.id()),List.of()),
-                leases,detail,skip,q.size(),scan.last)).toList();
+                leases,detail,skip,q.size(),scan.last,tagOptions)).toList();
         String next=null;
         if(detail && !selected.isEmpty() && selected.getFirst().visible().size()>skip+q.size())next=""+(skip+q.size());
         if(!detail && scan.hasMore)next=selected.getLast().key();
@@ -338,7 +409,8 @@ public class JdbcWecomCustomerStore implements WecomCustomerStore {
         return new Result(items,complete?scan.total:null,next,mine?HexFormat.of().formatHex(scan.digest.digest()):"keyset",
                 status,scan.last,scan.expires,scan.batches,linked?(long)scan.people.size():null,
                 complete?scan.active:null,linked?(long)scan.stores.size():null,
-                scan.employees.entrySet().stream().map(e->new Ref(e.getKey(),e.getValue())).toList());
+                scan.employees.entrySet().stream().map(e->new Ref(e.getKey(),e.getValue())).toList(),
+                null,List.of(),List.copyOf(tagOptions));
     }
 
     @Override

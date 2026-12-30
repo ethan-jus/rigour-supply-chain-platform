@@ -74,11 +74,13 @@ public class DhbScheduleService {
                     write ? "integration:dhb:write" : "integration:dhb:read");
     }
 
+    private static final Set<String> NON_DHB_KEYS = Set.of("BI_REFRESH", "WECOM_DIRECTORY");
+
     public void tick() {
         if (worker.isStopping()) return;
         for (var entry : schedules.running()) {
             var p = entry.plan();
-            if ("BI_REFRESH".equals(p.key())) continue;
+            if (NON_DHB_KEYS.contains(p.key())) continue;
             var job = jobs.find(UUID.fromString(entry.tenant()), UUID.fromString(p.runningJobId()));
             if (job.isEmpty()) {
                 if (p.lastStartedAt().isBefore(clock.instant().minusSeconds(120)))
@@ -118,7 +120,7 @@ public class DhbScheduleService {
         }
         for (var entry : schedules.due(clock.instant())) {
             var p = entry.plan();
-            if ("BI_REFRESH".equals(p.key())) continue;
+            if (NON_DHB_KEYS.contains(p.key())) continue;
             var id = UUID.randomUUID();
             if (!schedules.claim(
                     entry.tenant(), p.key(), p.version(), id.toString(), clock.instant())) continue;

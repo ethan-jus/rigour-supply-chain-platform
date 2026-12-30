@@ -59,6 +59,18 @@ class JdbcPersonDirectoryTest {
         assertThat(phone.phoneState()).isEqualTo("VERIFIED");
         assertThat(phone.visibleStoreCount()).isEqualTo(2);
         assertThat(phone.channels()).containsExactly("PHONE");
+        var allResult=read(query(null,null,null,null),null,initial);
+        assertThat(allResult.roles()).contains("店长","老板");
+        assertThat(allResult.stats()).isNotNull();
+        assertThat(allResult.stats().totalPeople()).isEqualTo(2);
+        assertThat(allResult.stats().withPhone()).isEqualTo(1);
+        assertThat(allResult.stats().multiStorePeople()).isEqualTo(1);
+        assertThat(allResult.stats().primaryPeople()).isEqualTo(2);
+        jdbc.update("UPDATE crm_store_summary SET cooperation_status='COOPERATED', last_visit_at=UTC_TIMESTAMP() WHERE tenant_id=? AND store_id=?",f.tenant,other);
+        var coop=read(new Query("ALL",null,null,null,null,null,null,null,50,null,"COOPERATED",true),null,initial);
+        assertThat(coop.total()).isOne();
+        assertThat(coop.items().getFirst().stores().getFirst().cooperationStatus()).isEqualTo("COOPERATED");
+        assertThat(coop.items().getFirst().stores().getFirst().lastVisitAt()).isNotNull();
         var detail=read(query(null,null,null,null),"91001",initial).items().getFirst();
         assertThat(detail.methods()).hasSize(1);
         dao=new JdbcPersonDirectoryStore(jdbc,null,true,true);
@@ -172,5 +184,46 @@ class JdbcPersonDirectoryTest {
         assertThat(read(new Query("MINE",null,null,null,null,null,null,null,10),null,initial).total()).isZero();
         access=new Rights(f.national(READ,null),f.national("crm:store:library-read",null),f.national(STATUS,null));
         assertThat(read(query(null,null,null,null),null,initial).total()).isEqualTo(2);
+    }
+
+    @Test void jumpsToLastPageAfterFilteringAndDeduplicatingPeople(){
+        jdbc.update("""
+                INSERT INTO crm_contact_person
+                WITH RECURSIVE seq(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM seq WHERE n<99)
+                SELECT 96000+a.n*100+b.n,?, '分页联系人',1,NOW(),NOW(),'a','a'
+                FROM seq a CROSS JOIN seq b WHERE a.n*100+b.n<5943
+                """,f.tenant);
+        jdbc.update("""
+                INSERT INTO crm_store_contact
+                SELECT tenant_id,?,id,'店长',1,'ACTIVE',1,NOW(),NOW(),'a','a'
+                FROM crm_contact_person WHERE tenant_id=? AND name='分页联系人'
+                """,fixture.store,f.tenant);
+        link(96002,other,"店主");
+        add(110000,"筛选之外");
+        var last=read(new Query("ALL","分页联系人",null,null,null,null,null,null,20,298),null,initial);
+        assertThat(last.total()).isEqualTo(5943);
+        assertThat(last.stats().multiStorePeople()).isOne();
+        assertThat(last.items()).extracting(Person::contactId).containsExactly("96002","96001","96000");
+        assertThat(last.items().getFirst().visibleStoreCount()).isEqualTo(2);
+        assertThat(last.next()).isNull();
+        var large=read(new Query("ALL","分页联系人",null,null,null,null,null,null,200,2),null,initial);
+        assertThat(large.items()).hasSize(200);
+        assertThat(large.items().getFirst().contactId()).isEqualTo("101742");
+        assertThat(large.stats()).isEqualTo(last.stats());
+    }
+
+    @Test void privateDirectoryPagesByAuthorizedPerson(){
+        for(int i=0;i<7;i++)add(94000+i,"分页联系人");
+        link(94003,other,"负责人");
+        add(95000,"其他人");
+        for(String view:List.of("MINE","TEAM")){
+            var page=read(new Query(view,"分页联系人",null,null,null,null,null,null,3,2),null,initial);
+            assertThat(page.items()).extracting(Person::contactId).containsExactly("94003","94002","94001");
+            assertThat(page.items().getFirst().visibleStoreCount()).isEqualTo("MINE".equals(view)?1:2);
+            assertThat(page.stats().totalPeople()).isEqualTo(7);
+            var beyond=read(new Query(view,"分页联系人",null,null,null,null,null,null,200,Integer.MAX_VALUE),null,initial);
+            assertThat(beyond.total()).isEqualTo(7);
+            assertThat(beyond.items()).isEmpty();
+        }
     }
 }

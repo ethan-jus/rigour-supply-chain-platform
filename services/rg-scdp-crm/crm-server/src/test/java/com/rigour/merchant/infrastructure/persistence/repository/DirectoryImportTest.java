@@ -58,7 +58,8 @@ class DirectoryImportTest {
         try(var mysql=new MySQLContainer<>("mysql:8.4")){
             if(url==null)mysql.start();
             var ds=url==null?new DriverManagerDataSource(mysql.getJdbcUrl(),mysql.getUsername(),mysql.getPassword())
-                    :new DriverManagerDataSource(url,"root","");
+                    :new DriverManagerDataSource(url,System.getenv().getOrDefault("CRM_DIRECTORY_TEST_USER","root"),
+                            System.getenv().getOrDefault("CRM_DIRECTORY_TEST_PASSWORD",""));
             var db=new JdbcTemplate(ds);
             assertThat(db.queryForList("SHOW TABLES")).isEmpty();
             if(mode.equals("UPGRADE"))Flyway.configure().dataSource(ds).target("63").load().migrate();
@@ -82,9 +83,33 @@ class DirectoryImportTest {
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_identity WHERE avatar_url='https://wx.qlogo.cn/img/0'",Integer.class)).isEqualTo(3);
             var result=reader.read(all,q,null,null,now*1000);
             assertThat(result.total()).isEqualTo(4L);
+            var last=reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,1,4),null,null,now*1000);
+            assertThat(last.total()).isEqualTo(4L);
+            assertThat(last.items()).containsExactly(result.items().getLast());
+            assertThat(last.next()).isNull();
+            var tagged=reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,2,null,1,"标签",null,null,2),
+                    null,null,now*1000);
+            assertThat(tagged.total()).isEqualTo(3L);
+            assertThat(tagged.items()).hasSize(1);
+            assertThat(tagged.next()).isNull();
+            var pastEnd=reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,200,Integer.MAX_VALUE),
+                    null,null,now*1000);
+            assertThat(pastEnd.total()).isEqualTo(4L);
+            assertThat(pastEnd.items()).isEmpty();
+            assertThat(pastEnd.next()).isNull();
+            assertThat(result.teams()).containsExactly("团队","总部");
+            assertThat(result.tags()).contains("标签");
             assertThat(result.summary()).containsEntry("pendingNet",1).containsEntry("sales",2).containsEntry("salesPairs",3);
+            assertThat(reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,20,"总部",null,null),null,null,now*1000).total()).isEqualTo(1L);
+            assertThat(reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,20,null,1,"标签"),null,null,now*1000).total()).isEqualTo(3L);
+            assertThat(reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,20,null,2,null),null,null,now*1000).total()).isZero();
             var self=reader.read(access("SELF"),query("MINE","ACTIVE"),null,null,now*1000);
             assertThat(self.total()).isEqualTo(1L);assertThat(self.summary()).isNull();
+            var firstFollow=self.items().getFirst().visibleFollowSummary().getFirst();
+            assertThat(firstFollow.team()).isEqualTo("总部");
+            assertThat(firstFollow.addWay()).isEqualTo(1);
+            assertThat(firstFollow.tags()).containsExactly("标签");
+            assertThat(firstFollow.remarkSummary()).isEqualTo("手机•••");
             var id=self.items().getFirst().identityId();
             assertThat(self.items().getFirst().profile().avatarUrl()).isEqualTo("https://wx.qlogo.cn/img/0");
             var detail=reader.read(access("DEPARTMENT"),query("ALL","ANY"),id,null,now*1000).items().getFirst();
@@ -102,6 +127,54 @@ class DirectoryImportTest {
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_relation WHERE active=0",Integer.class)).isOne();
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_identity WHERE contact_id IS NOT NULL",Integer.class)).isZero();
             assertThatThrownBy(()->imp.accept(first)).isInstanceOf(IllegalArgumentException.class);
+            // 一人多企微号：同一 HR 员工 1 拥有主号 a 与附加号 a2 (primary=false)
+            var multiStaff=List.of(
+                    new Account("a","甲","1","A","8","总部",true,true),
+                    new Account("a2","甲","1","A","8","总部",true,false),
+                    new Account("b","乙","2","B","9","团队",true,true),
+                    new Account("c","其他",null,null,null,null,false,null));
+            var multiRows=List.of(
+                    contact("a","U","张二"),contact("a2","U","张二"),contact("a2","extra","副号客"),
+                    contact("b","U","张二"),contact("b","new","新增"),contact("c","k","李"));
+            imp.accept(new Batch(t,"corp",now+2,null,multiStaff,multiRows,List.of()));
+            var multiAll=reader.read(all,q,null,null,(now+3)*1000);
+            assertThat(multiAll.total()).isEqualTo(4L);
+            assertThat(multiAll.employees()).hasSize(2);
+            assertThat(multiAll.summary()).containsEntry("sales",3).containsEntry("salesPairs",5).containsEntry("other",1);
+            var emp1=reader.read(all,new Query("ALL",null,null,"SALES","1",null,null,null,20),null,null,(now+3)*1000);
+            assertThat(emp1.total()).isEqualTo(2L);
+            var mine1=reader.read(access("SELF"),query("MINE","ACTIVE"),null,null,(now+3)*1000);
+            assertThat(mine1.total()).isEqualTo(2L);
+            assertThat(mine1.items()).allSatisfy(row->assertThat(row.visibleFollowSummary()).allSatisfy(i->assertThat(i.mine()).isTrue()));
+            var multiStats=stats.snapshot(UUID.fromString(t));
+            assertThat(multiStats.sellers()).hasSize(2);
+            assertThat(multiStats.sellers().stream().filter(s->s.id().equals("1")).findFirst().orElseThrow()
+                    .days().values().stream().flatMap(List::stream).distinct().count()).isEqualTo(2L);
+            // 部门树（父部门包含子部门）筛选 + 统计汇总实时随筛选条件联动
+            var treeClient=new com.rigour.merchant.application.port.out.CrmEmployeeClient(){
+                @Override public Map<String,String> names(String tenant,List<String> codes){return Map.of();}
+                @Override public Owner owner(String tenant,String code){return null;}
+                @Override public List<String> departmentMembers(String tenant,List<String> depts,boolean desc){return List.of();}
+                @Override public List<Owner> search(String tenant,String kw){return List.of();}
+                @Override public List<Long> departed(String tenant,List<Long> ids){return List.of();}
+                @Override public List<Department> salesDepartments(String tenant){
+                    return List.of(
+                            new Department("100",null,"华东战区"),
+                            new Department("8","100","总部"),
+                            new Department("9","100","团队"));
+                }
+            };
+            var treeReader=new DirectoryCustomers(db,secret,treeClient);
+            var parentDeptRes=treeReader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,20,null,null,null,"100"),null,null,(now+3)*1000);
+            assertThat(parentDeptRes.departments()).hasSize(3);
+            assertThat(parentDeptRes.total()).isEqualTo(3L);
+            assertThat(parentDeptRes.summary()).containsEntry("enterprise",3).containsEntry("sales",3).containsEntry("other",0).containsEntry("pending",0);
+            var childDeptRes=treeReader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,20,null,null,null,"8"),null,null,(now+3)*1000);
+            assertThat(childDeptRes.total()).isEqualTo(2L);
+            assertThat(childDeptRes.summary()).containsEntry("enterprise",2).containsEntry("sales",2).containsEntry("other",0);
+            var kwRes=treeReader.read(all,new Query("ALL","李",null,"SALES",null,null,null,null,20,null,null,null,null),null,null,(now+3)*1000);
+            assertThat(kwRes.total()).isZero();
+            assertThat(kwRes.summary()).containsEntry("enterprise",1).containsEntry("sales",0).containsEntry("other",1);
         }
     }
 }

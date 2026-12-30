@@ -77,6 +77,27 @@ def staff(tenant):
     require(result and len({r[0] for r in result}) == len(result), 'ambiguous roster')
     return result
 
+
+def departed_staff(tenant):
+    # 只读查询 HR 离职员工姓名与原所属部门（不含手机号），用于离职待分配客户归属原员工。
+    sql = f"""
+    START TRANSACTION READ ONLY;
+    SELECT JSON_ARRAY(e.employee_code, e.employee_name,
+        CAST(e.department_id AS CHAR), COALESCE(d.department_name, ''),
+        COALESCE(DATE_FORMAT(e.leave_date, '%Y-%m-%d'), ''))
+    FROM hr_employee e
+    LEFT JOIN hr_department d ON d.tenant_id = e.tenant_id AND d.id = e.department_id
+    WHERE e.tenant_id = '{uuid.UUID(tenant)}' AND e.deleted = 0
+      AND (e.employment_status <> 'ACTIVE' OR e.leave_date IS NOT NULL)
+    ORDER BY e.leave_date DESC, e.id DESC;
+    ROLLBACK;"""
+    command = ['docker', 'exec', '-i', 'rigour-runtime-mysql-1', 'sh', '-ec',
+               'read -r MYSQL_PWD; export MYSQL_PWD; exec mysql -h rigour-runtime-mysql-1 -NBr --default-character-set=utf8mb4 -u "$1" rigour_hr',
+               'mysql', os.environ['DB_USERNAME']]
+    rows = subprocess.run(command, input=os.environ['DB_PASSWORD'] + '\n' + sql,
+                          text=True, capture_output=True, check=True, timeout=25)
+    return [json.loads(line) for line in rows.stdout.splitlines()]
+
 def display_matches(label, name, city):
     # 支持“深圳张三”“深圳-张三”“张三 138…”等。不可按姓名子串匹配。
     parts = re.findall(r'[\u4e00-\u9fff]+', label)
@@ -93,6 +114,82 @@ def sales_context(get):
     require(root in allowed or 1 in allowed, 'application scope gap')
     require(len(users) == len(directory) and users, 'ambiguous directory')
     return follow, depts, users, root
+
+
+def expand_multi_accounts(rows, base_matches, context):
+    follow, depts, users, root = context
+    names = collections.Counter((r[2], r[4]) for r in rows)
+    normalized = {}
+    claimed = {}
+    for eid, raw in base_matches.items():
+        uids = [raw] if isinstance(raw, str) else list(raw)
+        clean = []
+        for uid in uids:
+            k = uid.casefold()
+            u = users.get(k)
+            require(u and u['status'] == 1 and k in follow, 'invalid cached account')
+            require(k not in claimed or claimed[k] == eid, 'duplicate employee')
+            if k not in claimed:
+                claimed[k] = eid
+                clean.append(u['userid'])
+        if clean:
+            normalized[eid] = clean
+    result = {}
+    for eid, code, name, phone, did, dept, ok in rows:
+        uids = list(normalized.get(eid, []))
+        if ok and name and names[name, did] == 1:
+            city = re.sub('(市|战区)$', '', dept).replace('/', ' ')
+
+            def same_department(user):
+                return any(depts.get(i, {}).get('name') == city + '事业部'
+                           and depts[i]['parentid'] == root for i in user['department'])
+
+            existing = {x.casefold() for x in uids}
+            extras = sorted(
+                (u['userid'] for k, u in users.items()
+                 if u['status'] == 1 and k in follow and same_department(u)
+                 and display_matches(u['name'], name, city)
+                 and claimed.get(k) in (None, eid) and k not in existing),
+                key=str.casefold,
+            )
+            for uid in extras:
+                claimed[uid.casefold()] = eid
+                uids.append(uid)
+        if uids:
+            result[eid] = uids
+    all_uids = [u.casefold() for uids in result.values() for u in uids]
+    require(len(set(all_uids)) == len(all_uids), 'duplicate employee')
+    return result
+
+
+def match_accounts(rows, get, *, context=None):
+    ctx = context or sales_context(get)
+    follow, depts, users, root = ctx
+    mobiles = collections.Counter(r[3] for r in rows if r[3])
+    primary = {}
+    for eid, code, name, phone, did, dept, ok in rows:
+        if not ok or not name or (phone and mobiles[phone] != 1):
+            continue
+        city = re.sub('(市|战区)$', '', dept).replace('/', ' ')
+
+        def same_department(user):
+            return any(depts.get(i, {}).get('name') == city + '事业部'
+                       and depts[i]['parentid'] == root for i in user['department'])
+
+        if re.fullmatch('1[3-9][0-9]{9}', phone or ''):
+            try:
+                key = get('user/getuserid', {'mobile': phone})['userid'].casefold()
+            except ValueError as exc:
+                if str(exc) not in ('user/getuserid error 60111', 'user/getuserid error 46004'):
+                    raise
+                key = None
+            u = users.get(key) if key else None
+            if u and u['status'] == 1 and key in follow and name in u['name'] and same_department(u):
+                primary[eid] = [u['userid']]
+    matches = expand_multi_accounts(rows, primary, ctx)
+    total_uids = sum(len(v) for v in matches.values())
+    print('sales', len(rows), 'matched', len(matches), 'accounts', total_uids, flush=True)
+    return matches
 
 
 def match(rows, get, *, context=None):

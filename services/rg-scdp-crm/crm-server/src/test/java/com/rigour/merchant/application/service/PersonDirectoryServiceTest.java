@@ -77,6 +77,14 @@ class PersonDirectoryServiceTest {
         assertThatThrownBy(()->PersonDirectoryService.normalize(query("a".repeat(65),null))).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->PersonDirectoryService.normalize(new Query("MINE",null,null,null,null,null,null,null,51)))
                 .isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->PersonDirectoryService.normalize(new Query("ALL",null,null,null,null,null,null,null,20,"BAD",null,null)))
+                .isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->PersonDirectoryService.normalize(new Query("ALL",null,null,null,null,null,null,null,20,null,"BAD",null)))
+                .isInstanceOf(RequestValidationException.class);
+        var normalized=PersonDirectoryService.normalize(new Query("ALL",null,null,null,null,null,null,null,20,"PUBLIC","COOPERATED",true));
+        assertThat(normalized.ownershipState()).isEqualTo("PUBLIC");
+        assertThat(normalized.cooperationStatus()).isEqualTo("COOPERATED");
+        assertThat(normalized.primaryOnly()).isTrue();
     }
     @Test void companyCursorToleratesDataChangesButRevalidatesAccessWithoutEmployee(){
         employee=null;
@@ -93,6 +101,20 @@ class PersonDirectoryServiceTest {
             verify(store,times(2)).recheck(eq(t.toString()),any());
             when(pools.scope(READ)).thenThrow(new AuthorizationDeniedException(READ));
             assertThatThrownBy(()->service.read(next,null)).isInstanceOf(AuthorizationDeniedException.class);
+        }
+    }
+
+    @Test void numberedListsSupportLargerPagesButCannotCombinePagingModes(){
+        var q=PersonDirectoryService.normalize(new Query("ALL"," 筛选 ",null,null,null,null,null,null,200,298));
+        assertThat(q.keyword()).isEqualTo("筛选");
+        assertThat(q.size()).isEqualTo(200);
+        assertThat(q.page()).isEqualTo(298);
+        assertThat(DirectoryPaging.offset(Integer.MAX_VALUE,200)).isEqualTo(429496729200L);
+        for(var invalid:List.of(
+                new Query("ALL",null,null,null,null,null,null,null,20,0),
+                new Query("ALL",null,null,null,null,null,null,null,201,1),
+                new Query("ALL",null,null,null,null,null,null,"token",20,2))){
+            assertThatThrownBy(()->PersonDirectoryService.normalize(invalid)).isInstanceOf(RequestValidationException.class);
         }
     }
 }

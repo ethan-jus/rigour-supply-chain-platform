@@ -19,8 +19,9 @@ public class PersonDirectoryController {
 
     @GetMapping
     public ResponseEntity<ApiResponse<Page>> list(@RequestParam(defaultValue="MINE") String view,
-            @RequestParam(required=false) String cursor, @RequestParam(required=false) Integer size) {
-        return result(new Query(view,null,null,null,null,null,null,cursor,size), null);
+            @RequestParam(required=false) String cursor, @RequestParam(required=false) Integer size,
+            @RequestParam(required=false) Integer page) {
+        return result(new Query(view,null,null,null,null,null,null,cursor,size,page), null);
     }
 
     @GetMapping("/{contactId}")

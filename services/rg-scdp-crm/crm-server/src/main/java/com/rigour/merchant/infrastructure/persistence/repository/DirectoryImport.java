@@ -107,8 +107,14 @@ public class DirectoryImport {
                 profiles.put(external,new Profile(id,name,avatar));
                 inserts.add(new Object[]{id,tenant,hash(JSON.writeValueAsString(List.of(company,external))),name,
                         time(gen),company,external,avatar,time(gen)});
-            }else if(c!=null && (!name.equals(p.nickname()) || !Objects.equals(avatar,p.avatar()))){
-                updates.add(new Object[]{name,avatar,time(gen),tenant,p.id()});
+            }else if(c!=null){
+                String effectiveName = "企微客户".equals(name) && p.nickname()!=null && !p.nickname().isBlank()
+                        && !"待分配客户".equals(p.nickname()) && !"企微客户".equals(p.nickname())
+                        ? p.nickname() : name;
+                String effectiveAvatar = avatar != null ? avatar : p.avatar();
+                if(!effectiveName.equals(p.nickname()) || !Objects.equals(effectiveAvatar,p.avatar())){
+                    updates.add(new Object[]{effectiveName,effectiveAvatar,time(gen),tenant,p.id()});
+                }
             }
         });
         write("INSERT INTO crm_wecom_identity(id,tenant_id,identity_key,display_name,created_at,identity_scope,external_userid,avatar_url,observed_at) VALUES(?,?,?,?,?,?,?,?,?)",inserts);
@@ -134,31 +140,60 @@ public class DirectoryImport {
         }
         check(previous.size()*10<=Math.max(10,seen.size()));
         var ended=new ArrayList<Object[]>();
-        previous.keySet().forEach(k->ended.add(new Object[]{time(gen),tenant,k.id(),k.employee(),time(k.added()),scope}));
-        write("UPDATE crm_wecom_relation SET active=0,ended_at=?,end_basis='SNAPSHOT_DELETE' WHERE tenant_id=? AND identity_id=? AND employee_id=? AND added_at=? AND scope_key=?",ended);
+        previous.keySet().forEach(k->ended.add(new Object[]{time(gen),time(gen),tenant,k.id(),k.employee(),time(k.added()),scope}));
+        write("UPDATE crm_wecom_relation SET active=0,ended_at=?,end_basis='SNAPSHOT_DELETE',lost_reason=COALESCE(lost_reason,'SNAPSHOT_MISSING'),lost_at=COALESCE(lost_at,?) WHERE tenant_id=? AND identity_id=? AND employee_id=? AND added_at=? AND scope_key=?",ended);
         write("""
                 INSERT INTO crm_wecom_relation(tenant_id,identity_id,scope_key,employee_id,employee_name,added_at,observed_at,source_type,directory_digest,active,acquisition)
                 VALUES(?,?,?,?,?,?,?,?,?,1,0) AS incoming ON DUPLICATE KEY UPDATE employee_name=incoming.employee_name,
                 observed_at=incoming.observed_at,source_type=incoming.source_type,directory_digest=incoming.directory_digest,
-                active=1,ended_at=NULL,end_basis=NULL
+                active=1,ended_at=NULL,end_basis=NULL,lost_reason=NULL,lost_at=NULL
                 """,relations);
         write("""
                 INSERT INTO crm_wecom_relation_detail(tenant_id,identity_id,employee_id,added_at,ciphertext,key_version)
                 VALUES(?,?,?,?,?,'dir1') AS incoming ON DUPLICATE KEY UPDATE ciphertext=incoming.ciphertext
                 """,details);
         var open=new HashSet<Pending>();
-        db.query("SELECT identity_id,handover_userid,dimission_time FROM crm_wecom_unassigned WHERE tenant_id=? AND resolved IS NULL",
-                r->{open.add(new Pending(r.getLong(1),r.getString(2),r.getTimestamp(3).toInstant().getEpochSecond()));},tenant);
+        var existingMeta=new HashMap<Pending,String>();
+        db.query("SELECT identity_id,handover_userid,dimission_time,handover_name FROM crm_wecom_unassigned WHERE tenant_id=? AND resolved IS NULL",
+                r->{
+                    var key=new Pending(r.getLong(1),r.getString(2),r.getTimestamp(3).toInstant().getEpochSecond());
+                    open.add(key);
+                    existingMeta.put(key,r.getString(4));
+                },tenant);
+        var departedOwners=WecomDepartedMatcher.resolveAll(b.pending(),old==null?null:old.accounts(),b.departedStaff());
         var handovers=new ArrayList<Object[]>();
+        var ownerMetaUpdates=new ArrayList<Object[]>();
         var owners=new HashSet<String>();
         for(var h:b.pending()){
             long id=profiles.get(h.external()).id();
             owners.add(h.uid());pending.add(id);
-            if(!open.remove(new Pending(id,h.uid(),h.leftAt())))
-                handovers.add(new Object[]{tenant,id,h.uid(),time(h.leftAt()),gen});
+            var key=new Pending(id,h.uid(),h.leftAt());
+            var info=departedOwners.get(h.uid());
+            if(!open.remove(key)){
+                handovers.add(new Object[]{tenant,id,h.uid(),time(h.leftAt()),gen,
+                        info==null?null:info.employeeCode(),info==null?null:info.name(),
+                        info==null?null:info.departmentId(),info==null?null:info.departmentName()});
+            } else if(info!=null && existingMeta.get(key)==null){
+                ownerMetaUpdates.add(new Object[]{info.employeeCode(),info.name(),info.departmentId(),info.departmentName(),
+                        tenant,id,h.uid(),time(h.leftAt())});
+            }
         }
         // A fully assigned roster is valid. The collector requires two complete, identical handover scans.
-        write("INSERT INTO crm_wecom_unassigned VALUES(?,?,?,?,?,NULL) ON DUPLICATE KEY UPDATE resolved=NULL",handovers);
+        write("""
+                INSERT INTO crm_wecom_unassigned(tenant_id,identity_id,handover_userid,dimission_time,first_seen,resolved,
+                    handover_employee_code,handover_name,handover_department_id,handover_department_name)
+                VALUES(?,?,?,?,?,NULL,?,?,?,?)
+                ON DUPLICATE KEY UPDATE resolved=NULL,
+                    handover_employee_code=COALESCE(VALUES(handover_employee_code),handover_employee_code),
+                    handover_name=COALESCE(VALUES(handover_name),handover_name),
+                    handover_department_id=COALESCE(VALUES(handover_department_id),handover_department_id),
+                    handover_department_name=COALESCE(VALUES(handover_department_name),handover_department_name)
+                """,handovers);
+        write("""
+                UPDATE crm_wecom_unassigned
+                SET handover_employee_code=?,handover_name=?,handover_department_id=?,handover_department_name=?
+                WHERE tenant_id=? AND identity_id=? AND handover_userid=? AND dimission_time=?
+                """,ownerMetaUpdates);
         var resolved=new ArrayList<Object[]>();
         open.forEach(h->resolved.add(new Object[]{gen,tenant,h.id(),h.uid(),time(h.leftAt())}));
         write("UPDATE crm_wecom_unassigned SET resolved=? WHERE tenant_id=? AND identity_id=? AND handover_userid=? AND dimission_time=?",resolved);

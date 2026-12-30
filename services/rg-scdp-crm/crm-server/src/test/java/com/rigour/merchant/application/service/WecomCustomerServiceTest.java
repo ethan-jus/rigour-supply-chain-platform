@@ -70,8 +70,51 @@ class WecomCustomerServiceTest {
             new Query("TEAM",null,null,null,null,null,null,null,20),
             new Query("ALL",null,null,null,null,"2026-12-01","2026-11-01",null,20),
             new Query("MINE",null,null,null,"bad",null,null,null,20),
-            new Query("MINE",null,null,null,null,null,null,null,51)))
+            new Query("MINE",null,null,null,null,null,null,null,51),
+            new Query("MINE",null,null,null,null,null,null,null,20,0),
+            new Query("MINE",null,null,null,null,null,null,"token",20,2),
+            new Query("MINE",null,null,null,null,null,null,null,201,1),
+            new Query("ALL",null,null,null,null,null,null,null,20,null,999,null),
+            new Query("ALL",null,null,null,null,null,null,null,20," ",null,null),
+            new Query("ALL",null,null,null,null,null,null,null,20,null,null,"a".repeat(65))))
             assertThatThrownBy(()->WecomCustomerService.normalize(q)).isInstanceOf(RequestValidationException.class);
+        var valid=WecomCustomerService.normalize(new Query("ALL",null,null,null,null,null,null,null,20,"西安一区",1,"重点门店"));
+        assertThat(valid.team()).isEqualTo("西安一区");
+        assertThat(valid.addWay()).isEqualTo(1);
+        assertThat(valid.tag()).isEqualTo("重点门店");
+    }
+    @Test void directPageRequestsPreserveFiltersAndRecheckAccess(){
+        try(var auth=mockStatic(AuthorizationContext.class)){
+            auth.when(AuthorizationContext::requireCurrent).thenReturn(actor);
+            auth.when(()->AuthorizationContext.hasPermission(READ)).thenReturn(true);
+            when(pools.scope(anyString())).thenAnswer(i->scope(i.getArgument(0),1));
+            when(clock.millis()).thenReturn(1000L);
+            when(store.read(any(),any(),isNull(),isNull(),anyLong())).thenReturn(result("first"));
+            var query=new Query("ALL"," 客户 ",null,"ACTIVE",null,null,null,null,200,"总部",null,null,"8",null,30);
+            var controller=new WecomCustomerController(service);
+            assertThat(controller.search(query).getBody().data().nextCursor()).isNull();
+            verify(store).read(any(),eq(new Query("ALL","客户",null,"ACTIVE",null,null,null,null,200,"总部",null,null,"8",null,30)),
+                    isNull(),isNull(),eq(1000L));
+            when(store.read(any(),any(),isNull(),isNull(),anyLong())).thenReturn(
+                    new Result(List.of(),null,"123-45","first","PARTIAL",1L,30000L,Map.of(),null,null,null,List.of()));
+            assertThat(controller.list("MINE",null,null,298).getBody().data().nextCursor()).isNotBlank();
+            verify(store).read(any(),eq(new Query("MINE",null,null,"ACTIVE",null,null,null,null,20,298)),
+                    isNull(),isNull(),eq(1000L));
+            verify(store,times(2)).recheck(eq(t.toString()),any());
+            verify(pools,times(4)).scope(READ);
+            assertThatThrownBy(()->service.read(query,"1")).isInstanceOf(RequestValidationException.class);
+        }
+    }
+    @Test void rejectsTagAndChannelFilterWithoutNotesPermission(){
+        try(var auth=mockStatic(AuthorizationContext.class)){
+            auth.when(AuthorizationContext::requireCurrent).thenReturn(actor);
+            auth.when(()->AuthorizationContext.hasPermission(READ)).thenReturn(true);
+            when(pools.scope(anyString())).thenAnswer(i->scope(i.getArgument(0),1));
+            assertThatThrownBy(()->service.read(new Query("MINE",null,null,null,null,null,null,null,20,null,1,null),null))
+                    .isInstanceOf(AuthorizationDeniedException.class);
+            assertThatThrownBy(()->service.read(new Query("MINE",null,null,null,null,null,null,null,20,null,null,"VIP"),null))
+                    .isInstanceOf(AuthorizationDeniedException.class);
+        }
     }
     @Test void companyCursorToleratesDataChangesButRevalidatesAccessWithoutEmployee(){
         employee=null;

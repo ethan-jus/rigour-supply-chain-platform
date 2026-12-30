@@ -142,8 +142,57 @@ class VerifiedSales(unittest.TestCase):
         for endpoint, body in [('user/list', {'userlist':[dict(userid='0', name='深圳张三',
                                                                status=2, department=[3])]}),
                                ('externalcontact/get_follow_user_list', {'follow_user':['1']}),
-                               ('agent/get', {'allow_partys':{'partyid':[3]}})]:
+                               ('agent/get', {'allow_partys':{'partyid':[3]}}),]:
             def changed(path, *args, **kwargs):
                 return body if path == endpoint else self.limited(path,*args,**kwargs)
             with self.assertRaises(ValueError):
                 self.verify('t', self.sales, changed, self.path, 101)
+
+    def test_multi_accounts_for_single_employee_and_legacy_cache_upgrade(self):
+        # 同一员工同部门双企微号：手机号命中主号 1，自动挂接同部门同名副号 0
+        dual_api = PeopleTest().api(mobile='1', names=('张三', '张三'))
+        self.assertEqual(sync.match_accounts([PeopleTest.row], dual_api), {'7': ['1', '0']})
+        # 同部门存在两名同名 HR 员工时，拒绝按姓名抢占副号，仅保留手机号精确命中
+        other = PeopleTest.row.copy()
+        other[0], other[3] = '8', '13900000000'
+        def one_phone_api(path, body=None, **kwargs):
+            if path == 'user/getuserid':
+                if body and body.get('mobile') == '13800000000':
+                    return {'userid': '1'}
+                raise ValueError('user/getuserid error 46004')
+            return dual_api(path, body, **kwargs)
+        self.assertEqual(sync.match_accounts([PeopleTest.row, other], one_phone_api), {'7': ['1']})
+        # 老缓存单值 str 在 45009 限流下复用主号，并自动补齐同部门同名副号
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder) / 'verified-sales.json'
+            from wecom_directory import signature
+            ctx = sync.sales_context(dual_api)
+            sig = signature('t', [PeopleTest.row], ctx)
+            sync.publish({'signature': sig, 'verified': 100, 'matches': {'7': '1'}}, cache)
+            def rate_limited(path, *args, **kwargs):
+                if path == 'user/getuserid':
+                    raise ValueError('user/getuserid error 45009')
+                return dual_api(path, *args, **kwargs)
+            reused = self.verify('t', [PeopleTest.row], rate_limited, cache, 200)
+            self.assertEqual(reused['verified'], 100)
+            self.assertEqual(reused['matches'], {'7': ['1', '0']})
+
+    def test_schedule_next_run_utc(self):
+        import datetime
+        from wecom_directory import next_run_utc
+        now = datetime.datetime(2026, 12, 29, 9, 10, 0, tzinfo=datetime.timezone.utc)  # 北京 17:10
+        self.assertIsNone(next_run_utc(False, 'FIXED_DELAY', 5, None, now))
+        self.assertEqual(
+            next_run_utc(True, 'FIXED_DELAY', 5, None, now),
+            datetime.datetime(2026, 12, 29, 9, 15, 0, tzinfo=datetime.timezone.utc),
+        )
+        # 北京 18:30（当日未到 -> 当日 UTC 10:30）
+        self.assertEqual(
+            next_run_utc(True, 'DAILY', None, '18:30', now),
+            datetime.datetime(2026, 12, 29, 10, 30, 0, tzinfo=datetime.timezone.utc),
+        )
+        # 北京 02:00（当日已过 -> 次日 UTC 18:00）
+        self.assertEqual(
+            next_run_utc(True, 'DAILY', None, '02:00', now),
+            datetime.datetime(2026, 12, 29, 18, 0, 0, tzinfo=datetime.timezone.utc),
+        )

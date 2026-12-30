@@ -53,15 +53,17 @@ public class WecomCustomerService {
         if(value.isBlank() || value.length()>length || value.chars().anyMatch(Character::isISOControl)) throw invalid();
         return value.strip();
     }
+    private static final Set<Integer> ADD_WAYS = Set.of(0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,201,202);
+
     static Query normalize(Query q) {
         if(q==null) throw invalid();
         String view=Objects.requireNonNullElse(q.view(),"MINE");
         String state=Objects.requireNonNullElse(q.relationState(),"ACTIVE");
         int size=q.size()==null?20:q.size();
-        if(size<1 || size>50 || !Set.of("MINE","ALL").contains(view)
-                || !Set.of("ACTIVE","ENDED","STALE","ANY","SALES","OTHER","UNASSIGNED").contains(state)
+        if(!DirectoryPaging.valid(q.page(),size,q.cursor()) || !Set.of("MINE","ALL").contains(view)
+                || !Set.of("ACTIVE","ENDED","STALE","ANY","SALES","OTHER","UNASSIGNED","LOST").contains(state)
                 || q.linkState()!=null && !Set.of("UNBOUND","NO_STORE","LINKED","PENDING").contains(q.linkState())
-                || q.cursor()!=null && q.cursor().length()>512) throw invalid();
+                || q.addWay()!=null && !ADD_WAYS.contains(q.addWay())) throw invalid();
         try {
             var start=q.addedFrom()==null?null:java.time.LocalDate.parse(q.addedFrom());
             var end=q.addedTo()==null?null:java.time.LocalDate.parse(q.addedTo());
@@ -69,7 +71,8 @@ public class WecomCustomerService {
             for(var d:Arrays.asList(start,end)) if(d!=null && (d.getYear()<1900 || d.getYear()>9999))throw invalid();
         } catch(java.time.DateTimeException ex){ throw invalid(); }
         return new Query(view,clean(q.keyword(),64),q.linkState(),state,id(q.employeeId()),
-                q.addedFrom(),q.addedTo(),q.cursor(),size);
+                q.addedFrom(),q.addedTo(),q.cursor(),size,clean(q.team(),64),q.addWay(),clean(q.tag(),64),
+                id(q.departmentId()),clean(q.handoverUserid(),64),q.page());
     }
 
     private StoreScope scope(CallerIdentity actor,String action,StoreScope page,boolean all) {
@@ -110,6 +113,7 @@ public class WecomCustomerService {
         }
         require(grants.keySet().containsAll(Set.of("status","identity")));
         require(q.linkState()==null || grants.containsKey("person"));
+        require((q.tag()==null && q.addWay()==null) || grants.containsKey("notes"));
         return new Access(page,base,Collections.unmodifiableMap(grants));
     }
     private static void append(MessageDigest hash, Object value) {
@@ -120,7 +124,8 @@ public class WecomCustomerService {
         try {
             var h=MessageDigest.getInstance("SHA-256");
             for(var v:new Object[]{actor.tenantId(), actor.userId(), actor.sessionId(),actor.tenantPolicyVersion(),
-                    q.view(),q.keyword(),q.linkState(),q.relationState(),q.employeeId(),q.addedFrom(),q.addedTo(),q.size(),detail})
+                    q.view(),q.keyword(),q.linkState(),q.relationState(),q.employeeId(),q.addedFrom(),q.addedTo(),
+                    q.team(),q.addWay(),q.tag(),q.departmentId(),q.handoverUserid(),q.size(),detail})
                 append(h,v);
             var scopes=new ArrayList<>(List.of(r.page(),r.base()));
             scopes.addAll(r.rights().values());
@@ -144,6 +149,7 @@ public class WecomCustomerService {
                     && actor.tenantId()!=null && actor.userId()!=null && AuthorizationContext.hasPermission(READ));
             var q=normalize(input);
             id(detail);
+            if(detail!=null && q.page()!=null) throw invalid();
             if(!store.directory() && !Set.of("ACTIVE","ENDED","STALE","ANY").contains(q.relationState())) throw invalid();
             var access=rights(actor,q);
             var domain=binding(actor,access,q,detail);
@@ -164,12 +170,20 @@ public class WecomCustomerService {
             store.recheck(access.tenant(),data.batches());
             var asOf=clock.millis();
             if(data.expires()<=asOf) throw expired();
-            var next=data.next()==null?null:Base64.getUrlEncoder().withoutPadding().encodeToString(RecordEnvelope.seal(
+            // Incomplete projections cannot publish a total. The list still needs a next-page signal.
+            boolean needsCursor=q.page()==null || data.total()==null;
+            var next=!needsCursor || data.next()==null?null:Base64.getUrlEncoder().withoutPadding().encodeToString(RecordEnvelope.seal(
                     key,domain,(data.expires()+":"+data.revision()+":"+data.next()).getBytes(StandardCharsets.UTF_8)));
             success=true;
+            boolean canTransfer = store.directory() && "ALL".equals(q.view()) && AuthorizationContext.hasPermission(TRANSFER);
+            boolean canBroadcast = store.directory() && AuthorizationContext.hasPermission(BROADCAST);
+            boolean canGroup = store.directory() && AuthorizationContext.hasPermission(GROUP);
             return new Page(data.items(),data.total(),"IDENTITY",asOf,next,data.status(),data.lastSuccess(),
-                    data.expires(),new Capabilities(!store.directory() && access.links(),"ALL".equals(q.view())),data.persons(),
-                    data.follows(),data.stores(),data.employees(),data.summary(),store.directory());
+                    data.expires(),new Capabilities(!store.directory() && access.links(),"ALL".equals(q.view()),
+                            access.rights().containsKey("notes"),store.directory() && "ALL".equals(q.view()),
+                            canTransfer, canBroadcast, canGroup),
+                    data.persons(),data.follows(),data.stores(),data.employees(),data.summary(),store.directory(),
+                    data.teams(),data.tags(),data.departments());
         }finally{
             LoggerFactory.getLogger(WecomCustomerService.class).info("wecom-customer tenant={} actor={} identity={} result={}",
                     actor.tenantId(),actor.userId(),detail!=null && detail.matches("[1-9][0-9]{0,18}")?detail:"-",

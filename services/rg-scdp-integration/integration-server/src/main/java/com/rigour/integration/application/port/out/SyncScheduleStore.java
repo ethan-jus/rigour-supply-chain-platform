@@ -22,4 +22,6 @@ public interface SyncScheduleStore {
     void heartbeat(String tenant, String key, String job, Instant now);
 
     void finish(String tenant, String key, String job, String status, String message, Instant now);
+
+    ScheduleView triggerNow(String tenant, String key, ScheduleSettings defaultSettings, String actor, Instant now);
 }

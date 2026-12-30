@@ -432,6 +432,22 @@ class JdbcWecomStoreTest {
         assertThat(second.items()).hasSize(50);
         assertThat(first.items()).extracting(WecomCustomer.Row::identityId)
                 .doesNotContainAnyElementsOf(second.items().stream().map(WecomCustomer.Row::identityId).toList());
+        var byPage=customers.read(a,new WecomCustomer.Query("MINE",null,null,"ACTIVE",null,null,null,null,50,2),
+                null,null,System.currentTimeMillis());
+        assertThat(byPage.items()).isEqualTo(second.items());
+        assertThat(byPage.next()).isEqualTo(second.next());
+        var last=customers.read(a,new WecomCustomer.Query("MINE",null,null,"ACTIVE",null,null,null,null,200,5),
+                null,null,System.currentTimeMillis());
+        assertThat(last.total()).isEqualTo(1000L);
+        assertThat(last.items()).hasSize(200);
+        assertThat(last.items().getFirst().identityId()).isEqualTo("90000200");
+        assertThat(last.items().getLast().identityId()).isEqualTo("90000001");
+        assertThat(last.next()).isNull();
+        var pastEnd=customers.read(a,new WecomCustomer.Query("MINE",null,null,"ACTIVE",null,null,null,null,200,Integer.MAX_VALUE),
+                null,null,System.currentTimeMillis());
+        assertThat(pastEnd.total()).isEqualTo(1000L);
+        assertThat(pastEnd.items()).isEmpty();
+        assertThat(pastEnd.next()).isNull();
         assertThat(first.items().getFirst().profile().displayId()).isEqualTo("待同步");
         var otherTenant=new JdbcStorePoolStoreTest();otherTenant.tenant();
         var scope=otherTenant.national("crm:wecom-customer:read","2");
@@ -439,6 +455,11 @@ class JdbcWecomStoreTest {
         assertThat(customers.read(other,q,"90000001",null,System.currentTimeMillis()).items()).isEmpty();
         db.update("UPDATE crm_wecom_identity SET identity_scope='other' WHERE tenant_id=? AND id=90000001",f.tenant);
         assertThat(customers.read(a,q,"90000001",null,System.currentTimeMillis()).items()).isEmpty();
+        var partial=customers.read(a,new WecomCustomer.Query("MINE",null,null,"ACTIVE",null,null,null,null,200,2),
+                null,null,System.currentTimeMillis());
+        assertThat(partial.total()).isNull();
+        assertThat(partial.items()).hasSize(200);
+        assertThat(partial.next()).isNotNull();
         var mismatch=new WecomCustomer.Query("ALL",null,null,"ACTIVE","3",null,null,null,20);
         assertThat(customers.read(rights("1",false),mismatch,null,null,System.currentTimeMillis()).items()).isEmpty();
     }

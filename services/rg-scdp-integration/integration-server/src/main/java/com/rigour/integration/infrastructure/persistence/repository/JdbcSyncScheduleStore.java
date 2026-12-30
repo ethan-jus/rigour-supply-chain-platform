@@ -159,6 +159,60 @@ public class JdbcSyncScheduleStore implements SyncScheduleStore {
                 job);
     }
 
+    @Transactional
+    public ScheduleView triggerNow(
+            String tenant, String key, ScheduleSettings defaultSettings, String actor, Instant now) {
+        var existing = jdbc.query(
+                "SELECT * FROM integration_sync_schedule WHERE tenant_id=? AND scope_key=? FOR UPDATE",
+                (r, i) -> view(r),
+                tenant,
+                key);
+        if (existing.isEmpty()) {
+            jdbc.update(
+                    "INSERT INTO"
+                        + " integration_sync_schedule(tenant_id,scope_key,enabled,mode,interval_minutes,daily_time,next_run_at,last_message,updated_at,updated_by)"
+                        + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    tenant,
+                    key,
+                    true,
+                    defaultSettings.mode(),
+                    defaultSettings.intervalMinutes(),
+                    defaultSettings.dailyTime(),
+                    utc(now),
+                    "已请求立即同步，等待采集器启动",
+                    utc(now),
+                    actor);
+            jdbc.update(
+                    "INSERT INTO"
+                        + " integration_sync_schedule_audit(tenant_id,scope_key,version,actor_id,changed_at,enabled,mode,interval_minutes,daily_time)"
+                        + " VALUES(?,?,?,?,?,?,?,?,?)",
+                    tenant,
+                    key,
+                    1L,
+                    actor,
+                    utc(now),
+                    true,
+                    defaultSettings.mode(),
+                    defaultSettings.intervalMinutes(),
+                    defaultSettings.dailyTime());
+            return find(tenant, key).orElseThrow();
+        }
+        var current = existing.getFirst();
+        if (current.runningJobId() != null) {
+            return current;
+        }
+        jdbc.update(
+                "UPDATE integration_sync_schedule SET"
+                    + " enabled=1,next_run_at=?,last_message='已请求立即同步，等待采集器启动',updated_at=?,updated_by=?"
+                    + " WHERE tenant_id=? AND scope_key=? AND running_job_id IS NULL",
+                utc(now),
+                utc(now),
+                actor,
+                tenant,
+                key);
+        return find(tenant, key).orElseThrow();
+    }
+
     private static ScheduleView view(ResultSet r) throws SQLException {
         return new ScheduleView(
                 r.getString("scope_key"),

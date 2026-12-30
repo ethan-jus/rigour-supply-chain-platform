@@ -57,13 +57,15 @@ public class PersonDirectoryService {
         if(q==null) throw invalid();
         int size=q.size()==null?20:q.size();
         String view=Objects.requireNonNullElse(q.view(),"MINE");
-        if(size<1 || size>50 || !Set.of("MINE","TEAM","ALL").contains(view)
+        if(!DirectoryPaging.valid(q.page(),size,q.cursor()) || !Set.of("MINE","TEAM","ALL").contains(view)
                 || q.cityCode()!=null && !q.cityCode().matches("[0-9]{6}")
                 || q.channel()!=null && !Set.of("PHONE","EMAIL","WECOM","NO_PHONE").contains(q.channel())
                 || q.wecomStatus()!=null && !Set.of("SELF","COLLEAGUE","STALE","UNLINKED","ENDED","NONE").contains(q.wecomStatus())
-                || q.cursor()!=null && q.cursor().length()>512) throw invalid();
+                || q.ownershipState()!=null && !Set.of("PUBLIC","PRIVATE_ACTIVE","PRIVATE_EXPIRED").contains(q.ownershipState())
+                || q.cooperationStatus()!=null && !Set.of("COOPERATED","NEVER").contains(q.cooperationStatus())) throw invalid();
         return new Query(view,clean(q.keyword(),64),q.cityCode(),id(q.ownerEmployeeId()),clean(q.role(),50),
-                q.channel(),q.wecomStatus(),q.cursor(),size);
+                q.channel(),q.wecomStatus(),q.cursor(),size,q.ownershipState(),q.cooperationStatus(),
+                Boolean.TRUE.equals(q.primaryOnly())?Boolean.TRUE:null,q.page());
     }
 
     private StoreScope scope(CallerIdentity actor, String action, StoreScope page) {
@@ -100,7 +102,8 @@ public class PersonDirectoryService {
         try {
             var h=MessageDigest.getInstance("SHA-256");
             for(var v:new Object[]{actor.tenantId(), actor.userId(), actor.sessionId(),actor.tenantPolicyVersion(),
-                    q.view(),q.keyword(),q.cityCode(),q.ownerEmployeeId(),q.role(),q.channel(),q.wecomStatus(),q.size(),detail})
+                    q.view(),q.keyword(),q.cityCode(),q.ownerEmployeeId(),q.role(),q.channel(),q.wecomStatus(),
+                    q.ownershipState(),q.cooperationStatus(),q.primaryOnly(),q.size(),detail})
                 append(h,v);
             for(var s:Arrays.asList(r.person(),r.view(),r.status())) {
                 if(s==null) continue;
@@ -140,6 +143,7 @@ public class PersonDirectoryService {
                     && actor.userId()!=null && actor.tenantId()!=null);
             Query q=normalize(input);
             id(detail);
+            if(detail!=null && q.page()!=null) throw invalid();
             var access=rights(actor,q.view());
             String domain=binding(actor,access,q,detail);
             long now=clock.millis();
@@ -156,17 +160,19 @@ public class PersonDirectoryService {
             var people=data.items().stream().map(p->new Person(p.contactId(),p.name(),p.contactUpdatedAt(),
                     p.channels(),p.maskedPhone(),p.phoneState(),p.visibleStoreCount(),p.stores().stream()
                     .map(s->new Shop(s.storeId(),s.storeName(),s.city(),s.roles(),s.primary(),
-                            s.ownerDisplayName()==null?null:names.get(s.ownerDisplayName()),s.wecomState(),s.changes(),s.ownershipState()))
+                            s.ownerDisplayName()==null?null:names.get(s.ownerDisplayName()),s.wecomState(),s.changes(),
+                            s.ownershipState(),s.cooperationStatus(),s.lastVisitAt()))
                     .toList(),p.wecomState(),p.methods())).toList();
             require(domain.equals(binding(actor,rights(actor,q.view()),q,detail)));
             store.recheck(tenant,data.batches());
             long asOf=clock.millis();
             long until=Math.min(data.lease(),now+60000);
             if(asOf>=until || asOf>=window.expiry()) throw expired();
-            var page=new Page(people,data.total(),"PERSON",asOf,encode(data,domain,window.expiry()),
+            var page=new Page(people,data.total(),"PERSON",asOf,q.page()==null?encode(data,domain,window.expiry()):null,
                     data.status(),new Capabilities(data.email(),"READY".equals(data.status())),until,data.cities(),
                     data.owners().stream().filter(o->names.get(o.label())!=null)
-                            .map(o->new Option(o.id(),names.get(o.label()))).toList());
+                            .map(o->new Option(o.id(),names.get(o.label()))).toList(),
+                    data.roles(),data.stats());
             ok=true;
             return page;
         } finally {

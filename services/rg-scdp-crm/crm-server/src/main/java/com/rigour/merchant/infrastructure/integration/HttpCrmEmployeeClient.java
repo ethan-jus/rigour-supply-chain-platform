@@ -19,13 +19,18 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** HR 身份只读调用，签名权限限定为身份核验。 */
 @Component
 public final class HttpCrmEmployeeClient implements CrmEmployeeClient {
+    private static final long DEPARTMENT_CACHE_TTL_MS = 60_000L;
+    private record CachedDepartments(long expiresAt, List<Department> items) {}
+
     private final RestClient client;
     private final TrustedContextSigner signer;
     private final URI base;
+    private final ConcurrentHashMap<String, CachedDepartments> departmentCache = new ConcurrentHashMap<>();
 
     public HttpCrmEmployeeClient(
             TrustedContextSigner signer,
@@ -176,6 +181,29 @@ public final class HttpCrmEmployeeClient implements CrmEmployeeClient {
         h.put(RequestHeaders.CONTEXT_TIMESTAMP, signed.timestamp());
         h.put(RequestHeaders.CONTEXT_SIGNATURE, signed.signature());
         return h;
+    }
+
+    @Override
+    public List<Department> salesDepartments(String tenant) {
+        long now = System.currentTimeMillis();
+        var cached = departmentCache.get(tenant);
+        if (cached != null && now < cached.expiresAt()) {
+            return cached.items();
+        }
+        var uri = URI.create(base + "/internal/v1/hr/fieldwork/organization/sales-department-tree");
+        try {
+            var result = client.post().uri(uri).headers(h -> headers(tenant, uri, "POST").forEach(h::set))
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<ApiResponse<List<com.rigour.hr.api.v1.model.HrFieldworkOrganization.Department>>>() {});
+            if (result == null || !"OK".equals(result.code()) || result.data() == null) return List.of();
+            var items = result.data().stream().map(d -> new Department(d.id(), d.parentId(), d.name())).toList();
+            if (!items.isEmpty()) {
+                departmentCache.put(tenant, new CachedDepartments(now + DEPARTMENT_CACHE_TTL_MS, items));
+            }
+            return items;
+        } catch (RestClientException ignored) {
+            return cached != null ? cached.items() : List.of();
+        }
     }
 
     @Override

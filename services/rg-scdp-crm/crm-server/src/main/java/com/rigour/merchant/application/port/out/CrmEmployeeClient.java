@@ -32,5 +32,11 @@ public interface CrmEmployeeClient {
 
     List<Owner> search(String tenant, String keyword);
 
+    record Department(String id, String parentId, String name) {}
+
+    default List<Department> salesDepartments(String tenant) {
+        return List.of();
+    }
+
     List<Long> departed(String tenant, List<Long> ids);
 }

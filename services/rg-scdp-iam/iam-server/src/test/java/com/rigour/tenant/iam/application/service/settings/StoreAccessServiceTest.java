@@ -59,7 +59,7 @@ class StoreAccessServiceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings={"crm:store:source-read","crm:wecom-customer:read","crm:person:read","crm:match:correct-preview","crm:match:correct","crm:match:correct-replay","crm:match:case-read","crm:match:case-decide","crm:match:batch-preview","crm:match:batch-decide","crm:match:case-export","crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
+    @ValueSource(strings={"crm:store:source-read","crm:wecom-customer:read","crm:wecom-customer:transfer","crm:wecom-customer:broadcast","crm:wecom-customer:group","crm:person:read","crm:match:correct-preview","crm:match:correct","crm:match:correct-replay","crm:match:case-read","crm:match:case-decide","crm:match:batch-preview","crm:match:batch-decide","crm:match:case-export","crm:match:person-confirm","crm:match:read","crm:pool:team-read","crm:store:status-write","crm:lead:review"})
     void includesChildDepartmentTerritoriesOnlyWhenExplicitlyAuthorized(String action) {
         var authorization = mock(AppAuthorizationService.class);
         var employees = mock(AppEmployeeClient.class);
