@@ -164,3 +164,21 @@ POST /api/v1/integration/feishu/import-bundles/{batchId}/runs
 切换环境时使用业务人员保留的原始导出文件重新预检和执行。
 
 商品落库同步、客户/仓库/员工目录、死信重放和 Outbox 消费仍未完成；不得用测试账号或猜测字段冒充真实联调。
+
+## 高德 Web 服务的调用控制
+
+四类请求共用 [application.yml](integration-server/src/main/resources/application.yml) 定义的策略。下列变量的后缀可取 `AROUND`（周边搜索）、`TEXT`（关键字搜索）、`DETAIL`（ID 详情）、`REVERSE`（逆地理编码）。本地坐标换算不占用这些额度。
+
+| 配置 | 默认值 | 含义 |
+|---|---:|---|
+| `RIGOUR_AMAP_QPS_<后缀>` | 1 | 每个实例、每类接口每秒对外发送次数。只允许额外一个不同查询等候下个时隙，最长 1 秒 |
+| `RIGOUR_AMAP_DAILY_BUDGET_<后缀>` | 0 | 正数时在本实例按北京时间累计当日出站尝试。0 表示没有预设预算，仍按供应商错误码执行限额保护 |
+| `RIGOUR_AMAP_PROVIDER_RESULT_CACHE_ENABLED` | false | 仅在适用授权允许时开启。开启后同租户可短时复用地点候选、有效空结果和精确坐标逆查，默认 5 分钟。建档用的 ID 详情每次重新核验 |
+
+搜索与逆查按租户合并同一次尚未完成的查询。无租户时不合并或复用结果。普通失败限同租户、同请求防重 3 秒。应用权限、查重和建店审核由 CRM 逐次处理。高德原始数据的使用范围应遵守[开放平台服务协议](https://lbs.amap.com/pages/terms/)及企业另行取得的授权。
+
+收到 [10003 或 10044 日超限](https://lbs.amap.com/api/webservice/guide/tools/info) 后，当次密钥对应的接口暂停外发。15 分钟后或次日北京时间零点，以较早者为准，仅当有实际请求时放行一次，便于识别额度恢复。高德 10004 暂停 60 秒，QPS 超限及 HTTP 429 暂停 2 秒。搜索及详情仍返回 503 和原因 `AMAP_DAILY_LIMIT` 或 `AMAP_RATE_LIMIT`，逆查沿用 `FAILED` 与同一错误码。不得把故障视为没有该门店。
+
+Micrometer 的 `rigour.amap.requests` 以 `endpoint` 和 `event` 聚合。`sent` 为调用尝试，`joined` 为并发合并，`hit` 和 `failure_hit` 为结果复用及普通失败防重，`upstream_daily` 和 `upstream_rate` 为上游拒绝，`daily_blocked`、`rate_blocked`、`budget_blocked`、`queue_full` 为本地保护，`probe` 为冷却期满后的查询。按事件分别统计，不能全部求和作为请求次数。无需对外开放 Actuator。
+
+计数、冷却及并发控制都在进程内，重启或更换密钥会重置。多实例、其他环境或外部程序共用账号时，按各实例分配上限并预留其他调用量。无法拆分的低额度应由单一出口统一调度。账号剩余额度以高德控制台为准。

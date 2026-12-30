@@ -156,6 +156,8 @@ class AmapReverseGeocoderTest {
     private static AmapProperties properties(String key) {
         AmapProperties properties = new AmapProperties();
         properties.setWebKey(key);
+        properties.setProviderResultCacheEnabled(true);
+        properties.setQps(java.util.Map.of("around", 100, "text", 100, "detail", 100, "reverse", 100));
         properties.setConnectTimeout(Duration.ofSeconds(1));
         properties.setReadTimeout(Duration.ofSeconds(1));
         return properties;

@@ -94,22 +94,23 @@ class RestAmapPoiClientTest {
         });
     }
 
-    @Test void searchesAreTenantScopedAndFailuresCanBeRetriedImmediately() {
+    @Test void searchesAndTemporaryFailuresAreTenantScoped() {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         var client = new RestAmapPoiClient(builder.build(), properties, JsonMapper.builder().build());
         server.expect(requestTo(containsString("/place/text")))
-                .andRespond(withSuccess("{\"status\":\"0\",\"infocode\":\"10044\"}", MediaType.APPLICATION_JSON));
-        for (var tenant : List.of("tenant-a", "tenant-b")) {
+                .andRespond(withSuccess("{\"status\":\"0\",\"infocode\":\"10016\"}", MediaType.APPLICATION_JSON));
+        for (var tenant : List.of("tenant-b", "tenant-a")) {
             for (var endpoint : List.of("text", "around")) {
                 server.expect(requestTo(containsString("/place/" + endpoint)))
                         .andRespond(withSuccess(poi(tenant), MediaType.APPLICATION_JSON));
             }
         }
         assertThatThrownBy(() -> client.searchText("门店", "330105", 1, 20)).isInstanceOf(AmapPoiException.class);
-        for (var tenant : List.of("tenant-a", "tenant-b", "tenant-a")) {
+        assertThatThrownBy(() -> client.searchText("门店", "330105", 1, 20)).isInstanceOf(AmapPoiException.class);
+        for (var tenant : List.of("tenant-b", "tenant-a", "tenant-b")) {
             TenantContext.setTenantId(tenant);
-            assertThat(client.searchText("门店", "330105", 1, 20).items().getFirst().name()).isEqualTo(tenant);
+            assertThat(client.searchText("tenant-a".equals(tenant) ? "另一家" : "门店", "330105", 1, 20).items().getFirst().name()).isEqualTo(tenant);
             assertThat(client.searchAround("门店", BigDecimal.ONE, BigDecimal.ONE, 3000, 1, 20)
                     .items().getFirst().name()).isEqualTo(tenant);
         }
@@ -344,6 +345,8 @@ class RestAmapPoiClientTest {
     private static AmapProperties properties() {
         AmapProperties properties = new AmapProperties();
         properties.setWebKey("test-amap-key");
+        properties.setProviderResultCacheEnabled(true);
+        properties.setQps(java.util.Map.of("around", 100, "text", 100, "detail", 100, "reverse", 100));
         properties.setConnectTimeout(Duration.ofSeconds(1));
         properties.setReadTimeout(Duration.ofSeconds(1));
         return properties;

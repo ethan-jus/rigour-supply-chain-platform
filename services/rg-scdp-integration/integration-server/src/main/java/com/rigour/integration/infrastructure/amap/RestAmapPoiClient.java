@@ -5,7 +5,9 @@ import com.rigour.integration.application.port.out.AmapPoiException;
 import com.rigour.integration.infrastructure.config.AmapProperties;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Duration;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -33,22 +35,26 @@ public class RestAmapPoiClient implements AmapPoiClient {
     private final Wgs84Gcj02Converter coordinateConverter;
     private final AmapProperties properties;
     private final ObjectMapper objectMapper;
-    private final AmapRequests<CacheKey, NearbyPoiPage> nearby = new AmapRequests<>();
-    private final AmapRequests<TextCacheKey, NearbyPoiPage> text = new AmapRequests<>();
-    private final AmapRequests<String, NearbyPoi> details = new AmapRequests<>();
+    private final AmapRequests<CacheKey, NearbyPoiPage> nearby;
+    private final AmapRequests<TextCacheKey, NearbyPoiPage> text;
+    private final AmapRequests<String, NearbyPoi> details;
 
     @Autowired
     public RestAmapPoiClient(RestClient.Builder builder, AmapProperties properties,
-                             ObjectMapper objectMapper, Wgs84Gcj02Converter coordinateConverter) {
-        this(createRestClient(builder, properties), properties, objectMapper, coordinateConverter);
+                             ObjectMapper objectMapper, Wgs84Gcj02Converter coordinateConverter,
+                             MeterRegistry meters) {
+        this(createRestClient(builder, properties), properties, objectMapper, coordinateConverter, meters, Clock.systemUTC());
     }
 
     RestAmapPoiClient(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper) {
-        this(restClient, properties, objectMapper, new Wgs84Gcj02Converter());
+        this(restClient, properties, objectMapper, new Wgs84Gcj02Converter(), null, Clock.systemUTC());
     }
 
-    private RestAmapPoiClient(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper,
-                              Wgs84Gcj02Converter coordinateConverter) {
+    RestAmapPoiClient(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper,
+                      Wgs84Gcj02Converter coordinateConverter, MeterRegistry meters, Clock clock) {
+        this.nearby = new AmapRequests<>("around", properties, meters, clock);
+        this.text = new AmapRequests<>("text", properties, meters, clock);
+        this.details = new AmapRequests<>("detail", properties, meters, clock);
         this.restClient = restClient;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -70,16 +76,16 @@ public class RestAmapPoiClient implements AmapPoiClient {
         }
         CacheKey cacheKey = cacheKey(keyword, longitude, latitude, radiusMeters, page, pageSize);
         return nearby.get(cacheKey, properties.getNearbyCacheMaxEntries(), ignored -> properties.getNearbyCacheTtl(),
-                () -> fetchAround(keyword, longitude, latitude, radiusMeters, page, pageSize));
+                key -> fetchAround(key, keyword, longitude, latitude, radiusMeters, page, pageSize));
     }
 
-    private NearbyPoiPage fetchAround(String keyword, BigDecimal longitude, BigDecimal latitude,
+    private NearbyPoiPage fetchAround(String key, String keyword, BigDecimal longitude, BigDecimal latitude,
                                       int radiusMeters, int page, int pageSize) {
         long startedAt = System.nanoTime();
         try {
             String body = restClient.get().uri(uriBuilder -> {
                 uriBuilder.path("/place/around")
-                        .queryParam("key", properties.getWebKey())
+                        .queryParam("key", key)
                         .queryParam("location", longitude.toPlainString() + "," + latitude.toPlainString())
                         .queryParam("radius", radiusMeters)
                         .queryParam("offset", pageSize)
@@ -87,7 +93,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
                         .queryParam("extensions", "all")
                         .queryParam("sortrule", "distance");
                 if (StringUtils.hasText(keyword)) {
-                    uriBuilder.queryParam("keywords", keyword.trim());
+                    uriBuilder.queryParam("keywords", keyword.strip());
                 } else {
                     uriBuilder.queryParam("types", DEFAULT_TYPES);
                 }
@@ -95,9 +101,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
             }).retrieve().body(String.class);
             JsonNode response = objectMapper.readTree(body);
             if (response == null || !"1".equals(scalarText(response.get("status")))) {
-                String info = response == null ? "empty" : scalarText(response.get("info"));
-                log.warn("高德附近门店返回失败 endpoint=/place/around info={}", info);
-                throw providerFailure(response,"高德附近门店返回失败");
+                throw AmapQuota.providerFailure(response,"高德附近门店返回失败");
             }
             List<NearbyPoi> pois = pois(response.get("pois"));
             long total = parseCount(scalarText(response.get("count")));
@@ -107,7 +111,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
         } catch (RestClientResponseException exception) {
             log.warn("高德附近门店HTTP失败 endpoint=/place/around httpStatus={}",
                     exception.getStatusCode().value());
-            throw new AmapPoiException("高德附近门店HTTP失败");
+            throw AmapQuota.httpFailure(exception, objectMapper);
         } catch (RestClientException exception) {
             log.warn("高德附近门店连接失败 endpoint=/place/around reason={}", exception.getClass().getSimpleName());
             throw new AmapPoiException("高德附近门店连接失败");
@@ -128,19 +132,19 @@ public class RestAmapPoiClient implements AmapPoiClient {
             throw new AmapPoiException("高德门店关键词或城市不能为空");
         }
         TextCacheKey cacheKey = new TextCacheKey(
-                keyword.trim().toLowerCase(Locale.ROOT), city.trim().toLowerCase(Locale.ROOT),
+                keyword.strip().toLowerCase(Locale.ROOT), city.strip().toLowerCase(Locale.ROOT),
                 page, pageSize);
         return text.get(cacheKey, properties.getNearbyCacheMaxEntries(), ignored -> properties.getNearbyCacheTtl(),
-                () -> fetchText(keyword, city, page, pageSize));
+                key -> fetchText(key, keyword, city, page, pageSize));
     }
 
-    private NearbyPoiPage fetchText(String keyword, String city, int page, int pageSize) {
+    private NearbyPoiPage fetchText(String key, String keyword, String city, int page, int pageSize) {
         long startedAt = System.nanoTime();
         try {
             String body = restClient.get().uri(uriBuilder -> uriBuilder.path("/place/text")
-                    .queryParam("key", properties.getWebKey())
-                    .queryParam("keywords", keyword.trim())
-                    .queryParam("city", city.trim())
+                    .queryParam("key", key)
+                    .queryParam("keywords", keyword.strip())
+                    .queryParam("city", city.strip())
                     .queryParam("citylimit", true)
                     .queryParam("offset", pageSize)
                     .queryParam("page", page)
@@ -148,19 +152,17 @@ public class RestAmapPoiClient implements AmapPoiClient {
                     .build()).retrieve().body(String.class);
             JsonNode response = objectMapper.readTree(body);
             if (response == null || !"1".equals(scalarText(response.get("status")))) {
-                String info = response == null ? "empty" : scalarText(response.get("info"));
-                log.warn("高德城市门店返回失败 endpoint=/place/text info={}", info);
-                throw providerFailure(response,"高德城市门店返回失败");
+                throw AmapQuota.providerFailure(response,"高德城市门店返回失败");
             }
             List<NearbyPoi> pois = pois(response.get("pois"));
             long total = parseCount(scalarText(response.get("count")));
-            log.info("高德城市门店查询成功 endpoint=/place/text city={} items={} elapsedMs={}",
-                    city.trim(), pois.size(), (System.nanoTime() - startedAt) / 1_000_000);
+            log.info("高德城市门店查询成功 endpoint=/place/text items={} elapsedMs={}",
+                    pois.size(), (System.nanoTime() - startedAt) / 1_000_000);
             return new NearbyPoiPage(pois, page, pageSize, total);
         } catch (RestClientResponseException exception) {
             log.warn("高德城市门店HTTP失败 endpoint=/place/text httpStatus={}",
                     exception.getStatusCode().value());
-            throw new AmapPoiException("高德城市门店HTTP失败");
+            throw AmapQuota.httpFailure(exception, objectMapper);
         } catch (RestClientException exception) {
             log.warn("高德城市门店连接失败 endpoint=/place/text reason={}",
                     exception.getClass().getSimpleName());
@@ -178,19 +180,21 @@ public class RestAmapPoiClient implements AmapPoiClient {
     public NearbyPoi detail(String poiId) {
         if (!StringUtils.hasText(properties.getWebKey())) throw new AmapPoiException("高德 Web 服务 key 未配置");
         // 详情是建档、编辑的核验依据，只合并在途请求，后续核验始终重新查询。
-        return details.get(poiId, 0, ignored -> Duration.ZERO, () -> fetchDetail(poiId));
+        return details.get(poiId, 0, ignored -> Duration.ZERO, key -> fetchDetail(key, poiId));
     }
 
-    private NearbyPoi fetchDetail(String poiId) {
+    private NearbyPoi fetchDetail(String key, String poiId) {
         try {
             String body=restClient.get().uri(uri->uri.path("/place/detail")
-                    .queryParam("key",properties.getWebKey()).queryParam("id",poiId)
+                    .queryParam("key",key).queryParam("id",poiId)
                     .queryParam("extensions","all").build()).retrieve().body(String.class);
             JsonNode response=objectMapper.readTree(body);
             if(response==null||!"1".equals(scalarText(response.get("status"))))
-                throw providerFailure(response,"高德门店详情查询失败");
+                throw AmapQuota.providerFailure(response,"高德门店详情查询失败");
             return pois(response.get("pois")).stream().filter(p->poiId.equals(p.poiId())).findFirst()
                     .orElseThrow(()->new AmapPoiException("高德未返回该 POI 的有效门店详情"));
+        } catch (RestClientResponseException error) {
+            throw AmapQuota.httpFailure(error, objectMapper);
         } catch (AmapPoiException error) {
             throw error;
         } catch (RuntimeException error) {
@@ -223,12 +227,6 @@ public class RestAmapPoiClient implements AmapPoiClient {
         return result;
     }
 
-    private static AmapPoiException providerFailure(JsonNode response,String fallback) {
-        if(response!=null&&"10005".equals(scalarText(response.get("infocode"))))
-            return new AmapPoiException("AMAP_IP_NOT_ALLOWED","高德拒绝当前服务器 IP（10005），请检查 Web 服务 Key 的 IP 白名单");
-        return new AmapPoiException(fallback);
-    }
-
     private static List<NearbyPoi> pois(JsonNode values) {
         if (values == null || !values.isArray()) {
             throw new IllegalArgumentException("pois must be an array");
@@ -238,6 +236,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
             NearbyPoi parsed = poi(value);
             if (parsed != null) result.add(parsed);
         }
+        if (!values.isEmpty() && result.isEmpty()) throw new AmapPoiException("高德返回的门店数据均不完整");
         return List.copyOf(result);
     }
 
@@ -271,7 +270,10 @@ public class RestAmapPoiClient implements AmapPoiClient {
         String[] parts = location.split(",", -1);
         if (parts.length != 2) return new BigDecimal[]{null, null};
         try {
-            return new BigDecimal[]{new BigDecimal(parts[0].trim()), new BigDecimal(parts[1].trim())};
+            BigDecimal x = new BigDecimal(parts[0].trim()), y = new BigDecimal(parts[1].trim());
+            if (x.abs().compareTo(BigDecimal.valueOf(180)) > 0 || y.abs().compareTo(BigDecimal.valueOf(90)) > 0
+                    || (x.signum() == 0 && y.signum() == 0)) return new BigDecimal[]{null, null};
+            return new BigDecimal[]{x,y};
         } catch (NumberFormatException error) {
             return new BigDecimal[]{null, null};
         }
@@ -298,7 +300,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
     private static CacheKey cacheKey(String keyword, BigDecimal longitude, BigDecimal latitude,
                                      int radiusMeters, int page, int pageSize) {
         return new CacheKey(normalizeCoordinate(longitude), normalizeCoordinate(latitude),
-                StringUtils.hasText(keyword) ? keyword.trim().toLowerCase(Locale.ROOT) : "",
+                StringUtils.hasText(keyword) ? keyword.strip().toLowerCase(Locale.ROOT) : "",
                 radiusMeters, page, pageSize);
     }
 

@@ -1,6 +1,7 @@
 package com.rigour.integration.infrastructure.config;
 
 import java.time.Duration;
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** 高德 Web 服务配置；key 只从运行环境注入，不写入 Git/Nacos/日志。 */
@@ -8,11 +9,22 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class AmapProperties {
 
     private String baseUrl = "https://restapi.amap.com/v3";
-    private String webKey;
+    private volatile String webKey;
     private Duration connectTimeout = Duration.ofSeconds(3);
     private Duration readTimeout = Duration.ofSeconds(5);
-    private Duration nearbyCacheTtl = Duration.ofSeconds(60);
+    private Duration nearbyCacheTtl = Duration.ofMinutes(5);
     private int nearbyCacheMaxEntries = 500;
+
+    private volatile boolean providerResultCacheEnabled;
+    private Map<String,Integer> qps = Map.of();
+    private Map<String,Integer> dailyBudget = Map.of();
+
+    public boolean isProviderResultCacheEnabled() { return providerResultCacheEnabled; }
+    public void setProviderResultCacheEnabled(boolean enabled) { providerResultCacheEnabled = enabled; }
+    public Map<String,Integer> getQps() { return qps; }
+    public void setQps(Map<String,Integer> qps) { this.qps = Map.copyOf(qps); }
+    public Map<String,Integer> getDailyBudget() { return dailyBudget; }
+    public void setDailyBudget(Map<String,Integer> dailyBudget) { this.dailyBudget = Map.copyOf(dailyBudget); }
 
     public String getBaseUrl() {
         return baseUrl;

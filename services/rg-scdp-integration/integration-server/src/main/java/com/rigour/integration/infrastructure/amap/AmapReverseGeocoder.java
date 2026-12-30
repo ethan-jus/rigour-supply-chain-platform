@@ -4,7 +4,10 @@ import com.rigour.integration.application.port.out.ReverseGeocoder;
 import com.rigour.integration.infrastructure.config.AmapProperties;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.Duration;
+import io.micrometer.core.instrument.MeterRegistry;
+import com.rigour.integration.application.port.out.AmapPoiException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,15 +31,16 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
     private final AmapProperties properties;
     private final ObjectMapper objectMapper;
     private final Wgs84Gcj02Converter coordinateConverter;
-    private final AmapRequests<Wgs84Gcj02Converter.Coordinates, GeocodeResult> addresses = new AmapRequests<>();
+    private final AmapRequests<Wgs84Gcj02Converter.Coordinates, GeocodeResult> addresses;
 
     @Autowired
     public AmapReverseGeocoder(
             RestClient.Builder builder,
             AmapProperties properties,
             ObjectMapper objectMapper,
-            Wgs84Gcj02Converter coordinateConverter) {
-        this(createRestClient(builder, properties), properties, objectMapper, coordinateConverter);
+            Wgs84Gcj02Converter coordinateConverter,
+            MeterRegistry meters) {
+        this(createRestClient(builder, properties), properties, objectMapper, coordinateConverter, meters, Clock.systemUTC());
     }
 
     AmapReverseGeocoder(
@@ -51,6 +55,12 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
             AmapProperties properties,
             ObjectMapper objectMapper,
             Wgs84Gcj02Converter coordinateConverter) {
+        this(restClient, properties, objectMapper, coordinateConverter, null, Clock.systemUTC());
+    }
+
+    AmapReverseGeocoder(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper,
+                        Wgs84Gcj02Converter coordinateConverter, MeterRegistry meters, Clock clock) {
+        this.addresses = new AmapRequests<>("reverse", properties, meters, clock);
         this.restClient = restClient;
         this.properties = properties;
         this.objectMapper = objectMapper;
@@ -89,39 +99,36 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
         // 只去掉无意义的尾零，不能用周边搜索的网格近似打卡点。
         var point = new Wgs84Gcj02Converter.Coordinates(
                 amap.longitude().stripTrailingZeros(), amap.latitude().stripTrailingZeros());
-        return addresses.get(point, 256,
-                result -> "RESOLVED".equals(result.status()) ? Duration.ofMinutes(5) : Duration.ofSeconds(15),
-                () -> resolveUncached(amap));
-    }
-
-    private GeocodeResult resolveUncached(Wgs84Gcj02Converter.Coordinates amap) {
-        long startedAt = System.nanoTime();
         try {
-            GeocodeResult result = reverseGeocode(amap);
-            log.info("临时打卡逆地理编码成功 endpoint=/geocode/regeo elapsedMs={}",
-                    (System.nanoTime() - startedAt) / 1_000_000);
-            return result;
-        } catch (AmapBusinessException exception) {
-            log.warn("临时打卡逆地理编码业务失败 endpoint={} code={}",
-                    exception.endpoint(), exception.code());
-            return GeocodeResult.failed(limit(exception.code(), 64));
-        } catch (RestClientResponseException exception) {
-            log.warn("临时打卡逆地理编码HTTP失败 httpStatus={}", exception.getStatusCode().value());
-            return GeocodeResult.failed("AMAP_HTTP_" + exception.getStatusCode().value());
-        } catch (RestClientException exception) {
-            log.warn("临时打卡逆地理编码连接失败 reason={}", exception.getClass().getSimpleName());
-            return GeocodeResult.failed("AMAP_CONNECTION_FAILED");
-        } catch (RuntimeException exception) {
-            log.warn("临时打卡逆地理编码响应解析失败 reason={}", exception.getClass().getSimpleName());
-            return GeocodeResult.failed("AMAP_RESPONSE_INVALID");
+            return addresses.get(point, 256, ignored -> Duration.ofMinutes(5), key -> resolveUncached(amap, key));
+        } catch (AmapPoiException unavailable) {
+            return GeocodeResult.failed(unavailable.reason());
         }
     }
 
-    private GeocodeResult reverseGeocode(Wgs84Gcj02Converter.Coordinates coordinates) {
+    private GeocodeResult resolveUncached(Wgs84Gcj02Converter.Coordinates amap, String key) {
+        long startedAt = System.nanoTime();
+        try {
+            GeocodeResult result = reverseGeocode(amap, key);
+            log.info("逆地理编码成功 endpoint=/geocode/regeo elapsedMs={}",
+                    (System.nanoTime() - startedAt) / 1_000_000);
+            return result;
+        } catch (AmapPoiException exception) {
+            throw exception;
+        } catch (RestClientResponseException exception) {
+            throw AmapQuota.httpFailure(exception, objectMapper);
+        } catch (RestClientException exception) {
+            throw new AmapPoiException("AMAP_CONNECTION_FAILED", "逆地理编码连接失败");
+        } catch (RuntimeException exception) {
+            throw new AmapPoiException("AMAP_RESPONSE_INVALID", "逆地理编码响应解析失败");
+        }
+    }
+
+    private GeocodeResult reverseGeocode(Wgs84Gcj02Converter.Coordinates coordinates, String key) {
         String location = coordinates.longitude().toPlainString() + "," + coordinates.latitude().toPlainString();
         String body = restClient.get().uri(uriBuilder -> uriBuilder
                 .path("/geocode/regeo")
-                .queryParam("key", properties.getWebKey())
+                .queryParam("key", key)
                 .queryParam("location", location)
                 .queryParam("radius", 1000)
                 .queryParam("extensions", "all")
@@ -129,7 +136,9 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
                 .queryParam("output", "JSON")
                 .build()).retrieve().body(String.class);
         JsonNode root = objectMapper.readTree(body);
-        requireSuccess(root, "/geocode/regeo");
+        if (root == null || !"1".equals(root.path("status").asText())) {
+            throw AmapQuota.providerFailure(root, "高德逆地理编码失败");
+        }
         JsonNode regeocode = root.path("regeocode");
         JsonNode component = regeocode.path("addressComponent");
         String formatted = text(regeocode.path("formatted_address"));
@@ -140,7 +149,7 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
         String adcode = text(component.path("adcode"));
         String address = displayAddress(formatted, district, regeocode);
         if (!StringUtils.hasText(address)) {
-            throw new AmapBusinessException("/geocode/regeo", "AMAP_ADDRESS_EMPTY");
+            throw new AmapPoiException("AMAP_ADDRESS_EMPTY", "高德未返回可用地址");
         }
         return new GeocodeResult("RESOLVED", limit(address, MAX_ADDRESS_LENGTH),
                 limit(formatted, MAX_ADDRESS_LENGTH), limit(adcode, 16), limit(province, 64),
@@ -189,25 +198,12 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
         }
     }
 
-    private static void requireSuccess(JsonNode root, String endpoint) {
-        if (root == null || !"1".equals(text(root.path("status")))) {
-            String code = root == null ? null : text(root.path("infocode"));
-            String info = root == null ? null : text(root.path("info"));
-            throw new AmapBusinessException(endpoint,
-                    StringUtils.hasText(code) ? "AMAP_" + code : "AMAP_" + value(info, "FAILED"));
-        }
-    }
-
     private static String text(JsonNode node) {
         return node != null && node.isTextual() && StringUtils.hasText(node.asText()) ? node.asText().trim() : null;
     }
 
     private static String value(String value) {
         return value == null ? "" : value;
-    }
-
-    private static String value(String value, String fallback) {
-        return StringUtils.hasText(value) ? value : fallback;
     }
 
     private static String limit(String value, int maxLength) {
@@ -217,25 +213,5 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
 
     private static int toMillis(java.time.Duration duration) {
         return (int) Math.min(Integer.MAX_VALUE, Math.max(1, duration.toMillis()));
-    }
-
-    private static final class AmapBusinessException extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-        private final String endpoint;
-        private final String code;
-
-        private AmapBusinessException(String endpoint, String code) {
-            super(code);
-            this.endpoint = endpoint;
-            this.code = code;
-        }
-
-        private String endpoint() {
-            return endpoint;
-        }
-
-        private String code() {
-            return code;
-        }
     }
 }

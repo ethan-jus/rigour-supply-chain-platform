@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.rigour.integration.application.port.out.AmapPoiClient;
+import com.rigour.integration.application.port.out.AmapPoiException;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
 import com.rigour.integration.application.port.out.ReverseGeocoder;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
@@ -44,6 +47,20 @@ class AmapControllerTest {
         assertThatThrownBy(() -> controller.reverseGcj02(BigDecimal.ONE, BigDecimal.ONE))
                 .isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(pois, geocoder);
+    }
+
+    @Test void exhaustedQuotaPreservesUnavailableStatusAndReasonForCrm() throws Exception {
+        actor("SERVICE", Set.of("integration:amap:read"));
+        when(pois.searchAround("台球", BigDecimal.ONE, BigDecimal.ONE, 1000, 1, 20))
+                .thenThrow(new AmapPoiException("AMAP_DAILY_LIMIT", "额度用尽"));
+        assertThatThrownBy(() -> controller.around("台球", BigDecimal.ONE, BigDecimal.ONE, 1000, 1, 20))
+                .isInstanceOfSatisfying(BusinessException.class, error -> {
+                    assertThat(error.getErrorCode()).isEqualTo(ErrorCode.SERVICE_UNAVAILABLE);
+                    assertThat(error.getDetails()).singleElement().satisfies(detail -> {
+                        assertThat(detail.field()).isEqualTo("amap");
+                        assertThat(detail.reason()).isEqualTo("AMAP_DAILY_LIMIT");
+                    });
+                });
     }
 
     @Test void signedServiceStillNeedsValidSearchBounds() throws Exception {

@@ -39,8 +39,22 @@ rigour:
     web-key: ${RIGOUR_AMAP_WEB_KEY:}
     connect-timeout: 3s
     read-timeout: 5s
-    nearby-cache-ttl: 60s
+    # 仅在授权允许缓存服务结果时启用。关闭时仍合并在途请求，记录本地限流及失败状态。
+    provider-result-cache-enabled: ${RIGOUR_AMAP_PROVIDER_RESULT_CACHE_ENABLED:false}
+    nearby-cache-ttl: 5m
     nearby-cache-max-entries: 500
+    # 每个 Integration 实例的外发上限，同 Key 多实例部署时需按份额配置。
+    qps:
+      around: ${RIGOUR_AMAP_QPS_AROUND:1}
+      text: ${RIGOUR_AMAP_QPS_TEXT:1}
+      detail: ${RIGOUR_AMAP_QPS_DETAIL:1}
+      reverse: ${RIGOUR_AMAP_QPS_REVERSE:1}
+    # 北京时间按日计数，重启清零。0 不预设预算，仍识别高德明确返回的限额。
+    daily-budget:
+      around: ${RIGOUR_AMAP_DAILY_BUDGET_AROUND:0}
+      text: ${RIGOUR_AMAP_DAILY_BUDGET_TEXT:0}
+      detail: ${RIGOUR_AMAP_DAILY_BUDGET_DETAIL:0}
+      reverse: ${RIGOUR_AMAP_DAILY_BUDGET_REVERSE:0}
   erp:
     # Integration编排器只通过ERP内部HTTP同步契约调度，不访问ERP数据库。
     base-url: ${RIGOUR_ERP_BASE_URL:http://rigour-erp-core-service}
