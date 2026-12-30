@@ -3,6 +3,7 @@ package com.rigour.merchant.infrastructure.integration;
 import com.rigour.merchant.api.v1.model.NearbyModels;
 
 import com.rigour.merchant.api.v1.model.StoreModels.Poi;
+import com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation;
 import com.rigour.merchant.application.port.out.StorePoiClient;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.*;
@@ -62,10 +63,25 @@ public class HttpStorePoiClient implements StorePoiClient {
         var result=get(tenant,uri,new ParameterizedTypeReference<ApiResponse<ProviderPage>>(){});
         return new PoiPage(result.items().stream().map(p->new Poi(p.poiId(),p.name(),p.address(),p.publicPhone(),p.typeCode(),p.adcode(),p.longitude(),p.latitude())).toList(), result.total());
     }
-    public com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation resolve(String tenant,double longitude,double latitude,String system) {
+    private record ProviderLocation(String status, String formattedAddress, String adcode, Double amapLongitude,
+                                    Double amapLatitude, String errorCode) {}
+    public IntakeLocation resolve(String tenant,double longitude,double latitude,String system) {
         URI uri=UriComponentsBuilder.fromUriString(base).path("/internal/v1/integration/amap/reverse-geocode"+("GCJ02".equals(system)?"/gcj02":""))
                 .queryParam("longitude",longitude).queryParam("latitude",latitude).build().encode().toUri();
-        return get(tenant,uri,new ParameterizedTypeReference<ApiResponse<com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation>>(){});
+        var point=get(tenant,uri,new ParameterizedTypeReference<ApiResponse<ProviderLocation>>(){});
+        if ("FAILED".equals(point.status())) checkAvailability(point.errorCode());
+        return new IntakeLocation(point.status(),point.formattedAddress(),point.adcode(),point.amapLongitude(),point.amapLatitude());
+    }
+    // Keep server credentials and arbitrary upstream diagnostic messages out of client responses.
+    private static void checkAvailability(String reason) {
+        String message = switch (reason == null ? "" : reason) {
+            case "AMAP_DAILY_LIMIT" -> "地图查询今日额度已用完，请使用公司名录或手动提报";
+            case "AMAP_RATE_LIMIT" -> "地图查询过于频繁，请稍后重试";
+            case "AMAP_IP_NOT_ALLOWED" -> "高德拒绝当前服务器 IP（10005），请将集成服务出口公网 IP 加入 Web 服务 Key 的 IP 白名单";
+            default -> null;
+        };
+        if (message != null) throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,message,
+                List.of(new ApiErrorDetail("amap",reason,message)));
     }
     public Poi detail(String tenant,String id) {
         return get(tenant,URI.create(base+"/internal/v1/integration/store-pois/"+id),new ParameterizedTypeReference<ApiResponse<Poi>>(){});
@@ -81,12 +97,10 @@ public class HttpStorePoiClient implements StorePoiClient {
             ApiResponse<Void> failure=null;
             try {failure=error.getResponseBodyAs(new ParameterizedTypeReference<ApiResponse<Void>>(){});}
             catch(RuntimeException ignored) { /* Never expose arbitrary upstream error bodies. */ }
-            if(failure!=null&&failure.details()!=null&&failure.details().stream()
-                    .anyMatch(d->"amap".equals(d.field())&&"AMAP_IP_NOT_ALLOWED".equals(d.reason()))) {
-                String message="高德拒绝当前服务器 IP（10005），请将集成服务出口公网 IP 加入 Web 服务 Key 的 IP 白名单";
-                throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,message,List.of(new ApiErrorDetail("amap","AMAP_IP_NOT_ALLOWED",message)));
+            if (failure!=null && failure.details()!=null) {
+                for (var d:failure.details()) if (d!=null && "amap".equals(d.field())) checkAvailability(d.reason());
             }
-        } catch(RestClientException error) {
+        } catch(RestClientException | IllegalStateException error) {
             log.warn("门店 POI 服务连接失败 reason={}",error.getClass().getSimpleName());
         }
         throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,"高德门店查询暂不可用，请检查集成服务及 Web 服务 Key 配置，或稍后重试",List.of());

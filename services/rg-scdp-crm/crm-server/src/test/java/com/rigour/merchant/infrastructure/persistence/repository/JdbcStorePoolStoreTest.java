@@ -229,6 +229,27 @@ class JdbcStorePoolStoreTest {
     Query workQuery(String view,String pool,String status,String phase,String protection){
         return new Query(view,null,null,null,null,null,null,null,null,null,null,20,null,pool,status,phase,protection);
     }
+    @Test void companyDirectoryLookupAndPendingLeadsUseScopedBrandMatchesBeforePagination() {
+        var reader=hangzhou("crm:pool:public-read","2");
+        var creator=hangzhou("crm:lead:create","2");
+        var iron=create("330105","小铁24h自助台球（西门店）");
+        create("330105","小铁便利店");
+        create("330203","小铁台球（宁波店）");
+        var digits=create("330105","肆玖桌球");
+        create("330105","149台球");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),"四十九自助台球","短地址","330105",BigDecimal.ONE,BigDecimal.ONE,null);
+        inTx(()->submitRecognized(creator,proposal));
+        assertThat(store.companySearch(reader,"小铁台球","330100",1)).extracting(SearchMatch::storeId).containsExactly(iron);
+        assertThat(store.companySearch(reader,"小铁台球","330100",2)).isEmpty();
+        assertThat(store.companySearch(reader,"49台球","330100",1)).extracting(SearchMatch::state)
+                .containsExactlyInAnyOrder("PUBLIC","PENDING");
+        assertThat(store.lookup(creator,"小铁台球","330100")).extracting(StoreMatch::id).containsExactly(iron);
+        assertThat(store.lookup(creator,"49台球","330100")).extracting(StoreMatch::id).containsExactly(digits);
+        claim(digits,national("crm:pool:claim","3"));
+        assertThat(store.lookup(creator,"49台球","330100")).isEmpty();
+        assertThat(store.companySearch(reader,"49台球","330100",1)).extracting(SearchMatch::state)
+                .containsExactlyInAnyOrder("HELD","PENDING");
+    }
     @Test void privateStoreWithoutMapIdentityReturnsOwnershipButNoDetailId() {
         String id=create("330105","桥边测试门店");
         var reader=hangzhou("crm:pool:public-read","2");
@@ -937,6 +958,8 @@ class JdbcStorePoolStoreTest {
         String id=data.get("id").asString();
         assertThat(service.submit(c,png).id()).isEqualTo(id);
         assertThatThrownBy(()->service.submit(c)).isInstanceOf(StateConflictException.class);
+        org.mockito.Mockito.verify(offline).searchPage(tenant,c.name(),c.areaCode(),1);
+        org.mockito.Mockito.verifyNoMoreInteractions(offline);
         assertThat(store.leads(reviewer,true,1,10,null,null).items().getFirst().hasStorefrontPhoto()).isTrue();
         var response=mvc.perform(get(base+"/"+id+"/storefront-photo")
                         .param("review","true")).andReturn().getResponse();
@@ -1348,6 +1371,9 @@ class JdbcStorePoolStoreTest {
                 new Review(UUID.randomUUID().toString(),lead.revision(),false,"请核实门牌")));
         var legacy=new LeadCommand(UUID.randomUUID().toString(),c.name(),"测试路289号",c.areaCode(),
                 c.longitude(),c.latitude(),null,c.storeTypeCode(),c.coordinateSystem());
+        assertThat(store.mapCheckRedundant(author,legacy,lead.id())).isTrue();
+        assertThat(store.mapCheckRedundant(hangzhou("crm:lead:create","3"),legacy,lead.id())).isFalse();
+        assertThat(store.mapCheckRedundant(author,legacy,null)).isFalse();
         var second=inTx(()->resubmitRecognized(author,lead.id(),new Resubmit(rejected.revision(),legacy)));
         assertThat(second.status()).isEqualTo("PENDING_REVIEW");
         assertThat(second.locationPending()).isTrue();

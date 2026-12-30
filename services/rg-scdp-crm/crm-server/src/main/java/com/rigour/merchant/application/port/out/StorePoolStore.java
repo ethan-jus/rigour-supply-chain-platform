@@ -24,6 +24,7 @@ public interface StorePoolStore {
         return companySearch(scope,keyword,areaCode,page,false);
     }
     List<IntakeCandidate> intakeCandidates(StoreScope scope, List<Poi> pois);
+    boolean mapCheckRedundant(StoreScope scope, LeadCommand command, String leadId);
     StorefrontPhoto storefrontPhoto(StoreScope scope, String id);
     String duplicateStoreForSubmitter(StoreScope scope,String leadId);
     String visibleDuplicateOwnerCode(StoreScope scope, String leadId);

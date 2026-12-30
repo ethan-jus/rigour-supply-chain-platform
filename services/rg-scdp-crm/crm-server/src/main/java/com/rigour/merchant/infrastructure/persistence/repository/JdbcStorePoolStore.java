@@ -1,6 +1,7 @@
 package com.rigour.merchant.infrastructure.persistence.repository;
 
 import com.rigour.merchant.application.service.LeadMapCheck;
+import com.rigour.merchant.application.service.StoreSearchTerm;
 import com.rigour.merchant.api.v1.model.NearbyModels;
 import com.rigour.merchant.api.v1.model.PunchStoreReferences;
 
@@ -660,6 +661,17 @@ public class JdbcStorePoolStore implements StorePoolStore {
     private Lead lead(ResultSet rs)throws SQLException {
         return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null,null,null,rs.getBoolean("location_pending"));
     }
+    @Override public boolean mapCheckRedundant(StoreScope scope,LeadCommand c,String leadId) {
+        String tenant=scope.access().tenantId(), actor=scope.access().userId();
+        // 只提示本人的已处理请求或待核验原单，不返回任何资料，也不取代持锁后的幂等校验。
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM crm_store_event
+                    WHERE tenant_id=? AND request_id=? AND event_seq=1 AND actor_user_id=? AND object_type='LEAD')
+                    OR EXISTS(SELECT 1 FROM crm_store_lead
+                    WHERE tenant_id=? AND id=? AND created_by=? AND location_pending=TRUE)
+                """,Boolean.class,tenant,c.requestId(),actor,tenant,leadId,actor));
+    }
+
     @Override @Transactional
     public Lead submit(StoreScope scope,LeadCommand c, StorefrontPhoto photo, StorefrontRecognition.Result sign, LeadMapCheck map) {
         admissionLock(scope);
@@ -860,13 +872,15 @@ public class JdbcStorePoolStore implements StorePoolStore {
     @Override public List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode) {
         var f=filter(scope,all(),false);var args=new ArrayList<Object>();args.add(scope.access().employeeId());args.addAll(f.args());
         var codes=scope.catalog().nodes().stream().filter(n->scope.permitsArea(n.code())&&scope.ancestry(n.code()).stream().anyMatch(a->areaCode.equals(a.code()))).map(n->n.code()).toList();
-        if(codes.isEmpty())return List.of();args.addAll(codes);args.add(keyword);args.add(keyword);
+        if(codes.isEmpty())return List.of();args.addAll(codes);
+        String match=publicNameMatch(keyword,args);
         // Intake permission must not become a private-customer browsing permission.
         String ownerLimit="";
         if("crm:lead:create".equals(scope.access().action())) {
             ownerLimit=" AND (q.pool_type='PUBLIC' OR q.owner_employee_id=?)";args.add(scope.access().employeeId());
         }
-        return jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.admin_area_code IN ("+String.join(",",Collections.nCopies(codes.size(),"?"))+") AND (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0)"+ownerLimit+" ORDER BY q.store_id DESC LIMIT 20",(rs,n)->{
+        Collections.addAll(args,keyword,keyword);
+        return jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.admin_area_code IN ("+String.join(",",Collections.nCopies(codes.size(),"?"))+") AND "+match+ownerLimit+" ORDER BY (s.name=?) DESC,(LOCATE(?,s.name)>0) DESC,q.store_id DESC LIMIT 20",(rs,n)->{
             var r=row(scope,rs);
             return new StoreMatch(r.id(),r.name(),r.address(),r.areaCode(),r.provinceName(),r.cityName(),r.countyName(),r.recordStatus(),r.businessStatus(),r.poolType());
         },args.toArray());
@@ -883,7 +897,8 @@ public class JdbcStorePoolStore implements StorePoolStore {
         Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
         String nameMatch = publicNameMatch(keyword,args);
         Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
-        Collections.addAll(args, keyword, keyword, keyword, keyword, (page - 1L) * 20);
+        String pendingMatch=directoryMatch(keyword,"l.proposed_name","l.proposed_address",false,args);
+        Collections.addAll(args, keyword, keyword, (page - 1L) * 20);
         // Include held accounts even without an AMAP identity. Held stores expose an ownership summary without granting detail access.
         String sql = """
                 SELECT m.* FROM (
@@ -900,9 +915,9 @@ public class JdbcStorePoolStore implements StorePoolStore {
                   UNION ALL
                   SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
                   FROM crm_store_lead l WHERE l.tenant_id=? AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (%s)
-                    AND l.status_code='PENDING_REVIEW' AND (LOCATE(?,l.proposed_name)>0 OR LOCATE(?,l.proposed_address)>0)
+                    AND l.status_code='PENDING_REVIEW' AND %s
                 ) m %s ORDER BY (m.name=?) DESC,(LOCATE(?,m.name)>0) DESC,m.released_at DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
-                """.formatted(areas, nameMatch, areas, recent ? "WHERE m.pool_type='PUBLIC' AND m.released_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND m.record_status='ACTIVE' AND m.business_status IN ('OPEN','UNKNOWN')" : "");
+                """.formatted(areas, nameMatch, areas, pendingMatch, recent ? "WHERE m.pool_type='PUBLIC' AND m.released_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND m.record_status='ACTIVE' AND m.business_status IN ('OPEN','UNKNOWN')" : "");
         var access = scope.access();
         return jdbc.query(sql,(rs,n) -> {
             String pool = rs.getString("pool_type");
@@ -1450,34 +1465,48 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
 
     private static String publicNameMatch(String keyword,List<Object> args) {
+        return directoryMatch(keyword,"s.name","s.address",true,args);
+    }
+
+    // 所有词都在数据库分页之前匹配，不能先截取当前页再拼接候选。
+    private static String directoryMatch(String keyword,String title,String address,boolean aliases,List<Object> args) {
         if (keyword.isBlank()) return "1=1";
-        Collections.addAll(args,keyword,keyword,keyword);
-        String match = """
-                (LOCATE(?,s.name)>0 OR LOCATE(?,s.address)>0
-                  OR EXISTS (SELECT 1 FROM crm_store_event ev WHERE ev.tenant_id=s.tenant_id AND ev.store_id=s.id
-                    AND ev.event_type IN ('PROFILE_UPDATED','SEARCH_ALIAS')
-                    AND LOCATE(?,IF(ev.event_type='SEARCH_ALIAS',ev.reason,ev.before_data->>'$.name'))>0)
-                """;
-        String core = searchCore(keyword);
-        if (core.isEmpty()) return match + ")";
-        Collections.addAll(args,core,alternateNumerals(core));
-        String venue = keyword.matches(".*(?:台球|桌球|球房|球厅).*") ?
-                " AND s.name REGEXP '台球|桌球|球房|球厅|斯诺克|撞球'" : "";
-        return match + " OR ((LOCATE(?,s.name)>0 OR LOCATE(?,s.name)>0)" + venue + "))";
-    }
-    static String searchCore(String term) {
-        String core=term.replaceAll("[\\s　·•]+","").replaceFirst("(?:台球|桌球|棋牌|俱乐部|球房|球厅|会所|娱乐中心)+$","");
-        if (core.length()<2 || Set.of("台球","棋牌","俱乐部","桌球","球房","球厅").contains(core)) return "";
-        return core.equals(term) && alternateNumerals(core).equals(core) ? "" : core;
-    }
-    static String alternateNumerals(String core) {
-        String digits="一二三四五六七八九十壹贰叁肆伍陆柒捌玖拾";
-        var result=new StringBuilder();
-        for(char ch:core.toCharArray()) {
-            int index=digits.indexOf(ch);
-            result.append(index<0 ? ch : digits.charAt((index+10)%20));
+        var term=StoreSearchTerm.of(keyword);
+        var any=new StringJoiner(" OR ","(",")");
+        if (term.numberPattern()!=null) {
+            // 正则仅由限定长度的数字和固定的中文数字表生成。用户输入始终以参数传递。
+            any.add("("+title+" REGEXP ? AND "+title+" REGEXP ?)");
+            Collections.addAll(args,term.numberPattern(),StoreSearchTerm.VENUE);
+        } else {
+            any.add("LOCATE(?,"+title+")>0");
+            args.add(keyword);
+            if (!term.brands().isEmpty()) {
+                var brands=new StringJoiner(" OR ","(",")");
+                for (String brand:term.brands()) {
+                    brands.add("LOCATE(?,"+title+")>0");
+                    args.add(brand);
+                }
+                if (term.billiards()) {
+                    any.add("("+brands+" AND "+title+" REGEXP ?)");
+                    args.add(StoreSearchTerm.VENUE);
+                } else any.add(brands.toString());
+            }
         }
-        return result.toString();
+        any.add(literalMatch(address,keyword,term,args));
+        if (aliases) {
+            String alias="IF(ev.event_type='SEARCH_ALIAS',ev.reason,ev.before_data->>'$.name')";
+            any.add("EXISTS (SELECT 1 FROM crm_store_event ev WHERE ev.tenant_id=s.tenant_id AND ev.store_id=s.id"
+                    +" AND ev.event_type IN ('PROFILE_UPDATED','SEARCH_ALIAS') AND "+literalMatch(alias,keyword,term,args)+")");
+        }
+        return any.toString();
+    }
+
+    private static String literalMatch(String column,String keyword,StoreSearchTerm term,List<Object> args) {
+        args.add(keyword);
+        String match="LOCATE(?,"+column+")>0";
+        if (term.numberPattern()==null) return match;
+        args.add(term.numberPattern());
+        return "("+match+" AND "+column+" REGEXP ?)";
     }
 
     @Override @Transactional

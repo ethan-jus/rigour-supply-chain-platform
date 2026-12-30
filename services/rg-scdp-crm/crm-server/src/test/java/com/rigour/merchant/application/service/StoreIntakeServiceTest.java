@@ -49,14 +49,12 @@ class StoreIntakeServiceTest {
     }
     @Test void adminWithoutEmployeeCanCreateButCannotClaim() {
         var c=manual("330105","POI_080113","WGS84");
-        when(pois.searchPage("T",c.name(),c.areaCode(),1)).thenReturn(new StorePoiClient.PoiPage(List.of(),0));
         service.submit(c);
-        verify(store).submit(any(),eq(c),isNull(),eq(StorefrontRecognition.Result.missingPhoto()),eq(LeadMapCheck.missing()));
+        verify(store).submit(any(),eq(c),isNull(),eq(StorefrontRecognition.Result.missingPhoto()),argThat(map->map.match()==null && map.conflict()));
         when(references.access("crm:pool:claim")).thenReturn(access("crm:pool:claim",null));
         assertThatThrownBy(()->service.claim("123",new Claim(UUID.randomUUID().toString(),1))).isInstanceOf(RequestValidationException.class).hasMessageContaining("员工");
         verify(store,never()).claim(any(),any(),any());
-        verify(pois).searchPage("T",c.name(),c.areaCode(),1);
-        verifyNoMoreInteractions(pois);
+        verifyNoInteractions(pois);
     }
     @Test void providerDetailIsVerifiedAndItsCanonicalFieldsAreUsed() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
@@ -68,17 +66,19 @@ class StoreIntakeServiceTest {
         verify(store,never()).claim(any(),any(),any());
         verify(store,never()).submit(any(),any(),any(),any(),any());
     }
-    @Test void sameNameAndAddressOnALaterTextSearchPageRequiresReview() {
+    @Test void incompleteFirstPageRequiresReviewWithoutSpendingAnotherMapRequest() {
         var c = new AmapAdmission(UUID.randomUUID().toString(),poi.id());
         when(pois.detail("T",poi.id())).thenReturn(poi);
         when(pois.searchPage("T",poi.name(),poi.areaCode(),1)).thenReturn(new StorePoiClient.PoiPage(List.of(poi),2));
-        var other = new Poi("B002",poi.name(),poi.address(),null,poi.typeCode(),poi.areaCode(),poi.longitude(),poi.latitude());
-        when(pois.searchPage("T",poi.name(),poi.areaCode(),2)).thenReturn(new StorePoiClient.PoiPage(List.of(other),2));
         service.admit(c);
+        verify(pois).detail("T",poi.id());
+        verify(pois).searchPage("T",poi.name(),poi.areaCode(),1);
+        verifyNoMoreInteractions(pois);
         verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> map.match()==null && map.conflict()));
     }
     @Test void manualProposalUsesTheWrittenNameAndDistrictWithoutReadingThePhoneLocation() throws java.io.IOException {
         var sign = mock(StorefrontRecognition.class);
+        when(sign.recognize(anyString(),any())).thenReturn(new StorefrontRecognition.Result(StorefrontRecognition.Decision.MATCH,"一致"));
         var intake = new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class),sign);
         var proposal = new LeadCommand(UUID.randomUUID().toString(),"瑞盖成都分公司","博汇大厦1509",poi.areaCode(),
                 BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
@@ -91,6 +91,21 @@ class StoreIntakeServiceTest {
         verify(store).submit(any(),eq(proposal),any(),any(),argThat(map -> office.equals(map.match())));
         verify(pois).searchPage("T",proposal.name(),proposal.areaCode(),1);
         verifyNoMoreInteractions(pois);
+    }
+    @Test void unresolvedOriginalLeadReplayAndMismatchedSignNeedNoExternalNameSearch() {
+        var intake = new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class),
+                (name,photo)->new StorefrontRecognition.Result(StorefrontRecognition.Decision.MATCH,"一致"));
+        var command=manual("330105","POI_080113","GCJ02");
+        var resubmit = new Resubmit(2,command);
+        when(store.storefrontPhoto(any(),eq("123"))).thenReturn(new StorefrontPhoto("image/png",new byte[]{1}));
+        when(store.resubmit(any(),eq("123"),eq(resubmit),isNull(),eq(false),any(),any())).thenReturn(mock(Lead.class));
+        when(store.mapCheckRedundant(any(),eq(command),eq("123"))).thenReturn(true,false);
+        intake.resubmit("123",resubmit);
+        var mismatch = new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class),
+                (name,photo)->new StorefrontRecognition.Result(StorefrontRecognition.Decision.MISMATCH,"门头不符"));
+        mismatch.resubmit("123",resubmit);
+        verify(store,times(2)).resubmit(any(),eq("123"),eq(resubmit),isNull(),eq(false),any(),argThat(map -> map.conflict() && map.match()==null));
+        verifyNoInteractions(pois);
     }
     @Test void providerFailureOrMissingFieldsCannotBeAdmitted() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),"B001");

@@ -46,6 +46,33 @@ class HttpStorePoiClientTest {
             assertThat(e.getDetails()).singleElement().satisfies(d->assertThat(d.reason()).isEqualTo("AMAP_IP_NOT_ALLOWED"));
         });
     }
+    @Test void quotaReasonsArePreservedOnSearchAndLocationWithoutForwardingProviderMessages() {
+        String tenant=UUID.randomUUID().toString();
+        for (String reason:List.of("AMAP_DAILY_LIMIT","AMAP_RATE_LIMIT")) {
+            status=503;
+            body="""
+                {"code":"SERVICE_UNAVAILABLE","message":"private secret","details":[{"field":"amap","reason":"%s","message":"private secret"}]}
+                """.formatted(reason);
+            assertUnavailable(reason,()->client.around(tenant,"球馆",120.1,30.2,3000));
+            assertUnavailable(reason,()->client.search(tenant,"球馆","330105"));
+            status=200;
+            body="""
+                {"code":"OK","data":{"status":"FAILED","errorCode":"%s","address":"private secret"}}
+                """.formatted(reason);
+            assertUnavailable(reason,()->client.resolve(tenant,120.1,30.2,"GCJ02"));
+        }
+    }
+    private static void assertUnavailable(String reason,Runnable query) {
+        assertThatThrownBy(query::run).isInstanceOfSatisfying(BusinessException.class,e->{
+            assertThat(e.getErrorCode()).isEqualTo(com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE);
+            assertThat(e.getMessage()).doesNotContain("secret");
+            assertThat(e.getDetails()).singleElement().satisfies(d->{
+                assertThat(d.field()).isEqualTo("amap");
+                assertThat(d.reason()).isEqualTo(reason);
+                assertThat(d.message()).doesNotContain("secret");
+            });
+        });
+    }
     @Test void unknownUpstreamFailureNeverLeaksRawDiagnostics() {
         status=500;body="private upstream secret";
         assertThatThrownBy(()->client.detail(UUID.randomUUID().toString(),"B001")).isInstanceOf(BusinessException.class).hasMessageNotContaining("secret");

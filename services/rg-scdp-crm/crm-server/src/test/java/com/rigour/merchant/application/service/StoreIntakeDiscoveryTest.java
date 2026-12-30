@@ -65,6 +65,44 @@ class StoreIntakeDiscoveryTest {
         when(pois.search("t","云杉九弦台球馆","110101")).thenReturn(suggestions);
         assertThat(service.discover(new IntakeQuery("云杉九弦台球馆","110101",null,null,null,null),true).items()).isEmpty();
     }
+    @Test void brandAndVenueRespectNumericBoundariesAndNeverFanOutSearches() {
+        var p=poi("110101");
+        var input=new ArrayList<Poi>();
+        for (var n:List.of("小铁24h自助台球","小铁便利店","小铁羽毛球馆","49自助台球","四九台球馆","肆玖桌球","四十九中式台球","149台球","其他球馆")) {
+            input.add(new Poi("B"+input.size(),n,"测试路49号",null,p.typeCode(),p.areaCode(),p.longitude(),p.latitude()));
+        }
+        when(pois.search("t","小铁台球","110101")).thenReturn(input);
+        when(pois.around("t","49台球",116.4,39.9,3000)).thenReturn(input);
+        assertThat(service.discover(new IntakeQuery("小铁台球","110101",null,null,null,null)).items())
+                .extracting(c->c.poi().name()).containsExactly("小铁24h自助台球");
+        assertThat(service.discover(new IntakeQuery("49台球","110101",116.4,39.9,"GCJ02",3000)).items())
+                .extracting(c->c.poi().name()).containsExactly("49自助台球","四九台球馆","肆玖桌球","四十九中式台球");
+        verify(pois).search("t","小铁台球","110101");
+        verify(pois).around("t","49台球",116.4,39.9,3000);
+        verifyNoMoreInteractions(pois);
+        assertThat(StoreSearchTerm.of("28台球").matches("贰拾捌桌球", "街1号")).isTrue();
+        assertThat(StoreSearchTerm.of("28台球").matches("128台球","街1号")).isFalse();
+    }
+    @Test void nearbyUsesCurrentRadiusAndAreaAndCollapsesDuplicatePoiIds() {
+        when(references.access("crm:lead:create")).thenReturn(new StoreAccessView("t","u","crm:lead:create",1,"e","E","销售","d",
+                Set.of("crm:lead:create"),List.of(new StoreAccessView.Grant("SELF",List.of(),false,true,List.of())),false,List.of()));
+        var valid=poi("110101");
+        var outsideRadius=new Poi("B02","隔壁台球馆","门牌2",null,valid.typeCode(),valid.areaCode(),new BigDecimal("116.4013"),valid.latitude());
+        var outsideArea=new Poi("B03","另一台球馆","门牌3",null,valid.typeCode(),"110102",valid.longitude(),valid.latitude());
+        when(pois.around("t","",116.4,39.9,100)).thenReturn(List.of(outsideRadius,outsideArea,valid,valid));
+        assertThat(service.discover(new IntakeQuery("","110101",116.4,39.9,"GCJ02",100)).items())
+                .extracting(IntakeCandidate::poi).containsExactly(valid);
+    }
+    @Test void invalidOrForbiddenSearchDoesNotConsumeExternalQuota() {
+        assertThatThrownBy(()->service.discover(new IntakeQuery("台球","110102",116.4,39.9,"GCJ02",3000)))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThatThrownBy(()->service.discover(new IntakeQuery("台球","110101",null,null,null,100)))
+                .isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.discover(new IntakeQuery("台球","110101",0d,0d,"GCJ02",100)))
+                .isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.intakeLocation(0d,0d,"GCJ02")).isInstanceOf(RequestValidationException.class);
+        verifyNoInteractions(pois,store);
+    }
     @Test void rejectsPartialOrInvalidLocationRatherThanFallingBackToText() {
         for(var q:List.of(new IntakeQuery("台球","110101",116.4,null,"WGS84",3000),new IntakeQuery("",null,Double.NaN,39.0,"GCJ02",3000),new IntakeQuery("",null,116.4,39.9,"GCJ02",99999)))
             assertThatThrownBy(()->service.discover(q)).isInstanceOf(RequestValidationException.class);
