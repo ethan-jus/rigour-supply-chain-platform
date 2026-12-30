@@ -32,20 +32,28 @@ public class RestAmapPoiClient implements AmapPoiClient {
     private static final String DEFAULT_TYPES = "080000|060000|070000|050000";
 
     private final RestClient restClient;
+    private final Wgs84Gcj02Converter coordinateConverter;
     private final AmapProperties properties;
     private final ObjectMapper objectMapper;
     private final ConcurrentMap<CacheKey, CacheEntry> nearbyCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<TextCacheKey, CacheEntry> textCache = new ConcurrentHashMap<>();
 
     @Autowired
-    public RestAmapPoiClient(RestClient.Builder builder, AmapProperties properties, ObjectMapper objectMapper) {
-        this(createRestClient(builder, properties), properties, objectMapper);
+    public RestAmapPoiClient(RestClient.Builder builder, AmapProperties properties,
+                             ObjectMapper objectMapper, Wgs84Gcj02Converter coordinateConverter) {
+        this(createRestClient(builder, properties), properties, objectMapper, coordinateConverter);
     }
 
     RestAmapPoiClient(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper) {
+        this(restClient, properties, objectMapper, new Wgs84Gcj02Converter());
+    }
+
+    private RestAmapPoiClient(RestClient restClient, AmapProperties properties, ObjectMapper objectMapper,
+                              Wgs84Gcj02Converter coordinateConverter) {
         this.restClient = restClient;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.coordinateConverter = coordinateConverter;
     }
 
     private static RestClient createRestClient(RestClient.Builder builder, AmapProperties properties) {
@@ -193,38 +201,27 @@ public class RestAmapPoiClient implements AmapPoiClient {
     }
 
     @Override
-    public Coordinates convertGps(BigDecimal longitude,BigDecimal latitude) {
-        return convertGpsBatch(List.of(new GpsPoint(longitude, latitude))).getFirst();
+    public Coordinates convertGps(BigDecimal longitude, BigDecimal latitude) {
+        if (longitude == null || latitude == null || longitude.abs().compareTo(BigDecimal.valueOf(180)) > 0
+                || latitude.abs().compareTo(BigDecimal.valueOf(90)) > 0) {
+            throw new AmapPoiException("经纬度无效");
+        }
+        // 签到和轨迹只需统一坐标系，不能依赖地图查询的剩余配额。
+        var converted = coordinateConverter.convert(longitude, latitude);
+        return new Coordinates(converted.longitude(), converted.latitude(), "GCJ02");
     }
 
     @Override
     public List<Coordinates> convertGpsBatch(List<GpsPoint> points) {
-        if (points.isEmpty() || points.size() > MAX_COORDINATES_PER_REQUEST)
+        if (points == null || points.isEmpty() || points.size() > MAX_COORDINATES_PER_REQUEST) {
             throw new AmapPoiException("坐标批次无效");
-        if (!StringUtils.hasText(properties.getWebKey())) throw new AmapPoiException("高德 Web 服务 key 未配置");
-        var locations = new java.util.StringJoiner("|");
-        for (var point : points) {
-            locations.add(point.longitude().setScale(6, java.math.RoundingMode.HALF_UP).toPlainString()
-                    + "," + point.latitude().setScale(6, java.math.RoundingMode.HALF_UP).toPlainString());
         }
-        try {
-            String body=restClient.get().uri(uri->uri.path("/assistant/coordinate/convert")
-                    .queryParam("key",properties.getWebKey()).queryParam("locations",locations.toString())
-                    .queryParam("coordsys","gps").queryParam("output","JSON").build()).retrieve().body(String.class);
-            JsonNode response=objectMapper.readTree(body);
-            if(response==null||!"1".equals(scalarText(response.get("status"))))throw providerFailure(response,"坐标转换失败");
-            String[] converted = scalarText(response.get("locations")).split(";", -1);
-            if (converted.length != points.size()) throw new AmapPoiException("坐标转换结果数量不一致");
-            var result = new ArrayList<Coordinates>(converted.length);
-            for (String value : converted) {
-                var point = coordinates(value);
-                if (point[0] == null || point[1] == null || point[0].abs().doubleValue() > 180 || point[1].abs().doubleValue() > 90)
-                    throw new AmapPoiException("坐标转换结果无效");
-                result.add(new Coordinates(point[0], point[1], "GCJ02"));
-            }
-            return result;
-        } catch (AmapPoiException e) { throw e; }
-        catch (RuntimeException e) { throw new AmapPoiException("坐标转换服务暂不可用，请重试定位"); }
+        var result = new ArrayList<Coordinates>(points.size());
+        for (var point : points) {
+            if (point == null) throw new AmapPoiException("经纬度无效");
+            result.add(convertGps(point.longitude(), point.latitude()));
+        }
+        return result;
     }
 
     private static AmapPoiException providerFailure(JsonNode response,String fallback) {

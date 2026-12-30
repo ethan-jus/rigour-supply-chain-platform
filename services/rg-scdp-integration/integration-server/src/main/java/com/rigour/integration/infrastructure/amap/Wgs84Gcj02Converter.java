@@ -5,8 +5,8 @@ import java.math.RoundingMode;
 import org.springframework.stereotype.Component;
 
 /**
- * 纯本地 WGS84 -> GCJ-02 近似转换。它只用于将浏览器 GPS 作为高德周边搜索中心，
- * 不作为地址、行政区或考勤凭证。
+ * 将设备 WGS84 定位点在本地近似转换到 GCJ-02，供签到、轨迹和门店查询使用。
+ * 转换结果仅统一坐标系，原始采样、精度、照片和业务核验仍由调用方负责。
  */
 @Component
 class Wgs84Gcj02Converter {

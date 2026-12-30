@@ -24,38 +24,47 @@ class RestAmapPoiClientTest {
 
     private final AmapProperties properties = properties();
 
-    @Test void convertsGpsWithExplicitCoordinateSystemAndRejectsMalformedResult() {
-        var builder=RestClient.builder();var server=MockRestServiceServer.bindTo(builder).build();
-        var client=new RestAmapPoiClient(builder.build(),properties,JsonMapper.builder().build());
-        server.expect(requestTo(containsString("/assistant/coordinate/convert")))
-                .andExpect(queryParam("coordsys","gps")).andExpect(queryParam("locations","120.100000,30.200000"))
-                .andRespond(withSuccess("{\"status\":\"1\",\"locations\":\"120.1045,30.1976\"}",MediaType.APPLICATION_JSON));
-        server.expect(requestTo(containsString("/assistant/coordinate/convert")))
-                .andRespond(withSuccess("{\"status\":\"1\",\"locations\":\"invalid\"}",MediaType.APPLICATION_JSON));
-        var point=client.convertGps(new BigDecimal("120.1"),new BigDecimal("30.2"));
-        assertThat(point.coordinateSystem()).isEqualTo("GCJ02");assertThat(point.longitude()).isEqualByComparingTo("120.1045");
-        assertThatThrownBy(()->client.convertGps(BigDecimal.ONE,BigDecimal.ONE)).isInstanceOf(AmapPoiException.class);
+    @Test
+    void normalizesGpsWithoutWebKeyOrUpstreamRequest() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        properties.setWebKey("");
+        var client = new RestAmapPoiClient(builder.build(), properties, JsonMapper.builder().build());
+        var point = client.convertGps(new BigDecimal("116.397128"), new BigDecimal("39.916527"));
+        assertThat(point.coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(point.longitude()).isEqualByComparingTo("116.403372");
+        assertThat(point.latitude()).isEqualByComparingTo("39.917931");
         server.verify();
     }
 
     @Test
-    void sendsSeveralGpsFixesInOneRequestAndKeepsTheirOrder() {
+    void batchUsesSameLocalConversionPreservingOrderAndDuplicatesEvenWithConfiguredKey() {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();
         var client = new RestAmapPoiClient(builder.build(), properties, JsonMapper.builder().build());
-        server.expect(requestTo(containsString("/assistant/coordinate/convert")))
-                .andExpect(queryParam("coordsys", "gps"))
-                .andExpect(request -> assertThat(request.getURI().getQuery())
-                        .contains("locations=120.100000,30.200000|120.101000,30.201000"))
-                .andRespond(withSuccess("{\"status\":\"1\",\"locations\":\"120.1045,30.1976;120.1055,30.1986\"}",
-                        MediaType.APPLICATION_JSON));
-
-        var points = client.convertGpsBatch(List.of(
-                new GpsPoint(new BigDecimal("120.100"), new BigDecimal("30.200")),
-                new GpsPoint(new BigDecimal("120.101"), new BigDecimal("30.201"))));
-        assertThat(points).extracting(point -> point.longitude()).containsExactly(
-                new BigDecimal("120.1045"), new BigDecimal("120.1055"));
+        var first = new GpsPoint(new BigDecimal("120.100"), new BigDecimal("30.200"));
+        var second = new GpsPoint(new BigDecimal("120.101"), new BigDecimal("30.201"));
+        var a = client.convertGps(first.longitude(), first.latitude());
+        var b = client.convertGps(second.longitude(), second.latitude());
+        assertThat(a).isNotEqualTo(b);
+        assertThat(client.convertGpsBatch(List.of(first, second, first))).containsExactly(a, b, a);
+        assertThat(client.convertGpsBatch(java.util.Collections.nCopies(40, first))).hasSize(40).containsOnly(a);
         server.verify();
+    }
+
+    @Test
+    void rejectsInvalidPointsAndInvalidBatchSizesBeforeConversion() {
+        var client = new RestAmapPoiClient(RestClient.builder().build(), properties, JsonMapper.builder().build());
+        var point = new GpsPoint(BigDecimal.ONE, BigDecimal.ONE);
+        assertThatThrownBy(() -> client.convertGpsBatch(List.of())).isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGpsBatch(java.util.Collections.nCopies(41, point)))
+                .isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGpsBatch(List.of(point, new GpsPoint(null, BigDecimal.ONE))))
+                .isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGps(new BigDecimal("180.0001"), BigDecimal.ZERO))
+                .isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGps(BigDecimal.ZERO, new BigDecimal("-90.0001")))
+                .isInstanceOf(AmapPoiException.class);
     }
 
     @Test void ipWhitelistRejectionHasSafeStableReasonForSearchAndDetail() {
