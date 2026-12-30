@@ -13,10 +13,16 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class JdbcPunchAddressHistory implements PunchAddressHistory {
     private final JdbcTemplate jdbc;
-    public JdbcPunchAddressHistory(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+    private final boolean enabled;
+    public JdbcPunchAddressHistory(JdbcTemplate jdbc,
+            @org.springframework.beans.factory.annotation.Value("${rigour.amap.provider-result-cache-enabled:false}") boolean enabled) {
+        this.jdbc = jdbc;
+        this.enabled = enabled;
+    }
 
     @Override
     public Optional<String> previous(UUID tenant, UUID profile, TrackPunchView punch) {
+        if (!enabled) return Optional.empty();
         return jdbc.query("""
                 SELECT formatted_address FROM sales_punch_address_history
                  WHERE tenant_id=? AND sales_profile_id=? AND longitude=? AND latitude=? AND received_at<=?
@@ -27,7 +33,7 @@ public class JdbcPunchAddressHistory implements PunchAddressHistory {
 
     @Override
     public void remember(UUID tenant, UUID profile, TrackPunchView punch, String address) {
-        if (address == null || address.isBlank() || address.length() > 1024) return;
+        if (!enabled || address == null || address.isBlank() || address.length() > 1024) return;
         // 只允许把结果关联到同一工作日的真实事件。并发读者复用首次成功结果。
         jdbc.update("""
                 INSERT INTO sales_punch_address_history

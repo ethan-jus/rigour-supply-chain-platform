@@ -42,7 +42,7 @@ import java.util.UUID;
 
 /** 使用隔离MySQL验证阶段2从身份投影到日结候选的真实事务闭环。 */
 @Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest
+@SpringBootTest(properties="rigour.amap.provider-result-cache-enabled=true")
 @DirtiesContext
 class SalesWorkAttendanceIntegrationTests {
 
@@ -196,11 +196,15 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
         punchStore.insertPunchEvent(punch,tenantId,day,"CHECK_IN",punch.toString(),at,at,x,y,BigDecimal.TEN,null,"ONLINE",policyVersionId,false,null);
         var point = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
                 "CHECK_IN",at,at,x,y,BigDecimal.TEN,"VALID",null,punch,false,false);
+        var uncached = new com.rigour.sales.infrastructure.persistence.JdbcPunchAddressHistory(jdbc, false);
+        uncached.remember(tenantId,profileId,point,"不可缓存");
+        assertThat(addressHistory.previous(tenantId,profileId,point)).isEmpty();
         addressHistory.remember(tenantId, UUID.randomUUID(),point,"错误员工");
         assertThat(addressHistory.previous(tenantId,profileId,point)).isEmpty();
         addressHistory.remember(tenantId,profileId,point,"实际解析结果");
         addressHistory.remember(tenantId,profileId,point,"重复响应");
         assertThat(addressHistory.previous(tenantId,profileId,point)).contains("实际解析结果");
+        assertThat(uncached.previous(tenantId,profileId,point)).isEmpty();
         assertThat(addressHistory.previous(UUID.randomUUID(),profileId,point)).isEmpty();
         assertThat(addressHistory.previous(tenantId,UUID.randomUUID(),point)).isEmpty();
         var other = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
