@@ -27,7 +27,7 @@ public class SalesPayrollBoardService {
             publications;
     private static final String READ = "hr:payroll:read", SELF = "hr:payroll:self";
     private static final Set<String> LOCKED = Set.of("CONFIRMED", "PAID");
-    private static final Set<String> SALES = Set.of("SALES", "CITY_MANAGER", "TRAINEE_MANAGER");
+    private static final Set<String> MANAGER_ROLES = Set.of("CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER");
 
     public SalesPayrollBoardService(
             HrPayrollStore store,
@@ -115,8 +115,8 @@ public class SalesPayrollBoardService {
         if (row != null && LOCKED.contains(row.statusCode()))
             return employee(period, row, person, List.of());
         var code = row == null ? person.employeeCode() : row.employeeCode();
-        if ("SALES".equals(payrollRole(row, person == null ? null : person.payrollCategory()))
-                && settlementAttribution.applies(period))
+        // 看板个人结清业绩与报表的个人回款一致。管理岗的管辖城市绩效另取工资快照中的指标。
+        if (settlementAttribution.applies(period))
             return employee(
                     period,
                     row,
@@ -134,20 +134,19 @@ public class SalesPayrollBoardService {
         var employees = new HashMap<String, PayrollEmployeeView>();
         for (var employee : store.employees(actor.tenantId().toString(), action))
             employees.put(employee.employeeCode(), employee);
+        var tenant = actor.tenantId().toString();
+        var records = store.monthRecords(tenant, month, action).stream()
+                .filter(row -> row.calculation() != null && sales(row, null)).toList();
+        var live = livePerformance(tenant, period, records);
         var result = new ArrayList<SalesPerformanceRow>();
-        for (var row : store.monthRecords(actor.tenantId().toString(), month, action)) {
+        for (var row : records) {
             var c = row.calculation();
-            if (c == null) continue;
-            if (!sales(row, c.salarySource() == null ? null : c.salarySource().payrollCategory()))
-                continue;
             var perf = c.performanceDetail();
-            // Only business performance is projected. Pay, rules, commissions and deductions stay
-            // in HR.
-            var orders = employee(period, row, null, List.of());
-            var basis =
-                    LOCKED.contains(row.statusCode())
-                            ? orders.basis()
-                            : perf == null ? null : perf.collections();
+            // 仅投影业务业绩。未确认工资不能继续使用旧快照按多人拆分的回款。
+            BigDecimal basis;
+            if (LOCKED.contains(row.statusCode())) basis = employee(period, row, null, List.of()).basis();
+            else if (settlementAttribution.applies(period)) basis = live.get(row.employeeCode());
+            else basis = perf == null ? null : perf.collections();
             var days = perf == null ? null : perf.days();
             AttendanceRow confirmation = null;
             if (perf != null) {
@@ -198,9 +197,27 @@ public class SalesPayrollBoardService {
         return result;
     }
 
+    private Map<String, BigDecimal> livePerformance(String tenant, YearMonth month, List<PayrollDetailView> records) {
+        if (!settlementAttribution.applies(month)) return Map.of();
+        var codes = records.stream().filter(row -> !LOCKED.contains(row.statusCode()))
+                .map(PayrollDetailView::employeeCode).distinct().toList();
+        var amounts = new HashMap<String, BigDecimal>();
+        for (int i = 0; i < codes.size(); i += HrPayrollSource.EXPORT_BATCH_SIZE) {
+            var batch = codes.subList(i, Math.min(i + HrPayrollSource.EXPORT_BATCH_SIZE, codes.size()));
+            var rows = source.payrollSettlementsBatch(tenant, batch, month.atDay(1), month.atEndOfMonth());
+            settlementAttribution.calculateBatch(tenant, month, rows)
+                    .forEach((code, result) -> amounts.put(code, result.amount()));
+        }
+        return amounts;
+    }
+
     private static boolean sales(PayrollDetailView row, String currentCategory) {
         var role = payrollRole(row, currentCategory);
-        return role != null && SALES.contains(role);
+        return "SALES".equals(role) || managerRole(role);
+    }
+
+    static boolean managerRole(String role) {
+        return role != null && MANAGER_ROLES.contains(role);
     }
 
     static String payrollRole(PayrollDetailView row, String currentCategory) {
@@ -292,6 +309,12 @@ public class SalesPayrollBoardService {
             }
         } else if (settlement != null) {
             issues.addAll(settlement.issues());
+            if (settlement.amount() == null || PayrollPerformanceReportFacts.settlementChanged(c, settlement.evidence())) {
+                if (settlement.amount() != null) issues.add(PayrollPerformanceReportFacts.SETTLEMENT_CHANGED);
+                // 暂不并列展示旧提成、绩效和新结清业绩，原工资单及其版本保持不变。
+                c = null;
+                perf = null;
+            }
             for (var s : settlement.evidence())
                 orders.put(s.sourceId(), settledOrder(s, "ELIGIBLE"));
             for (var f : settlement.rows())
@@ -391,12 +414,7 @@ public class SalesPayrollBoardService {
                 row == null ? null : row.updatedTime(),
                 row == null ? null : row.id(),
                 row == null ? person.departmentName() : row.departmentName(),
-                c != null
-                                && c.scheme() != null
-                                && c.scheme().scheme() != null
-                                && c.scheme().scheme().definition() != null
-                        ? c.scheme().scheme().definition().role()
-                        : person != null ? person.payrollCategory() : null,
+                payrollRole(row, person == null ? null : person.payrollCategory()),
                 perf == null ? null : perf.collectionTarget(),
                 c != null && c.corrections() != null ? c.corrections() : List.of());
     }

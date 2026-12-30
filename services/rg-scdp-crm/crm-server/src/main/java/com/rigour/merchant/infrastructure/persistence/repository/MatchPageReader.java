@@ -66,6 +66,9 @@ final class MatchPageReader {
         return result;
     }
     Page read(StoreScope match,StoreScope library,String city,String state,int page,int size){
+        return read(match,library,city,state,page,size,null);
+    }
+    Page read(StoreScope match,StoreScope library,String city,String state,int page,int size,Set<String> selected){
         String tenant=match.access().tenantId();
         var latest=db.queryForList("""
                 SELECT id,watermark,area_version FROM crm_match_run
@@ -79,11 +82,19 @@ final class MatchPageReader {
         var visible=new ArrayList<Row>();
         db.query("""
                 SELECT x.id,x.area_code,x.state,x.reason,x.from_ms,x.until_ms,x.order_count,x.evidence_version,
-                       IF(%s,1,0) current_source
+                       IF(%s AND (x.state<>'REUSE' OR EXISTS (
+                           SELECT 1 FROM crm_source_store_link l JOIN crm_match_candidate k
+                              ON k.tenant_id=l.tenant_id AND k.store_id=l.store_id AND k.source_id=x.id
+                              AND FIND_IN_SET('LINK',k.reasons)>0
+                           WHERE l.tenant_id=x.tenant_id AND l.binding_id=x.binding_id AND l.status='ACTIVE'
+                             AND (l.branch_key='' OR l.branch_key=x.branch_key)
+                             AND l.effective_from<=x.transaction_ms AND l.effective_to>x.transaction_ms
+                       )),1,0) current_source
                 FROM crm_match_source x LEFT JOIN crm_source_binding b ON b.tenant_id=UUID_TO_BIN(x.tenant_id) AND b.id=x.binding_id
                 WHERE x.tenant_id=? AND x.run_id=? ORDER BY x.id
                 """.formatted(JdbcStoreMatchStore.CURRENT),(RowCallbackHandler)r->{
             String area=r.getString("area_code"),id=r.getString("id");
+            if(selected!=null && !selected.contains(id))return;
             if(!match.permitsArea(area) || !library.permitsArea(area) || extra.stream().anyMatch(s->!s.permitsArea(area)))return;
             var rights=visibility.getOrDefault(id,new Visibility(false,false));
             Row row;

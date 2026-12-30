@@ -41,7 +41,9 @@ public final class StoreModels {
             String currentDepartmentName,String approvedBranchAlias,String coordinateVerification,
             Instant adminEffectiveAt,String regionVersion,Instant regionEffectiveAt,
             java.util.Map<String,String> fieldStatus,boolean wecomJump) {}
-    public record StoreSources(String storeId,String status) {}
+    public record StoreSources(String storeId, String status, List<SourceLink.Entry> items) {
+        public StoreSources(String storeId, String status) { this(storeId, status, List.of()); }
+    }
     public record StoreMatch(String id,String name,String address,String areaCode,String provinceName,String cityName,
             String countyName,String recordStatus,String businessStatus,String poolType,String creationSource) {}
     public record Page(long total, List<Row> items, String nextCursor) {}

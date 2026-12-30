@@ -273,7 +273,7 @@ public class ConfiguredPayrollService {
         var own = facts.stream().filter(f -> e.employeeCode().equals(f.employeeCode())).toList();
         var settlement = ordersRequired && settlementAttribution != null && settlementAttribution.applies(month)
                 ? settlementAttribution.calculate(tenant, e.employeeCode(), month) : null;
-        boolean usesSettlementOwner = settlement != null && "SALES".equals(definition.role());
+        boolean usesSettlementOwner = settlement != null;
         var collectionSources = settlement != null ? settlement.evidence()
                 : formerSettlement ? List.<PayrollCollectionEvidenceView>of() : collectionEvidence(own, month);
         BigDecimal achievement;
@@ -652,6 +652,8 @@ public class ConfiguredPayrollService {
                                     ? List.<TargetSettingsModels.Target>of()
                                     : targetStore.targets(
                                             tenant, month.toString(), month.toString());
+                    // 销售额和回款额可以同时考核。只读一次，确保两项使用同一批整单结清事实。
+                    CityPerformance cityPerformance = null;
                     for (var metric : policy.metrics()) {
                         String cityMetric =
                                 "ACTUAL_COMPLETION".equals(policy.calculationMode())
@@ -664,85 +666,26 @@ public class ConfiguredPayrollService {
                                         .orElse(null);
                         BigDecimal actual = null;
                         String proof = "";
+                        // 旧方案的回款指标也一直由系统取数；其他人工核定指标仍使用月度录入。
                         if ("RECEIPT_AMOUNT".equals(cityMetric)
-                                || (cityMetric == null
-                                        && "CITY_RECEIPTS".equals(metric.source()))) {
-                            actual =
-                                    cityReceipts(
-                                            tenant,
-                                            e,
-                                            month,
-                                            from,
-                                            ownAssignments,
-                                            evidence,
-                                            issues);
-                            proof = "管辖城市全部有效到账，按到账日期归属任期；退款单独统计，不自动冲减回款额";
+                                || ("SALES_AMOUNT".equals(cityMetric) && "ORDER_SALES".equals(metric.source()))
+                                || (cityMetric == null && !"MANUAL_CONFIRMED".equals(metric.source()))) {
+                            if (cityPerformance == null)
+                                cityPerformance = cityPerformance(
+                                        tenant, e, month, from, ownAssignments, allAssignments, evidence, issues);
+                            actual = cityPerformance.amount();
+                            proof = actual == null
+                                    ? "城市结清业绩待核定"
+                                    : "按订单业绩所属月份 " + month + " 归集，按结清日匹配在职、考核期和管辖任期，共 "
+                                            + cityPerformance.count() + " 单，每单按调减后应收计一次";
                         } else if ("MANUAL_CONFIRMED".equals(metric.source())) {
                             if (inputMetric != null) {
                                 actual = inputMetric.value();
                                 proof = inputMetric.evidence();
                             }
-                        } else if (cityMetric != null
-                                && (!"SALES_AMOUNT".equals(cityMetric)
-                                        || !"ORDER_SALES".equals(metric.source()))) {
+                        } else {
                             issues.add(metric.name() + "：实际值来源与城市指标不一致，请核对数据来源或由HR核定");
                             proof = "该指标实际值来源待核对";
-                        } else {
-                            var scoped =
-                                    facts.stream()
-                                            .filter(
-                                                    f ->
-                                                            ConfiguredCommissionService
-                                                                            .assignmentsAt(
-                                                                                    ownAssignments,
-                                                                                    f.cityCode(),
-                                                                                    cityMetric
-                                                                                                            != null
-                                                                                                    && "FULLY_PAID_RECEIPTS"
-                                                                                                            .equals(
-                                                                                                                    metric
-                                                                                                                            .source())
-                                                                                            ? (f
-                                                                                                                    .fullyPaidDate()
-                                                                                                            == null
-                                                                                                    ? f
-                                                                                                            .orderDate()
-                                                                                                    : f
-                                                                                                            .fullyPaidDate())
-                                                                                            : f
-                                                                                                    .orderDate())
-                                                                            .size()
-                                                                    == 1)
-                                            .filter(
-                                                    f ->
-                                                            cityMetric == null
-                                                                    || (e.entryDate() != null
-                                                                            && !f.orderDate()
-                                                                                    .isBefore(
-                                                                                            e
-                                                                                                    .entryDate())
-                                                                            && (e.leaveDate()
-                                                                                            == null
-                                                                                    || !f.orderDate()
-                                                                                            .isAfter(
-                                                                                                    e
-                                                                                                            .leaveDate()))))
-                                            .toList();
-                            actual =
-                                    !ordersAvailable
-                                            ? null
-                                            : "FULLY_PAID_RECEIPTS".equals(metric.source())
-                                                    ? achievement(
-                                                            scoped,
-                                                            from,
-                                                            month.atEndOfMonth(),
-                                                            issues)
-                                                    : sales(
-                                                            scoped,
-                                                            from,
-                                                            month.atEndOfMonth(),
-                                                            issues);
-                            proof = "订单来源，" + from + "至" + month.atEndOfMonth();
                         }
                         BigDecimal target = metric.target();
                         boolean cityTarget = cityMetric != null;
@@ -983,8 +926,8 @@ public class ConfiguredPayrollService {
                         List.of(
                                 "按员工薪资档案与当月独立规则计算；人工调整单独留痕",
                                 settlement == null
-                                        ? "销售回款业绩与提成按首次整单付清归月；城市回款指标按全部有效到账归月"
-                                        : "个人回款业绩与销售提成归首次整单付清的回款人；城市回款指标按全部有效到账归月",
+                                        ? "提成、回款和订单类绩效按订单业绩所属月份核算，以北京时间整单结清为准"
+                                        : "提成、回款和订单类绩效按订单业绩所属月份核算，以北京时间整单结清为准。整单个人业绩归结清时最后一位有效回款人，前序回款人不分摊，城市整单计一次",
                                 "SALES".equals(definition.role())
                                         ? "销售补贴按月补贴标准÷部门整月应出勤天数×员工实际出勤天数计算；入职当月也使用部门整月分母。"
                                                 + "本次部门整月应出勤："
@@ -1121,64 +1064,63 @@ public class ConfiguredPayrollService {
         return SalarySchemeCalculator.money(amount.multiply(factor));
     }
 
-    private BigDecimal cityReceipts(
+    private record CityPerformance(BigDecimal amount, int count) {
+        static CityPerformance pending(List<String> issues, String reason) {
+            issues.add(reason);
+            return new CityPerformance(null, 0);
+        }
+    }
+
+    private CityPerformance cityPerformance(
             String tenant,
             PayrollEmployeeView employee,
             YearMonth month,
             LocalDate from,
             List<PayrollRuleView> assignments,
+            List<PayrollRuleView> allAssignments,
             List<Object> evidence,
             List<String> issues) {
-        if (from.isAfter(month.atEndOfMonth())) return BigDecimal.ZERO;
+        if (employee.entryDate() == null)
+            return CityPerformance.pending(issues, "入职日期缺失，城市结清业绩待核定");
+        LocalDate start = employee.entryDate().isAfter(from) ? employee.entryDate() : from;
+        LocalDate end = lastEmploymentDay(employee.leaveDate(), month);
+        if (start.isAfter(end)) return new CityPerformance(BigDecimal.ZERO, 0);
         var seen = new HashSet<String>();
         var total = BigDecimal.ZERO;
-        for (String city : assignments.stream().map(r -> r.data().cityCode()).distinct().toList()) {
+        var cities = assignments.stream()
+                .filter(rule -> !rule.data().effectiveFrom().isAfter(end)
+                        && !rule.data().effectiveTo().isBefore(start))
+                .map(rule -> rule.data().cityCode()).distinct().sorted().toList();
+        for (String city : cities) {
             try {
-                var rows =
-                        source.cityCollections(tenant, city, month.atDay(1), month.atEndOfMonth());
-                if (rows == null) throw new IllegalStateException("城市到账来源未返回数据");
+                var rows = source.cityCollections(tenant, city, month.atDay(1), month.atEndOfMonth());
+                if (rows == null) throw new IllegalStateException("城市结清来源未返回数据");
                 for (var row : rows) {
-                    if (!city.equals(row.cityCode())
-                            || row.date() == null
-                            || row.date().isBefore(from)
-                            || row.date().isAfter(month.atEndOfMonth())
-                            || employee.entryDate() == null
-                            || row.date().isBefore(employee.entryDate())
-                            || employee.leaveDate() != null
-                                    && row.date().isAfter(employee.leaveDate())
-                            || ConfiguredCommissionService.assignmentsAt(
-                                                    assignments, city, row.date())
-                                            .size()
-                                    != 1) continue;
+                    // 发布期间若命中仍返回逐笔到账的订单服务，不得以到账月或零业绩出薪。
+                    if (!city.equals(row.cityCode()) || row.date() == null
+                            || row.sourceId() == null || !row.sourceId().startsWith("FULL:")
+                            || row.sourceId().length() == 5)
+                        return CityPerformance.pending(issues, "城市结清依据不完整，请核对订单来源后重算");
+                    if (row.date().isBefore(start) || row.date().isAfter(end)
+                            || ConfiguredCommissionService.assignmentsAt(assignments, city, row.date()).isEmpty())
+                        continue;
+                    if (ConfiguredCommissionService.assignmentsAt(allAssignments, city, row.date()).size() != 1)
+                        return CityPerformance.pending(issues, city + "：" + row.date() + "城市总管辖任期重叠，请先核对");
+                    if (!"COMPLETE".equals(row.qualityStatus()) || row.amount() == null || row.amount().signum() <= 0)
+                        return CityPerformance.pending(issues, row.orderNo() + "：城市结清归属或金额待核定");
+                    if (!seen.add(row.sourceId()))
+                        return CityPerformance.pending(issues, "城市结清订单重复，请核对后重算");
                     evidence.add(row);
-                    if (!"COMPLETE".equals(row.qualityStatus())
-                            || row.amount() == null
-                            || row.sourceId() == null
-                            || row.amount().signum() < 0) {
-                        issues.add(row.orderNo() + "：城市到账归属或金额待核定");
-                        return null;
-                    }
-                    if (!seen.add(row.sourceId())) {
-                        issues.add("城市到账来源重复，请核对后重算");
-                        return null;
-                    }
                     total = total.add(row.amount());
                 }
             } catch (RuntimeException unavailable) {
-                org.slf4j.LoggerFactory.getLogger(getClass())
-                        .warn(
-                                "Manager city receipts unavailable tenant={} employee={} city={}"
-                                        + " month={}",
-                                tenant,
-                                employee.employeeCode(),
-                                city,
-                                month,
-                                unavailable);
-                issues.add("城市到账来源暂不可用，请核对后重算");
-                return null;
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn(
+                        "城市结清业绩读取失败 tenant={} employee={} city={} month={}",
+                        tenant, employee.employeeCode(), city, month, unavailable);
+                return CityPerformance.pending(issues, "城市结清来源暂不可用，请核对后重算");
             }
         }
-        return SalarySchemeCalculator.money(total);
+        return new CityPerformance(SalarySchemeCalculator.money(total), seen.size());
     }
 
     static BigDecimal achievement(
@@ -1204,20 +1146,6 @@ public class ConfiguredPayrollService {
             value = value.add(f.orderAmount());
         }
         return complete ? SalarySchemeCalculator.money(value) : null;
-    }
-
-    private static BigDecimal sales(
-            List<OrderPayrollLineView> facts, LocalDate from, LocalDate to, List<String> issues) {
-        Map<String, BigDecimal> orders = new HashMap<>();
-        for (var fact : facts) {
-            if (fact.orderDate().isBefore(from) || fact.orderDate().isAfter(to)) continue;
-            if (!"COMPLETE".equals(fact.qualityStatus()) || fact.orderAmount() == null) {
-                issues.add(fact.orderNo() + "：城市销售归属或金额待核定");
-                return null;
-            }
-            orders.put(fact.orderId(), fact.orderAmount());
-        }
-        return orders.values().stream().reduce(BigDecimal.ZERO, BigDecimal::add);
     }
 
     private static List<PayrollCollectionEvidenceView> collectionEvidence(

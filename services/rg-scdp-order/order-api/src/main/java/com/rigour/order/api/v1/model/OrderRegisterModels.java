@@ -13,6 +13,8 @@ public final class OrderRegisterModels {
     private OrderRegisterModels() {
     }
 
+    public record LinkedStore(String storeId, String storeName) {}
+
     /** 登记列表统一分页包装；totals 来自当前筛选命中的全部记录，不是当前页。 */
     public record OrderRegisterPage<T>(
             long total,
@@ -20,8 +22,14 @@ public final class OrderRegisterModels {
             int step,
             List<T> items,
             Map<String, BigDecimal> totals,
-            HistoryCoverage coverage) {
+            HistoryCoverage coverage,
+            Map<String, LinkedStore> stores) {
+        public OrderRegisterPage(long total,int begin,int step,List<T> items,
+                                 Map<String,BigDecimal> totals,HistoryCoverage coverage) {
+            this(total,begin,step,items,totals,coverage,Map.of());
+        }
         public OrderRegisterPage {
+            stores = stores == null ? Map.of() : Map.copyOf(stores);
             items = items == null ? List.of() : List.copyOf(items);
             totals = totals == null ? Map.of() : Map.copyOf(totals);
         }

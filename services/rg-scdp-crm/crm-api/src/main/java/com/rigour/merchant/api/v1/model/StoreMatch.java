@@ -13,7 +13,13 @@ public final class StoreMatch {
             SUBMIT="crm:match:run-submit", CLIENT="rigour-integration-migration-service", RULE="S4-1.1",
             SOURCE="DINGHUOBAO";
     public record Ref(UUID binding,long revision,String payloadHash,String district,long fromMs,long untilMs,
-                      long transactionMs,int orders,Double gcjLongitude,Double gcjLatitude){}
+                      long transactionMs,int orders,Double gcjLongitude,Double gcjLatitude,String branch){
+        public Ref(UUID binding,long revision,String payloadHash,String district,long fromMs,long untilMs,
+                   long transactionMs,int orders,Double gcjLongitude,Double gcjLatitude){
+            this(binding,revision,payloadHash,district,fromMs,untilMs,transactionMs,orders,gcjLongitude,gcjLatitude,"");
+        }
+        public Ref { branch=Objects.requireNonNullElse(branch,""); }
+    }
     public record Batch(UUID tenant,UUID run,String source,String city,String areaVersion,long watermark,
                         String rule,List<Ref> refs){
         @Override public String toString(){return "[store match batch]";}

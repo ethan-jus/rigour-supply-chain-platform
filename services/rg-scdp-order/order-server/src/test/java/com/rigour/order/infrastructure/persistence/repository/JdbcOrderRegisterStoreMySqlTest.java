@@ -325,7 +325,7 @@ class JdbcOrderRegisterStoreMySqlTest {
         String tenant = UUID.randomUUID().toString();
         String connector = UUID.randomUUID().toString();
         long orderId = order(tenant, "PAYROLL-OWNER", 1L, "C1", "交接客户", "HZ",
-                "A", "录入人员", "2026-09-01T00:00:00Z", 10000, 0);
+                "A", "录入人员", "2026-09-01T00:00:00Z", 1000, 0);
         jdbc.update("""
                 UPDATE order_sales_order
                 SET order_status_code='SUBMITTED',data_quality_status_code='COMPLETE',
@@ -333,11 +333,11 @@ class JdbcOrderRegisterStoreMySqlTest {
                     register_order_date=order_date,register_department_id=23
                 WHERE tenant_id=? AND id=?
                 """, tenant, orderId);
-        jdbc.update("UPDATE order_sales_order SET payment_status_code='PAID',paid_amount=10000,unpaid_amount=0 WHERE id=?", orderId);
-        insertLine(tenant, orderId, 1, "台呢", "10000");
-        insertPayment(tenant, "PAYROLL-A", orderId, "2026-09-20T04:00:00Z", 9000, "CHECKED", null);
+        jdbc.update("UPDATE order_sales_order SET payment_status_code='PAID',paid_amount=1000,unpaid_amount=0 WHERE id=?", orderId);
+        insertLine(tenant, orderId, 1, "台呢", "1000");
+        insertPayment(tenant, "PAYROLL-A", orderId, "2026-09-20T04:00:00Z", 600, "CHECKED", null);
         insertPayment(tenant, "PAYROLL-UNCHECKED", orderId, "2026-09-25T04:00:00Z", 2000, "RECEIVED", null);
-        insertPayment(tenant, "PAYROLL-B", orderId, "2026-10-01T17:30:00Z", 1000, "RECEIVED", null);
+        insertPayment(tenant, "PAYROLL-B", orderId, "2026-10-01T17:30:00Z", 400, "RECEIVED", null);
         insertPayment(tenant, "PAYROLL-LATE", orderId, "2026-10-03T04:00:00Z", 300, "CHECKED", null);
         jdbc.update(
                 """
@@ -349,7 +349,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 """
                 INSERT INTO order_sync_receipt(tenant_id,connector_id,receipt_no,source_order_no,customer_id,
                                                amount,occurred_at,source_status,checksum,state)
-                VALUES (?,?,'SOURCE-B','PAYROLL-OWNER',1,1000,'2026-10-01 17:30:00','CONFIRMED','source-b','CONFIRMED')
+                VALUES (?,?,'SOURCE-B','PAYROLL-OWNER',1,400,'2026-10-01 17:30:00','CONFIRMED','source-b','CONFIRMED')
                 """, tenant, connector);
         jdbc.update(
                 """
@@ -373,19 +373,15 @@ class JdbcOrderRegisterStoreMySqlTest {
         var octoberEnd = october.plusMonths(1).minusDays(1);
         assertThat(repository.payrollSettlements(tenant, "A", october.minusMonths(1), october.minusDays(1)))
                 .isEmpty();
-        // 仅来源确认、尚未在本地核销时，不能算结清。核销后 A、B 分摊，后续溢收不重复计入。
+        // 仅来源确认、尚未在本地核销时，不能算结清。核销后 A 收 600，B 收 400 并结清，仅 B 计整单 1000，后续溢收不改变归属。
         assertThat(repository.payrollSettlements(tenant, "A", october, octoberEnd)).isEmpty();
         assertThat(repository.payrollSettlements(tenant, "B", october, octoberEnd)).isEmpty();
         jdbc.update("UPDATE order_payment_record SET payment_status_code='CHECKED' WHERE tenant_id=? AND payment_no='PAYROLL-B'", tenant);
-        var first = repository.payrollSettlements(tenant, "A", october, octoberEnd);
-        assertThat(first).singleElement().satisfies(row -> {
-            assertThat(row.orderAmount()).isEqualByComparingTo("9000");
-            assertThat(row.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
-        });
+        assertThat(repository.payrollSettlements(tenant, "A", october, octoberEnd)).isEmpty();
         assertThat(repository.payrollSettlements(TENANT, "B", october, octoberEnd)).isEmpty();
         var employees = List.of("A", "B", "C");
         var settlementBatch = repository.payrollSettlementsBatch(tenant, employees, october, octoberEnd);
-        assertThat(settlementBatch).containsEntry("A", first).containsEntry("C", List.of())
+        assertThat(settlementBatch).containsEntry("A", List.of()).containsEntry("C", List.of())
                 .containsEntry("B", repository.payrollSettlements(tenant, "B", october, octoberEnd));
         var lineBatch = repository.payrollLinesBatch(tenant, employees, october, octoberEnd, List.of());
         assertThat(lineBatch).containsEntry("B", List.of()).containsEntry("C", List.of())
@@ -400,6 +396,7 @@ class JdbcOrderRegisterStoreMySqlTest {
                 .satisfies(
                         settlement -> {
                             assertThat(settlement.orderAmount()).isEqualByComparingTo("1000");
+                            assertThat(settlement.verifiedPaidAmount()).isEqualByComparingTo("1000");
                             assertThat(settlement.orderCityCode()).isEqualTo("HZ");
                             assertThat(settlement.originalEmployeeCode()).isEqualTo("A");
                             assertThat(settlement.originalDepartmentId()).isEqualTo(23L);
@@ -410,8 +407,30 @@ class JdbcOrderRegisterStoreMySqlTest {
                             assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
                             assertThat(settlement.qualityStatus()).isEqualTo("COMPLETE");
                             assertThat(settlement.lines()).singleElement()
-                                    .satisfies(line -> assertThat(line.productName()).isEqualTo("台呢"));
+                                    .satisfies(line -> {
+                                        assertThat(line.productName()).isEqualTo("台呢");
+                                        assertThat(line.quantity()).isEqualByComparingTo("1");
+                                        assertThat(line.lineAmount()).isEqualByComparingTo("1000");
+                                    });
                         });
+        // 薪酬取末笔不改变经营台账的 600、400 贡献明细。
+        assertThat(jdbc.queryForList("""
+                SELECT contribution FROM order_sales_settlement_contribution_v
+                WHERE tenant_id=? AND order_id=? ORDER BY seq
+                """, BigDecimal.class, tenant, orderId))
+                .usingElementComparator(BigDecimal::compareTo)
+                .containsExactly(new BigDecimal("600"), new BigDecimal("400"));
+        jdbc.update("UPDATE order_payment_record SET payment_owner_evidence=NULL WHERE tenant_id=? AND payment_no='PAYROLL-B'", tenant);
+        var pending = repository.payrollSettlementsBatch(tenant, employees, october, octoberEnd);
+        assertThat(pending.get("C")).isEmpty();
+        for (String code : List.of("A", "B")) {
+            assertThat(pending.get(code)).isEqualTo(repository.payrollSettlements(tenant, code, october, octoberEnd))
+                    .singleElement().satisfies(row -> {
+                        assertThat(row.paymentNo()).isEqualTo("PAYROLL-B");
+                        assertThat(row.qualityStatus()).isEqualTo("PAYMENT_OWNER_PENDING");
+                        assertThat(row.paymentOwnerCode()).isNull();
+                    });
+        }
     }
 
     @Test

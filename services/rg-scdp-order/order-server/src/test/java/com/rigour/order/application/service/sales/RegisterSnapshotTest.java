@@ -18,6 +18,7 @@ class RegisterSnapshotTest {
     void scopedKeysAreReadOnceAndAggregatesOnlySeeTheBatch() {
         for (var page : RegisterPage.values()) {
             List<String> queries = new ArrayList<>();
+            List<String> settlementReads = new ArrayList<>();
             var jdbc =
                     mock(
                             JdbcTemplate.class,
@@ -25,6 +26,12 @@ class RegisterSnapshotTest {
                                 if (!call.getMethod().getName().equals("query"))
                                     throw new AssertionError(call.getMethod().getName());
                                 String sql = call.getArgument(0);
+                                if (sql.startsWith("SELECT p.order_id,p.settled_at,")) {
+                                    assertTrue(sql.contains("WHERE p.tenant_id=? AND p.seq=1"));
+                                    assertEquals("tenant", call.getArgument(2, String.class));
+                                    settlementReads.add(sql);
+                                    return null;
+                                }
                                 queries.add(sql);
                                 assertTrue(sql.contains("scoped=1"), sql);
                                 if (sql.endsWith("LIMIT 50001"))
@@ -71,6 +78,7 @@ class RegisterSnapshotTest {
                         }
                     });
             assertNull(RegisterPage.snapshot());
+            assertEquals(page == RegisterPage.LINES ? 0 : 1, settlementReads.size());
             assertEquals(3, queries.size());
             assertTrue(queries.getFirst().contains("ORDER BY"));
             if (page != RegisterPage.PAYMENTS) {

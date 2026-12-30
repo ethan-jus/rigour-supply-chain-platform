@@ -16,8 +16,6 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
-import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -63,7 +61,7 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
         if (rows.size() > 20000)
             throw new com.rigour.shared.core.exception.BusinessException(
                     com.rigour.shared.core.api.ErrorCode.BAD_REQUEST,
-                    "城市到账来源超过上限，请分期核对",
+                    "城市结清业绩来源超过上限，请分期核对",
                     List.of());
         return rows;
     }
@@ -204,15 +202,6 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
         return linesByOrder;
     }
 
-    // 商品行金额作为分摊权重。件数按累计份额取整后相减，跨员工分页也不会多算尾差。
-    private static BigDecimal quantityShare(BigDecimal quantity, OrderCostSourceMapper.PayrollSettlement row) {
-        if (quantity == null || row.wholeAmount().compareTo(row.orderAmount()) == 0) return quantity;
-        var before = row.throughShare().subtract(row.orderAmount());
-        int scale = Math.max(6, quantity.scale());
-        return quantity.multiply(row.throughShare()).divide(row.wholeAmount(), scale, RoundingMode.HALF_UP)
-                .subtract(quantity.multiply(before).divide(row.wholeAmount(), scale, RoundingMode.HALF_UP));
-    }
-
     private static OrderPayrollSettlementView settlementView(OrderCostSourceMapper.PayrollSettlement settlement,
             Map<Long, List<OrderPayrollSettlementView.ProductLine>> linesByOrder) {
         return new OrderPayrollSettlementView(
@@ -221,10 +210,7 @@ public class MybatisPlusOrderCostSourceRepository implements OrderCostSourceStor
                 settlement.paymentOwnerName(), settlement.paymentOwnerEvidence(),
                 settlement.fullyPaidDate(), settlement.actualCashDate(), settlement.orderAmount(),
                 settlement.refundedAmount(), settlement.qualityStatus(),
-                linesByOrder.getOrDefault(settlement.orderId(), List.of()).stream()
-                        .map(line -> new OrderPayrollSettlementView.ProductLine(line.lineId(), line.productId(),
-                                line.productVariantId(), line.productName(), line.unit(),
-                                quantityShare(line.quantity(), settlement), line.lineAmount())).toList(),
+                linesByOrder.getOrDefault(settlement.orderId(), List.of()),
                 settlement.orderCityCode(),
                 settlement.orderDate(), settlement.originalDepartmentId(), settlement.verifiedPaidAmount(),
                 settlement.orderAtUtc(), settlement.bookedEmployeeCode(), settlement.settlementMethod(),

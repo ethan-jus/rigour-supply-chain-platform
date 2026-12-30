@@ -230,11 +230,16 @@ public class StorePoolService {
         id(id);listView(view);
         return new StoreDetailRead(store,this::scope,id,view).profile();
     }
+    @org.springframework.beans.factory.annotation.Autowired
+    private SourceDirectory directory;
+
     public StoreSources sources(String id,String view){
         if(!profileEnabled || !sourcesEnabled || !"ALL".equals(view))throw new AuthorizationDeniedException("store-not-visible");
         id(id);
-        new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read").confirm();
-        return new StoreSources(id,"NOT_CONNECTED");
+        var read = new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read");
+        return read.read(scope -> directory == null || !directory.national(scope.access().tenantId()) && !scope.ancestry(read.areaCode()).stream()
+                .anyMatch(node -> "610100".equals(node.code())) ? new StoreSources(id,"NOT_CONNECTED")
+                : directory.sources(scope,id));
     }
     <T> T contactRead(String id,String view,java.util.function.Function<StoreScope,T> query){
         id(id);

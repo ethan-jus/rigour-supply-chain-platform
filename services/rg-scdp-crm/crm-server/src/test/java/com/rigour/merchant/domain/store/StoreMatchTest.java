@@ -60,6 +60,14 @@ class StoreMatchTest {
         assertThat(match(in("云山台球厅（北门店）",null)).hits().getFirst().store()).isEqualTo(2);
         assertThat(match(in("云山台球厅（东门店）","测试路1号")).state()).isEqualTo("REVIEW");
     }
+    @Test void verifiedIdentityIsStableAcrossAnotherStoresSameName(){
+        matcher.index(place(1,"同名台球厅"),List.of(),Set.of());
+        matcher.index(place(2,"同名台球厅"),List.of(),Set.of());
+        var decision=matcher.decide(in("同名台球厅",null),List.of(new Link(1,10,20,true,true)));
+        assertThat(decision.reason()).isEqualTo("VERIFIED_LINK");
+        assertThat(decision.hits()).extracting(Hit::store).containsExactly(1L);
+    }
+
     @Test void onlyOneCurrentVerifiedLinkCanBeReused(){
         matcher.index(place(1,"隔离试验店"),List.of(),Set.of());
         var input=in(null,null);

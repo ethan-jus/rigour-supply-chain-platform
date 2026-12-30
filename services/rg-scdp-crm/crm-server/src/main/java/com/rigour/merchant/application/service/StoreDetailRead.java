@@ -84,6 +84,7 @@ final class StoreDetailRead {
                 Objects.equals(a.employeeId(),b.employeeId()) && Objects.equals(a.employeeCode(),b.employeeCode()) &&
                 a.version()==b.version() && left.catalog().version().equals(right.catalog().version()));
     }
+    String areaCode() { return first.areaCode(); }
     void confirm(){
         var current=resolveAll(resolve);
         for(int i=0;i<scopes.size();i++){
@@ -97,10 +98,6 @@ final class StoreDetailRead {
         T result=query.apply(scopes.getLast());
         confirm();
         return result;
-    }
-    private static boolean nationwide(StoreScope s){
-        return !s.access().personalLimitEnabled() && s.access().grants().stream()
-                .anyMatch(g->g.national() && "ALL".equals(g.ownerScope()));
     }
     private boolean coversOwner(StoreScope s){
         var a=s.access();
@@ -118,7 +115,7 @@ final class StoreDetailRead {
         var base=scopes.getFirst();
         if(!Set.of("MINE","ALL").contains(view))return false;
         boolean all="ALL".equals(view);
-        if(all && !nationwide(base))return false;
+        if(all && !base.unrestricted())return false;
         var needed=List.of("crm:store:wecom-status","crm:store:wecom-identity","crm:wecom-customer:read");
         if(!base.access().permissions().containsAll(needed))return false;
         try{
@@ -126,7 +123,7 @@ final class StoreDetailRead {
                 var s=resolve.apply(action);
                 samePrincipal(base,s);
                 if(!action.equals(s.access().action()) || !s.access().permissions().contains(action)
-                        || (all ? !nationwide(s) : !coversOwner(s)))return false;
+                        || (all ? !s.unrestricted() : !coversOwner(s)))return false;
             }
             return true;
         } catch(AuthorizationDeniedException denied){return false;}

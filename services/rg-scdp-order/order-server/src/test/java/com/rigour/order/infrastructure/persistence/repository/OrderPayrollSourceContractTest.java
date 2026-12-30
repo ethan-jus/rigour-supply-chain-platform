@@ -3,11 +3,13 @@ package com.rigour.order.infrastructure.persistence.repository;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.spring.MybatisSqlSessionFactoryBean;
 import com.rigour.order.api.OrderCostSourceController;
+import com.rigour.order.api.v1.model.OrderCityCollectionSourceView;
 import com.rigour.order.api.v1.model.OrderPayrollBatchQuery;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 import com.rigour.order.api.v1.model.OrderPayrollSettlementView;
@@ -130,9 +132,10 @@ public class OrderPayrollSourceContractTest {
 
     @Test
     void reductionMovesOnlySettlementAcrossShanghaiMonthBoundary() {
-        paymentOwner(1, "CLOSER", "OK");
+        paymentOwner(1, "OPENING", "OK");
         jdbc.update("UPDATE order_sales_order SET settlement_not_before='2026-11-30 16:00:00'");
         jdbc.update("UPDATE order_payment_record SET payment_owner_code='CLOSER', payment_owner_evidence='OK' WHERE id=2");
+        assertThat(settlements("t", "OPENING", 12)).isEmpty();
         assertThat(settlements("t", "CLOSER", 10)).isEmpty();
         assertThat(settlements("t", "CLOSER", 11)).isEmpty();
         assertThat(settlements("t", "CLOSER", 12)).singleElement().satisfies(row -> {
@@ -229,30 +232,86 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
-    void cityReceiptsIncludeAllPartialPaymentsWithoutNettingRefundsOrDuplicatingOrderLines() {
-        jdbc.update(
-                "INSERT INTO order_refund_record VALUES(1,'t',1,200,'2026-09-20"
-                        + " 02:00:00','CONFIRMED',0)");
-        jdbc.update(
-                """
+    void cityCountsOneSettledOrderAcrossCollectorsMonthsProductsAndOverpayments() {
+        paymentOwner(1, "A", "CONFIRMED");
+        paymentOwner(2, "B", "CONFIRMED");
+        jdbc.update("""
                 INSERT INTO order_payment_record(id,tenant_id,order_id,paid_amount,payment_time,payment_status_code,deleted)
-                VALUES (99,'other',1,9999,'2026-09-10 02:00:00','RECEIVED',0)
+                VALUES (3,'t',1,100,'2026-11-01 02:00:00','CHECKED',0),
+                       (99,'other',1,9999,'2026-09-10 02:00:00','CHECKED',0)
                 """);
-        var from = LocalDateTime.of(2026, 8, 31, 16, 0);
-        var until = LocalDateTime.of(2026, 9, 30, 16, 0);
-        var rows = mapper.cityCollections("t", "ORIGINAL-CITY", from, until);
-        assertThat(rows).hasSize(1);
-        assertThat(rows)
-                .extracting(r -> r.amount())
-                .containsExactly(new java.math.BigDecimal("2000.00"));
-        assertThat(rows)
-                .allSatisfy(
-                        r -> {
-                            assertThat(r.qualityStatus()).isEqualTo("COMPLETE");
-                            assertThat(r.cityCode()).isEqualTo("ORIGINAL-CITY");
-                        });
-        assertThat(mapper.cityCollections("t", "NEW-CITY", from, until)).isEmpty();
-        assertThat(mapper.cityCollections("other", "ORIGINAL-CITY", from, until)).isEmpty();
+        assertThat(citySettlements(9)).isEmpty();
+        assertThat(citySettlements(10)).singleElement().satisfies(row -> {
+            assertThat(row.sourceId()).isEqualTo("FULL:1");
+            assertThat(row.orderNo()).isEqualTo("ORDER-1");
+            assertThat(row.cityCode()).isEqualTo("ORIGINAL-CITY");
+            assertThat(row.qualityStatus()).isEqualTo("COMPLETE");
+            assertThat(row.date()).isEqualTo(LocalDate.of(2026, 10, 2));
+            assertThat(row.amount()).isEqualByComparingTo("6000");
+        });
+        assertThat(citySettlements(11)).isEmpty();
+        var from = LocalDate.of(2026, 10, 1);
+        assertThat(repository.cityCollections("t", "NEW-CITY", from, from.withDayOfMonth(31))).isEmpty();
+        assertThat(repository.cityCollections("other", "ORIGINAL-CITY", from, from.withDayOfMonth(31))).isEmpty();
+    }
+
+    @Test
+    void cityUsesReturnAdjustedPayableAndShanghaiMonthEvenWhenProductLinesAreMissing() {
+        paymentOwner(1, "A", "CONFIRMED");
+        jdbc.update("DELETE FROM order_payment_record WHERE id=2");
+        jdbc.update("DELETE FROM order_sales_order_line");
+        jdbc.update("""
+                UPDATE order_sales_order SET payable_amount=2000,paid_amount=2000,
+                    settlement_reduction_amount=4000,settlement_not_before='2026-11-30 16:00:00'
+                """);
+        jdbc.update("INSERT INTO order_dhb_return_evidence_v VALUES ('t',1,'TH1',1,4000,'2026-11-30 16:00:00',0,NULL)");
+        var personal = settlements("t", "A", 12).getFirst();
+        assertThat(personal.settlementMethod()).isEqualTo("退货结清");
+        assertThat(citySettlements(9)).isEmpty();
+        assertThat(citySettlements(11)).isEmpty();
+        assertThat(citySettlements(12)).singleElement().satisfies(row -> {
+            assertThat(row.date()).isEqualTo(LocalDate.of(2026, 12, 1)).isEqualTo(personal.fullyPaidDate());
+            assertThat(row.amount()).isEqualByComparingTo("2000").isEqualByComparingTo(personal.orderAmount());
+        });
+        jdbc.update("UPDATE order_sales_order SET payable_amount=0");
+        assertThat(citySettlements(12)).isEmpty();
+    }
+
+    @Test
+    void cityRequiresFullVerifiedSettlementAndAnEligibleOrder() {
+        jdbc.update("UPDATE order_payment_record SET payment_status_code='RECEIVED' WHERE id=2");
+        assertThat(citySettlements(10)).isEmpty();
+        jdbc.update("UPDATE order_payment_record SET payment_status_code='CHECKED' WHERE id=2");
+        jdbc.update("UPDATE order_sales_order SET payment_status_code='PARTIAL_PAID'");
+        assertThat(citySettlements(10)).isEmpty();
+        jdbc.update("UPDATE order_sales_order SET payment_status_code='PAID',order_status_code='CANCELLED'");
+        assertThat(citySettlements(10)).isEmpty();
+        jdbc.update("UPDATE order_sales_order SET order_status_code='COMPLETED',deleted=1");
+        assertThat(citySettlements(10)).isEmpty();
+        jdbc.update("UPDATE order_sales_order SET deleted=0");
+        jdbc.update("INSERT INTO order_refund_record VALUES(1,'t',1,200,'2026-09-20 02:00:00','CONFIRMED',0)");
+        assertThat(citySettlements(10)).isEmpty();
+    }
+
+    @Test
+    void cityAndProductSourcesShareReviewAndNonCashCutoffChecks() {
+        jdbc.update("INSERT INTO order_financial_event VALUES ('t',1,0,'WRITE_OFF','2026-10-31 16:00:00')");
+        assertOctoberQuality("COMPLETE");
+        jdbc.update("UPDATE order_financial_event SET effective_at='2026-10-31 15:59:59'");
+        assertOctoberQuality("NON_CASH_SETTLEMENT");
+        jdbc.update("INSERT INTO order_attribution_adjustment VALUES ('t',1,'PENDING')");
+        assertOctoberQuality("ATTRIBUTION_PENDING");
+    }
+
+    private void assertOctoberQuality(String status) {
+        assertThat(citySettlements(10)).extracting(OrderCityCollectionSourceView::qualityStatus).containsExactly(status);
+        assertThat(repository.payrollLines("t", null, "ORIGINAL-CITY", LocalDate.of(2026, 10, 31)))
+                .extracting(OrderPayrollLineView::qualityStatus).containsExactly(status, status);
+    }
+
+    private List<OrderCityCollectionSourceView> citySettlements(int month) {
+        var from = LocalDate.of(2026, month, 1);
+        return repository.cityCollections("t", "ORIGINAL-CITY", from, from.plusMonths(1).minusDays(1));
     }
 
     @Test
@@ -262,7 +321,7 @@ public class OrderPayrollSourceContractTest {
         var until = LocalDateTime.of(2026, 10, 31, 16, 0);
         var from = LocalDateTime.of(2026, 8, 31, 16, 0);
         assertThat(mapper.cityCollections("t", "NEW-CITY", from, until))
-                .hasSize(2)
+                .hasSize(1)
                 .allSatisfy(row -> assertThat(row.qualityStatus()).isEqualTo("COMPLETE"));
         assertThat(mapper.payrollLines("t", "NEW", null, until))
                 .allSatisfy(
@@ -274,7 +333,7 @@ public class OrderPayrollSourceContractTest {
         jdbc.update(
                 "INSERT INTO order_attribution_snapshot VALUES('t',1,'NEW','NEW-CITY',7,'REVIEW')");
         assertThat(mapper.cityCollections("t", "NEW-CITY", from, until))
-                .hasSize(2)
+                .hasSize(1)
                 .allSatisfy(
                         row -> assertThat(row.qualityStatus()).isEqualTo("ATTRIBUTION_PENDING"));
         assertThat(mapper.payrollLines("t", "NEW", null, until))
@@ -283,7 +342,7 @@ public class OrderPayrollSourceContractTest {
         jdbc.update("DELETE FROM order_attribution_snapshot");
         jdbc.update("UPDATE order_sales_order SET owner_employee_code=NULL");
         assertThat(mapper.cityCollections("t", "NEW-CITY", from, until))
-                .hasSize(2)
+                .hasSize(1)
                 .allSatisfy(
                         row -> assertThat(row.qualityStatus()).isEqualTo("ATTRIBUTION_PENDING"));
         assertThat(mapper.payrollLines("t", null, "NEW-CITY", until))
@@ -292,7 +351,7 @@ public class OrderPayrollSourceContractTest {
         jdbc.update(
                 "UPDATE order_sales_order SET owner_employee_code='NEW',source_system_code=NULL");
         assertThat(mapper.cityCollections("t", "NEW-CITY", from, until))
-                .hasSize(2)
+                .hasSize(1)
                 .allSatisfy(
                         row -> assertThat(row.qualityStatus()).isEqualTo("ATTRIBUTION_PENDING"));
         assertThat(mapper.payrollLines("t", "NEW", null, until))
@@ -346,7 +405,7 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
-    void verifiedContributionsShareOneSettlementDateAndIgnoreUnconfirmedAndSurplusPayments() {
+    void closingPayerReceivesWholeOrderAndProductsWithoutUnconfirmedOrSurplusPayments() {
         paymentOwner(1, "A", "MANUALLY_CONFIRMED");
         paymentOwner(2, "B", "MANUALLY_CONFIRMED");
         jdbc.update(
@@ -363,7 +422,8 @@ public class OrderPayrollSourceContractTest {
                         + "(4,'t',1,1,1,'已删除','BOX',10,5000,1)");
 
         assertThat(settlements("t", "B", 9)).isEmpty();
-        assertThat(settlements("t", "A", 10)).singleElement().satisfies(r -> assertThat(r.orderAmount()).isEqualByComparingTo("2000"));
+        assertThat(settlements("t", "A", 9)).isEmpty();
+        assertThat(settlements("t", "A", 10)).isEmpty();
         assertThat(settlements("t", "C", 10)).isEmpty();
         assertThat(settlements("t", "ORIGINAL", 10)).isEmpty();
         assertThat(settlements("other", "A", 9)).isEmpty();
@@ -387,18 +447,47 @@ public class OrderPayrollSourceContractTest {
                             assertThat(settlement.qualityStatus()).isEqualTo("COMPLETE");
                             assertThat(settlement.fullyPaidDate()).isEqualTo(LocalDate.of(2026, 10, 2));
                             assertThat(settlement.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 2));
-                            assertThat(settlement.orderAmount()).isEqualByComparingTo("4000");
+                            assertThat(settlement.orderAmount()).isEqualByComparingTo("6000");
                             assertThat(settlement.lines())
                                     .extracting(OrderPayrollSettlementView.ProductLine::lineId)
                                     .containsExactly("1", "2");
                             assertThat(settlement.lines().getLast().productVariantId()).isEqualTo(2L);
                             assertThat(settlement.lines().getLast().unit()).isEqualTo("BOX");
-                            assertThat(settlement.lines().getLast().quantity()).isEqualByComparingTo("6.666667");
-                            assertThat(settlement.lines().getLast().quantity().add(
-                                    settlements("t","A",10).getFirst().lines().getLast().quantity()))
-                                    .isEqualByComparingTo("10");
+                            assertThat(settlement.lines()).allSatisfy(line ->
+                                    assertThat(line.quantity()).isEqualByComparingTo("10"));
                             assertThat(settlement.lines().getLast().lineAmount()).isEqualByComparingTo("5000");
                         });
+    }
+
+    @Test
+    void onlyClosingOwnerEvidenceIsRequiredAndTheAdjustedPayableCapsTheAward() {
+        paymentOwner(1, "A", null);
+        paymentOwner(2, "B", "CONFIRMED");
+        jdbc.update("""
+                UPDATE order_sales_order SET payable_amount=1000,paid_amount=1000,
+                       settlement_reduction_amount=5000,settlement_not_before='2026-11-30 16:00:00'
+                """);
+        jdbc.update("UPDATE order_payment_record SET paid_amount=CASE WHEN id=1 THEN 600 ELSE 400 END");
+        var december = LocalDate.of(2026, 12, 1);
+        var batch = repository.payrollSettlementsBatch("t", List.of("A", "B", "ORIGINAL"),
+                december, december.withDayOfMonth(31));
+        assertThat(batch.get("A")).isEmpty();
+        assertThat(batch.get("ORIGINAL")).isEmpty();
+        assertThat(settlements("t", "B", 10)).isEmpty();
+        assertThat(batch.get("B")).isEqualTo(settlements("t", "B", 12)).singleElement().satisfies(row -> {
+            assertThat(row.paymentOwnerCode()).isEqualTo("B");
+            assertThat(row.paymentId()).isEqualTo("2");
+            assertThat(row.qualityStatus()).isEqualTo("COMPLETE");
+            assertThat(row.orderAmount()).isEqualByComparingTo("1000");
+            assertThat(row.actualCashDate()).isEqualTo(LocalDate.of(2026, 10, 2));
+            assertThat(row.fullyPaidDate()).isEqualTo(december);
+            assertThat(row.lines()).hasSize(2).allSatisfy(line -> assertThat(line.quantity()).isEqualByComparingTo("10"));
+        });
+        jdbc.update("UPDATE order_payment_record SET paid_amount=450 WHERE id=2");
+        assertThat(settlements("t", "B", 12)).singleElement().satisfies(row -> {
+            assertThat(row.verifiedPaidAmount()).isEqualByComparingTo("1050");
+            assertThat(row.orderAmount()).isEqualByComparingTo("1000");
+        });
     }
 
     @Test
@@ -586,7 +675,7 @@ public class OrderPayrollSourceContractTest {
     }
 
     @Test
-    void batchSplitsContributionsAcrossEmployeeChunksAndIgnoresLaterPayments() {
+    void batchAssignsOnlyTheClosingPayerAcrossEmployeeChunksAndIgnoresLaterPayments() {
         paymentOwner(1, "OPENING", "CONFIRMED");
         paymentOwner(2, "CLOSING", "CONFIRMED");
         jdbc.update("""
@@ -600,7 +689,8 @@ public class OrderPayrollSourceContractTest {
                 october, october.withDayOfMonth(31));
         assertThat(combined.get("CLOSING")).isEqualTo(settlements("t", "CLOSING", 10)).hasSize(1);
         assertThat(combined.get("ORIGINAL")).isEmpty();
-        assertThat(combined.get("OPENING")).isEqualTo(settlements("t","OPENING",10)).hasSize(1);
+        assertThat(combined.get("OPENING")).isEqualTo(settlements("t", "OPENING", 10)).isEmpty();
+        assertThat(combined.get("CLOSING").getFirst().orderAmount()).isEqualByComparingTo("6000");
         assertThat(combined.get("LATER")).isEmpty();
         assertThat(settlements("t", "LATER", 11)).isEmpty();
     }
@@ -619,6 +709,8 @@ public class OrderPayrollSourceContractTest {
             TestAuthorizationContext.set(new CallerIdentity(
                     "TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0,
                     Set.of(), Set.of(scope)));
+            assertThatThrownBy(() -> service.cityCollections("HZ", from, to))
+                    .isInstanceOf(AuthorizationDeniedException.class);
             assertThatThrownBy(() -> service.payrollSettlements("EMP-B", from, to))
                     .isInstanceOf(AuthorizationDeniedException.class);
             assertThatThrownBy(() -> service.payrollLinesBatch(new OrderPayrollBatchQuery(List.of("EMP-B"), from, to, List.of())))
@@ -626,6 +718,8 @@ public class OrderPayrollSourceContractTest {
             TestAuthorizationContext.set(new CallerIdentity(
                     "SERVICE", user, tenant, null, null, UUID.randomUUID(), 0, 0, 0,
                     Set.of(), Set.of()));
+            assertThatThrownBy(() -> service.cityCollections("HZ", from, to))
+                    .isInstanceOf(AuthorizationDeniedException.class);
             assertThatThrownBy(() -> service.payrollSettlements("EMP-B", from, to))
                     .isInstanceOf(AuthorizationDeniedException.class);
             TestAuthorizationContext.set(new CallerIdentity(
@@ -637,12 +731,29 @@ public class OrderPayrollSourceContractTest {
                     .isInstanceOf(BusinessException.class);
             verifyNoInteractions(store);
 
-            endpoint.perform(get("/api/v1/orders/cost-sources/payroll-settlements")
+            endpoint.perform(get("/api/v1/orders/cost-sources/city-settlements")
+                            .param("cityCode", "HZ")
+                            .param("from", from.toString())
+                            .param("to", to.toString()))
+                    .andExpect(status().isOk());
+            verify(store).cityCollections(tenant.toString(), "HZ", from, to);
+            endpoint.perform(get("/api/v1/orders/cost-sources/payroll-closing-settlements")
                             .param("employeeCode", "EMP-B")
                             .param("from", from.toString())
                             .param("to", to.toString()))
                     .andExpect(status().isOk());
             verify(store).payrollSettlements(tenant.toString(), "EMP-B", from, to);
+            endpoint.perform(post("/api/v1/orders/cost-sources/payroll-closing-settlements/batch")
+                            .contentType("application/json")
+                            .content("""
+                                    {"employeeCodes":["EMP-A","EMP-B"],"from":"2026-11-01","to":"2026-11-30"}
+                                    """))
+                    .andExpect(status().isOk());
+            verify(store).payrollSettlementsBatch(tenant.toString(), List.of("EMP-A", "EMP-B"), from, to);
+            endpoint.perform(get("/api/v1/orders/cost-sources/payroll-settlements"))
+                    .andExpect(status().isNotFound());
+            endpoint.perform(post("/api/v1/orders/cost-sources/payroll-settlements/batch"))
+                    .andExpect(status().isNotFound());
         } finally {
             TestAuthorizationContext.clear();
         }

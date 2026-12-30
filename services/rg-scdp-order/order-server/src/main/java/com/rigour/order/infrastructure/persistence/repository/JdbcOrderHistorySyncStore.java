@@ -580,6 +580,19 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                     + " WHERE tenant_id=? AND source_system_code='DINGHUOBAO' AND source_order_no=? AND order_status_code=?"
                     + " AND (" + String.join(" OR ", missing) + ")", args.toArray());
         }
+        // 撤销消息可能首次带回来源客户。只补已核实的门店，保留原交易快照。
+        if (c.attribution()!=null) jdbc.update("""
+                UPDATE order_sales_order o JOIN order_customer_store_link l
+                  ON l.tenant_id=? AND l.customer_id=o.customer_id AND l.status='ACTIVE'
+                  AND l.effective_from<=UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000
+                  AND l.effective_to>UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000
+                SET o.store_id=l.store_id,o.store_link_id=l.link_id,o.store_name_snapshot=l.store_name,
+                    o.updated_time=o.updated_time
+                WHERE o.tenant_id=? AND o.source_system_code='DINGHUOBAO' AND o.source_order_no=?
+                  AND o.customer_id=? AND o.store_id IS NULL AND o.store_request_id IS NULL
+                  AND o.ownership_id IS NULL AND o.store_submission_status IS NULL
+                  AND o.store_effective_at IS NULL AND o.crm_fact_revision=0
+                """, t,t,c.sourceNo(),c.attribution().customerId());
         restoreCancelledOrderDetails(t, actor, c);
         if (jdbc.queryForObject("SELECT COUNT(*) FROM order_dhb_projection_change_audit WHERE tenant_id=?"
                 + " AND connector_id=? AND object_type='ORDER_LIFECYCLE' AND source_no=?"

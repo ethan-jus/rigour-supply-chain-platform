@@ -42,7 +42,7 @@ public class CrmOrderDeliveryScheduler {
     @Scheduled(fixedDelayString="${rigour.order.crm-delivery.delay:5000}",initialDelayString="15000")
     public void tick() {
         outbox.expirePending();
-        for(var row:jdbc.queryForList("SELECT tenant_id,id FROM order_sales_order WHERE store_id IS NOT NULL AND crm_fact_revision=0 ORDER BY id LIMIT 100"))
+        for(var row:jdbc.queryForList("SELECT tenant_id,id FROM order_sales_order WHERE store_id IS NOT NULL AND store_link_id IS NULL AND ownership_id IS NOT NULL AND store_request_id IS NOT NULL AND crm_fact_revision=0 ORDER BY id LIMIT 100"))
             outbox.enqueue(row.get("tenant_id").toString(),((Number)row.get("id")).longValue());
         var messages=tx.execute(status->{
             var rows=jdbc.queryForList("SELECT id,tenant_id,payload_json,retry_count FROM order_crm_result_outbox WHERE status_code='PENDING' AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED",Timestamp.from(clock.instant()));

@@ -13,7 +13,7 @@ import java.util.Map;
 public interface OrderCostSourceStore {
     default List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView> cityCollections(
             String tenant, String city, LocalDate from, LocalDate to) {
-        throw new UnsupportedOperationException("城市到账来源尚未接入");
+        throw new UnsupportedOperationException("城市结清业绩来源尚未接入");
     }
 
     List<OrderCollectionSourceView> collections(

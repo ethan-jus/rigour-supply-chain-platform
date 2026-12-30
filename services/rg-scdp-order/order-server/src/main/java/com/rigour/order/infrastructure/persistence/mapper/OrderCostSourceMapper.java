@@ -41,22 +41,34 @@ public interface OrderCostSourceMapper extends BaseMapper<InternalSalesOrderEnti
                  THEN 1 ELSE 0 END
             """;
 
+    // 城市整单和提成商品行共用订单归属及非现金核销检查，历史导入单仅在未建归属快照时回退。
+    String PAYROLL_ORDER_QUALITY = """
+            CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review
+                    WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING')
+                 THEN 'ATTRIBUTION_PENDING'
+                 WHEN EXISTS (SELECT 1 FROM order_financial_event e
+                    WHERE e.tenant_id=o.tenant_id AND e.order_id=o.id AND e.deleted=0
+                      AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND #{until}>e.effective_at)
+                 THEN 'NON_CASH_SETTLEMENT'
+                 WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
+                 WHEN NULLIF(o.source_system_code,'') IS NOT NULL
+                  AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
+                      WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
+                 THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END
+            """;
+
+    // 与订单台账取同一条整单结清事实。城市按调减后应收计一次，不依赖商品行或个人回款份额。
     @Select(
 """
-SELECT CONCAT('PAYMENT:',p.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
- DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) `date`,p.paid_amount amount,
- CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING') THEN 'ATTRIBUTION_PENDING'
-      WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
-      WHEN NULLIF(o.source_system_code,'') IS NOT NULL
-       AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
-           WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus
-FROM order_verified_payment_v p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+SELECT CONCAT('FULL:',o.id) sourceId,o.order_no orderNo,COALESCE(a.region_code,o.region_code) cityCode,
+ DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) `date`,o.payable_amount amount,
+ """ + PAYROLL_ORDER_QUALITY + """
+ AS qualityStatus
+FROM order_sales_settlement_contribution_v p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
-WHERE p.tenant_id=#{tenant} AND COALESCE(a.region_code,o.region_code)=#{city} AND p.deleted=0 AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
- AND p.payment_status_code IN ('RECEIVED','CHECKED')
- AND p.actual_cash_at>=#{from} AND p.actual_cash_at<#{until}
+WHERE p.tenant_id=#{tenant} AND p.seq=1 AND COALESCE(a.region_code,o.region_code)=#{city}
+ AND p.settled_at>=#{from} AND p.settled_at<#{until}
 ORDER BY `date`,sourceId LIMIT 20001
 """)
     List<com.rigour.order.api.v1.model.OrderCityCollectionSourceView> cityCollections(
@@ -176,14 +188,8 @@ SELECT CAST(l.id AS CHAR) lineId,CAST(o.id AS CHAR) orderId,o.order_no orderNo,
  COALESCE((SELECT amount FROM confirmed WHERE order_id=o.id),0) paidAmount,
  DATE(CONVERT_TZ(paid.fully_paid_time,'+00:00','+08:00')) fullyPaidDate,COALESCE(refunds.amount,0) refundedAmount,
  DATE(CONVERT_TZ(refunds.last_time,'+00:00','+08:00')) lastRefundDate,
- CASE WHEN EXISTS (SELECT 1 FROM order_attribution_adjustment review WHERE review.tenant_id=o.tenant_id AND review.order_id=o.id AND review.status='PENDING') THEN 'ATTRIBUTION_PENDING'
-      WHEN EXISTS (SELECT 1 FROM order_financial_event e WHERE e.tenant_id=o.tenant_id AND e.order_id=o.id AND e.deleted=0 AND e.event_type IN ('CREDIT_NOTE','WRITE_OFF') AND e.effective_at&lt;#{until}) THEN 'NON_CASH_SETTLEMENT'
-      WHEN a.order_id IS NOT NULL THEN o.data_quality_status_code
-      WHEN NULLIF(o.source_system_code,'') IS NOT NULL
-       AND NULLIF(o.owner_employee_code,'') IS NOT NULL AND NULLIF(o.region_code,'') IS NOT NULL
-       AND NOT EXISTS(SELECT 1 FROM order_attribution_snapshot pending
-           WHERE pending.tenant_id=o.tenant_id AND pending.order_id=o.id)
-      THEN o.data_quality_status_code ELSE 'ATTRIBUTION_PENDING' END qualityStatus,o.order_date orderAtUtc
+ """ + PAYROLL_ORDER_QUALITY + """
+ AS qualityStatus,o.order_date orderAtUtc
 FROM scoped o JOIN order_sales_order_line l ON l.tenant_id=o.tenant_id AND l.order_id=o.id AND l.deleted=0
 LEFT JOIN order_attribution_snapshot a ON a.tenant_id=o.tenant_id AND a.order_id=o.id AND a.state='FROZEN'
 LEFT JOIN paid ON paid.order_id=o.id LEFT JOIN refunds ON refunds.order_id=o.id
@@ -210,9 +216,9 @@ ORDER BY o.id,l.id LIMIT #{limit}
         return queryPayrollLines(tenant, employee, city, null, null, null, until, 20001);
     }
 
-    // 与 BI、工作台共用已核销贡献视图。每单每人一行，分批查询不能影响其他人的份额。
+    // 贡献视图只保留截至首次整单结清的核销记录。按整单取最大 seq，再匹配员工，避免分批时把前一笔当作末笔。
     // 人员编码使用参数比较，兼容不同安装批次的字段排序规则。待核对归属按订单一次归集。
-    // MySQL 复用已核销回款的物化结果，避免两处分别展开到账和核销视图。
+    // 末笔缺少归属依据时仅向原销售及结清前参与回款的人提示待核定。前序凭证不替代末笔。
     @Select(
 """
 <script>
@@ -251,19 +257,11 @@ WITH requested AS (
     WHERE o.deleted=0 AND o.order_date&lt;#{until}
       AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount&gt;0
 ), credited AS (
-    SELECT c.*,
-           SUM(c.contribution) OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code) AS share_amount,
-           ROW_NUMBER() OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code ORDER BY c.seq DESC) AS payer_rank
+    SELECT c.*,MAX(c.seq) OVER (PARTITION BY c.tenant_id,c.order_id) AS closing_seq
     FROM order_sales_settlement_contribution_v c
     WHERE c.tenant_id=#{tenant} AND c.settled_at&gt;=#{from} AND c.settled_at&lt;#{until}
-), payers AS (
-    SELECT * FROM credited WHERE payer_rank=1 AND
-     ((owner_pending=0 AND share_amount&gt;0) OR (owner_pending=1 AND owner_code IS NULL))
-), settled AS (
-    SELECT x.*, SUM(share_amount) OVER (PARTITION BY tenant_id,order_id ORDER BY owner_code ROWS UNBOUNDED PRECEDING) AS through_share
-    FROM payers x
 ), requested_activity AS (
-    SELECT c.order_id,e.slot,1 AS verified_owner,1 AS prior_owner
+    SELECT c.order_id,e.slot
     FROM credited c JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
         (e.slot=#{slot} AND c.raw_owner_code=#{code})
@@ -279,7 +277,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        p.owner_evidence AS paymentOwnerEvidence,
        DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) AS fullyPaidDate,
        DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) AS actualCashDate,
-       p.share_amount AS orderAmount,o.payable_amount AS wholeAmount,p.through_share AS throughShare,
+       o.payable_amount AS orderAmount,
        COALESCE((
            SELECT SUM(f.refund_amount)
            FROM order_refund_record f
@@ -315,18 +313,16 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
           FROM order_dhb_receipt_reversal rev WHERE rev.tenant_id=#{tenant}
           AND rev.order_id=o.id AND rev.occurred_at&lt;#{until}) AS reversalNos,ret.refund_nos AS refundNos
 FROM scoped o
-JOIN settled p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
+JOIN credited p ON p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.seq=p.closing_seq
 LEFT JOIN order_dhb_return_evidence_v ret ON ret.tenant_id=#{tenant} AND ret.order_id=o.id
 JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
-        (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL OR p.owner_evidence IS NULL))
+        (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL))
     </foreach>
 LEFT JOIN requested_activity a ON a.order_id=o.id AND a.slot=e.slot
-WHERE
+WHERE p.owner_code IS NOT NULL OR a.slot IS NOT NULL OR
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
-        (e.slot=#{slot}
-          AND (o.original_employee_code=#{code} OR p.raw_owner_code=#{code} OR a.verified_owner=1)
-          AND (p.owner_code=#{code} OR o.original_employee_code=#{code} OR a.prior_owner=1))
+        (e.slot=#{slot} AND o.original_employee_code=#{code})
     </foreach>
 ORDER BY p.settled_at,p.id,o.id,e.slot LIMIT #{limit}
 </script>
@@ -370,8 +366,6 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             LocalDate fullyPaidDate,
             LocalDate actualCashDate,
             BigDecimal orderAmount,
-            BigDecimal wholeAmount,
-            BigDecimal throughShare,
             BigDecimal refundedAmount,
             String qualityStatus,
             String orderCityCode,

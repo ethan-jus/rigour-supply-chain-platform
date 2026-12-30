@@ -29,7 +29,6 @@ import static com.rigour.hr.application.port.out.HrPayrollSource.EXPORT_BATCH_SI
 @Service
 public final class HrPayrollPerformanceExportService {
     private static final org.slf4j.Logger log = LoggerFactory.getLogger(HrPayrollPerformanceExportService.class);
-    private static final Set<String> MANAGER_ROLES = Set.of("CITY_MANAGER", "TRAINEE_MANAGER", "TRAINEE_CITY_MANAGER");
     private final HrPayrollWorkflowService workflow;
     private final HrPayrollSource source;
     private final TargetSettingsStore targets;
@@ -132,13 +131,13 @@ public final class HrPayrollPerformanceExportService {
             var role = SalesPayrollBoardService.payrollRole(row, employee == null ? null : employee.payrollCategory());
             boolean sales = "SALES".equals(role);
             boolean archivedPayroll = locked(row);
-            boolean unknownRole = employee == null && role == null;
+            boolean unknownRole = role == null;
             if (unknownRole && applies && !archivedPayroll) {
                 results.put(code, new ReceiptFacts(null, List.of(), List.of("工资快照缺少薪酬身份，回款归属待核定")));
                 continue;
             }
-            if (!sales && !(applies && role != null && MANAGER_ROLES.contains(role))
-                    && !(unknownRole && archivedPayroll)) continue;
+            // 调岗人员可能仍有个人回款。启用末笔归属后，不能把其原销售额回填为回款额。
+            if (!applies && !sales && !(unknownRole && archivedPayroll)) continue;
             if (archivedPayroll) {
                 var archived = archivedReceipts(month, row, lines.get(code));
                 if (!sales && !unknownRole && archived.orders().stream().anyMatch(order -> !code.equals(order.paymentOwnerCode()))) {
@@ -164,8 +163,16 @@ public final class HrPayrollPerformanceExportService {
         });
         if (!needLive.isEmpty()) {
             var live = needLive.stream().collect(Collectors.toMap(Function.identity(), settlements::get));
-            settlementAttribution.calculateBatch(tenant, month, live)
-                    .forEach((code, result) -> results.put(code, receiptFacts(result)));
+            var calculated = settlementAttribution.calculateBatch(tenant, month, live);
+            for (var row : rows) {
+                var code = row.employeeCode();
+                if (!live.containsKey(code)) continue;
+                var result = calculated.get(code);
+                if (result == null) throw HrPayrollService.bad(code + "：末笔回款来源不完整，请重新导出");
+                if (PayrollPerformanceReportFacts.settlementChanged(row.calculation(), result.evidence()))
+                    throw HrPayrollService.bad(row.month() + " " + code + "：" + PayrollPerformanceReportFacts.SETTLEMENT_CHANGED);
+                results.put(code, receiptFacts(result));
+            }
         }
         return results;
     }
@@ -304,7 +311,7 @@ public final class HrPayrollPerformanceExportService {
         var quantities = new LinkedHashMap<String, Map<String, BigDecimal>>();
         for (String code : List.of("A300_A500", "A600_A800", "SNOOKER")) cloth.put(code, BigDecimal.ZERO);
         for (String code : cloth.keySet()) quantities.put(code, new TreeMap<>());
-        var byOrder = lines.stream().collect(Collectors.groupingBy(OrderPayrollLineView::orderNo, LinkedHashMap::new, Collectors.toList()));
+        var byOrder = lines.stream().collect(Collectors.groupingBy(OrderPayrollLineView::orderId, LinkedHashMap::new, Collectors.toList()));
         var cities = new PayrollPerformanceCityBreakdown();
         lines.forEach(line -> cities.observe(line.orderId(), line.cityCode(), line.qualityStatus()));
         if (receipts != null) receipts.settlements().stream().filter(order -> "COMPLETE".equals(order.qualityStatus()))
@@ -312,13 +319,10 @@ public final class HrPayrollPerformanceExportService {
         BigDecimal totalReceipts = BigDecimal.ZERO, refunds = BigDecimal.ZERO;
         BigDecimal totalSales = BigDecimal.ZERO;
         var seenLines = new HashSet<String>();
-        for (var entry : byOrder.entrySet()) {
-            var orderLines = entry.getValue();
+        for (var orderLines : byOrder.values()) {
             var first = orderLines.getFirst();
-            boolean soldThisMonth = first.orderDate() != null && YearMonth.from(first.orderDate()).equals(month);
-            boolean paidThisMonth = receipts == null && first.fullyPaidDate() != null
-                    && YearMonth.from(first.fullyPaidDate()).equals(month);
-            if (!soldThisMonth && !paidThisMonth) continue;
+            // 订单服务同时返回本月下单、本月结清和快照关联的订单。仅当业绩归本月才计入销售额。
+            if (first.fullyPaidDate() == null || !month.equals(YearMonth.from(first.fullyPaidDate()))) continue;
             for (var line : orderLines) {
                 if (!seenLines.add(line.lineId())) throw HrPayrollService.bad("销售订单行重复，无法完整导出");
                 if (!row.employeeCode().equals(line.employeeCode())) throw HrPayrollService.bad("订单销售归属不一致");
@@ -327,10 +331,9 @@ public final class HrPayrollPerformanceExportService {
                     throw HrPayrollService.bad("商品行金额缺失或异常，请先核对订单");
             }
             var weights = orderLines.stream().map(OrderPayrollLineView::lineAmount).toList();
-            var sales = soldThisMonth
-                    ? allocate(roundedIncrement(totalSales, first.orderAmount()), weights)
-                    : Collections.nCopies(orderLines.size(), ZERO);
-            var paid = allocate(paidThisMonth ? roundedIncrement(totalReceipts, first.orderAmount()) : ZERO, weights);
+            var sales = allocate(roundedIncrement(totalSales, first.orderAmount()), weights);
+            // 末笔有效回款人取得整单回款和商品数量。原销售额独立列示，历史锁定工资沿用快照。
+            var paid = receipts == null ? sales : Collections.nCopies(orderLines.size(), ZERO);
             var city = cities.city(first.orderId(), null);
             if (first.orderAmount().signum() != 0) cities.include(city);
             for (int i = 0; i < orderLines.size(); i++) {
@@ -344,9 +347,8 @@ public final class HrPayrollPerformanceExportService {
                 if ("CLOTH".equals(category)) {
                     String group = clothGroup(product == null ? line.productName() : product.productName(), product == null ? null : product.specification());
                     if (group != null) {
-                        if (soldThisMonth) cloth.merge(group, sales.get(i), BigDecimal::add);
-                        // 数量与整单付清业绩同月；历史订单本月付清计入，本月未付清不计入。
-                        if (paidThisMonth) {
+                        cloth.merge(group, sales.get(i), BigDecimal::add);
+                        if (receipts == null) {
                             if (line.quantity() == null || line.quantity().signum() < 0 || line.unitCode() == null || line.unitCode().isBlank())
                                 throw HrPayrollService.bad("整单付清台呢的数量或单位缺失，请先核对订单");
                             quantities.get(group).merge(line.unitCode(), line.quantity(), BigDecimal::add);
@@ -357,8 +359,8 @@ public final class HrPayrollPerformanceExportService {
                 }
                 if (product == null) issues.add("部分商品未关联ERP分类，计入其他品类");
             }
-            if (soldThisMonth) totalSales = totalSales.add(first.orderAmount());
-            if (paidThisMonth) {
+            totalSales = totalSales.add(first.orderAmount());
+            if (receipts == null) {
                 totalReceipts = totalReceipts.add(first.orderAmount());
                 if (first.refundedAmount() != null) refunds = refunds.add(first.refundedAmount());
             }

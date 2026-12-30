@@ -36,14 +36,15 @@ public class PayrollSettlementAttribution {
     public PayrollSettlementAttribution(
             HrPayrollSource source,
             HrPayrollStore payroll,
-            @Value("${rigour.hr.payroll.settlement-owner-effective-month:2026-11}") String effectiveMonth) {
+            @Value("${rigour.hr.payroll.settlement-owner-effective-month:}") String effectiveMonth) {
         this.source = source;
         this.payroll = payroll;
-        this.effectiveMonth = YearMonth.parse(effectiveMonth);
+        // 新试算、重算默认都使用结清人。显式配置过切换月的环境保留原有历史规则。
+        this.effectiveMonth = hasText(effectiveMonth) ? YearMonth.parse(effectiveMonth) : null;
     }
 
     public boolean applies(YearMonth month) {
-        return !month.isBefore(effectiveMonth);
+        return effectiveMonth == null || !month.isBefore(effectiveMonth);
     }
 
     public Result calculate(String tenant, String employee, YearMonth month) {
@@ -62,6 +63,16 @@ public class PayrollSettlementAttribution {
 
     Map<String, Result> calculateBatch(String tenant, YearMonth month,
             Map<String, List<OrderPayrollSettlementView>> rowsByEmployee) {
+        // 有效结清事实必须按整单唯一归属。批量导出不能将异常的多人份额误当作各自业绩。
+        var closingOwners = new HashMap<String, String>();
+        rowsByEmployee.forEach((employee, rows) -> {
+            for (var row : rows) {
+                if (!"COMPLETE".equals(row.qualityStatus()) || !hasText(row.orderId())) continue;
+                var previous = closingOwners.putIfAbsent(row.orderId(), employee);
+                if (previous != null && !previous.equals(employee))
+                    throw HrPayrollService.bad("同一订单出现多个结清回款人，请核对回款归属后重试");
+            }
+        });
         var idsByEmployee = new HashMap<String, List<String>>();
         rowsByEmployee.forEach((employee, rows) -> {
             var ids = sourceIds(employee, rows);
@@ -102,7 +113,7 @@ public class PayrollSettlementAttribution {
             String order = Objects.toString(row.orderNo(), "未知订单");
             if ("PAYMENT_OWNER_PENDING".equals(row.qualityStatus())
                     || !hasText(row.paymentOwnerCode()) || !hasText(row.paymentOwnerEvidence())) {
-                String message = "结清前的收款记录缺少回款人归属依据";
+                String message = "整单结清的最后一笔有效收款缺少回款人归属依据";
                 issues.add(order + "：" + message);
                 orderIssues.add(orderIssue(row, "CLOSING_PAYER_UNVERIFIED", message));
                 complete = false;

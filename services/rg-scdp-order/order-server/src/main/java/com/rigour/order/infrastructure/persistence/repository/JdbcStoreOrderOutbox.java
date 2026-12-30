@@ -19,7 +19,7 @@ public class JdbcStoreOrderOutbox {
     public JdbcStoreOrderOutbox(JdbcTemplate jdbc,ObjectMapper json,Clock clock) { this.jdbc=jdbc; this.json=json; this.clock=clock; }
     @Transactional
     public void enqueue(String tenant,long order) {
-        var rows=jdbc.query("SELECT * FROM order_sales_order WHERE tenant_id=? AND id=? AND store_id IS NOT NULL FOR UPDATE",(rs,n)->{
+        var rows=jdbc.query("SELECT * FROM order_sales_order WHERE tenant_id=? AND id=? AND store_id IS NOT NULL AND store_link_id IS NULL AND ownership_id IS NOT NULL AND store_request_id IS NOT NULL FOR UPDATE",(rs,n)->{
             var row=new org.springframework.jdbc.core.ColumnMapRowMapper().mapRow(rs,n);
             row.put("store_effective_at",rs.getTimestamp("store_effective_at"));
             row.put("store_authorization_expires_at",rs.getTimestamp("store_authorization_expires_at"));
@@ -40,7 +40,7 @@ public class JdbcStoreOrderOutbox {
     @Transactional
     public void expirePending() {
         var rows=jdbc.queryForList("""
-                SELECT tenant_id,id FROM order_sales_order WHERE store_id IS NOT NULL
+                SELECT tenant_id,id FROM order_sales_order WHERE store_id IS NOT NULL AND store_link_id IS NULL AND ownership_id IS NOT NULL AND store_request_id IS NOT NULL
                 AND store_submission_status IN ('PENDING_AUTH','AUTHORIZED') AND store_authorization_expires_at<=?
                 ORDER BY store_authorization_expires_at,id LIMIT 100 FOR UPDATE SKIP LOCKED
                 """,Timestamp.from(clock.instant()));

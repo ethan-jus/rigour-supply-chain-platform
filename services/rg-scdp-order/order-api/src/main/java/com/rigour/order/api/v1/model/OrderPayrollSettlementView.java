@@ -9,7 +9,8 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * 薪酬回款业绩使用的整单首次付清事实。城市取订单生效归属，orderAmount 是本人截至首次结清的已核销贡献，商品行保留原单分摊权重。
+ * 薪酬按首次整单结清日归月，调减后应收金额和整行商品归结清时最后一笔有效收款的回款人。
+ * 城市取订单生效归属。末笔回款人依据缺失时仅返回待核定记录，不回退给此前回款人或原销售。
  * bookedEmployeeCode 仅用于核对默认归属订单是否按旧规则考核。
  */
 public record OrderPayrollSettlementView(

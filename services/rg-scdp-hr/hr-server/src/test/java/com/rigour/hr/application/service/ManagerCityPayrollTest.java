@@ -197,13 +197,13 @@ class ManagerCityPayrollTest {
                 .thenThrow(new IllegalStateException("offline"));
         var result = calculate();
         assertThat(result.performance()).isNull();
-        assertThat(result.issues()).anyMatch(i -> i.contains("到账来源暂不可用"));
+        assertThat(result.issues()).anyMatch(i -> i.contains("结清来源暂不可用"));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(
             strings = {"CITY_RECEIPTS", "FULLY_PAID_RECEIPTS", "MANUAL_CONFIRMED"})
-    void allPartialReceiptsCountByReceiptDateWithoutWaitingForFullPayment(String actualSource) {
+    void receiptMetricUsesSettledOrdersAcrossCitiesForExistingPolicies(String actualSource) {
         policy("CITY_MANAGER", "8000", actualSource, "RECEIPT_AMOUNT");
         when(targets.targets("t", "2026-09", "2026-09"))
                 .thenReturn(
@@ -228,7 +228,7 @@ class ManagerCityPayrollTest {
                 .thenReturn(
                         List.of(
                                 new OrderCityCollectionSourceView(
-                                        "PAYMENT:1",
+                                        "FULL:1",
                                         "O1",
                                         "A",
                                         LocalDate.of(2026, 9, 5),
@@ -238,13 +238,89 @@ class ManagerCityPayrollTest {
                 .thenReturn(
                         List.of(
                                 new OrderCityCollectionSourceView(
-                                        "PAYMENT:2",
+                                        "FULL:2",
                                         "O2",
                                         "B",
                                         LocalDate.of(2026, 9, 7),
                                         new BigDecimal("10000"),
                                         "COMPLETE")));
         assertThat(calculate().performance()).isEqualByComparingTo("8800");
+    }
+
+    private static OrderCityCollectionSourceView settled(String id, LocalDate day, String amount) {
+        return new OrderCityCollectionSourceView("FULL:" + id, "SO-" + id, "A", day, new BigDecimal(amount), "COMPLETE");
+    }
+
+    @Test
+    void traineeSalesTotalUsesSettlementDayForProtectionTermAndDeparture() {
+        policy("TRAINEE_MANAGER", "4000", "ORDER_SALES", "SALES_AMOUNT");
+        employee = new PayrollEmployeeView("M", "见习经理", 1L, "A", null,
+                LocalDate.of(2026, 8, 11), LocalDate.of(2026, 9, 24), "TRAINEE_MANAGER");
+        when(payroll.rules("t")).thenReturn(List.of(
+                ManagerCityTargetResolverTest.term("M", "A", "2026-09-01", "2026-09-15"),
+                ManagerCityTargetResolverTest.term("M", "A", "2026-09-20", "2026-10-31"),
+                ManagerCityTargetResolverTest.term("M", "B", "2026-01-01", "2026-08-31")));
+        var start = LocalDate.of(2026, 9, 1);
+        when(source.cityCollections("t", "A", start, start.withDayOfMonth(30)))
+                .thenReturn(List.of(
+                        settled("1", start.withDayOfMonth(10), "8000"),
+                        settled("2", start.withDayOfMonth(11), "3000"),
+                        settled("3", start.withDayOfMonth(16), "7000"),
+                        settled("4", start.withDayOfMonth(24), "4000"),
+                        settled("5", start.withDayOfMonth(25), "9000")));
+        var result = calculate();
+        assertThat(result.issues()).isEmpty();
+        var metric = result.scheme().metrics().getFirst();
+        assertThat(metric.actual()).isEqualByComparingTo("7000");
+        assertThat(metric.evidence()).contains("业绩所属月份 2026-09", "共 2 单");
+        verify(source, never()).cityCollections(anyString(), eq("B"), any(), any());
+    }
+
+    @Test
+    void citySalesAndReceiptsReuseTheSameOrdersAndRecheckTheirIdentityAtConfirmation() {
+        policy("CITY_MANAGER", "8000", "ORDER_SALES", "SALES_AMOUNT");
+        var node = (ObjectNode) json.valueToTree(schemes.versions("t").getFirst().definition());
+        var metrics = (tools.jackson.databind.node.ArrayNode) node.get("manager").get("metrics");
+        var sales = (ObjectNode) metrics.get(0);
+        sales.put("weight", 50);
+        metrics.add(sales.deepCopy().put("code", "paid").put("name", "回款额")
+                .put("source", "CITY_RECEIPTS").put("cityMetric", "RECEIPT_AMOUNT"));
+        var version = PayrollSchemeTestFixture.version(json.treeToValue(node, PayrollSchemeDefinition.class));
+        when(rules.resolve(anyString(), any(), any(), any())).thenReturn(new PayrollRuleMatch(version, List.of()));
+        when(payroll.rules("t")).thenReturn(List.of(ManagerCityTargetResolverTest.term("M", "A", "2026-01-01", "9999-12-31")));
+        when(targets.targets("t", "2026-09", "2026-09")).thenReturn(List.of(
+                ManagerCityTargetResolverTest.target("A", "100000", 1),
+                new Target("2026-09", "CITY", "A", "A", "RECEIPT_AMOUNT", new BigDecimal("100000"), 1)));
+        var first = LocalDate.of(2026, 9, 1);
+        var last = first.withDayOfMonth(30);
+        when(source.cityCollections("t", "A", first, last))
+                .thenReturn(List.of(settled("1", first, "50000"), settled("2", last, "30000")))
+                .thenReturn(List.of(settled("3", first, "50000"), settled("2", last, "30000")));
+        var before = calculate();
+        assertThat(before.issues()).isEmpty();
+        verify(source).cityCollections("t", "A", first, last);
+        assertThat(before.scheme().metrics()).hasSize(2)
+                .allSatisfy(metric -> assertThat(metric.actual()).isEqualByComparingTo("80000"));
+        assertThat(before.performance()).isEqualByComparingTo("6400");
+        assertThat(calculate().sourceFingerprint()).isNotEqualTo(before.sourceFingerprint());
+    }
+
+    @Test
+    void duplicateOrUnverifiedOrdersAndLegacyReceiptRowsBlockConfirmation() {
+        policy("CITY_MANAGER", "8000", "ORDER_SALES", "SALES_AMOUNT");
+        var day = LocalDate.of(2026, 9, 1);
+        var row = settled("1", day, "10000");
+        when(source.cityCollections(eq("t"), eq("A"), any(), any()))
+                .thenReturn(List.of(row, row))
+                .thenReturn(List.of(new OrderCityCollectionSourceView("FULL:2", "SO", "A", day,
+                        BigDecimal.TEN, "ATTRIBUTION_PENDING")))
+                .thenReturn(List.of(new OrderCityCollectionSourceView("PAYMENT:3", "SO", "A", day,
+                        BigDecimal.TEN, "COMPLETE")));
+        for (var message : List.of("订单重复", "归属或金额待核定", "结清依据不完整")) {
+            var result = calculate();
+            assertThat(result.issues()).anyMatch(i -> i.contains(message));
+            assertThat(result.performance()).isNull();
+        }
     }
 
     @Test

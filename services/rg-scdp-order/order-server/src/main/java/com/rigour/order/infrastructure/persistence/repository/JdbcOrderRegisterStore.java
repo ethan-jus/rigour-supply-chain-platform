@@ -48,6 +48,23 @@ import java.util.Optional;
 /** 订单登记读取仓储；直接用现有业务表查询，金额按主键聚合，禁止三表展开求和。 */
 @Repository
 public class JdbcOrderRegisterStore implements OrderRegisterStore {
+    @Override
+    public Map<String,com.rigour.order.api.v1.model.OrderRegisterModels.LinkedStore> linkedStores(
+            String tenant, List<Long> visibleOrders) {
+        if (visibleOrders.isEmpty()) return Map.of();
+        var args = new java.util.ArrayList<Object>();
+        args.add(tenant);
+        args.addAll(visibleOrders);
+        var rows = new java.util.HashMap<String,com.rigour.order.api.v1.model.OrderRegisterModels.LinkedStore>();
+        jdbc.query("SELECT id,store_id,store_name_snapshot FROM order_sales_order WHERE tenant_id=?"
+                + " AND deleted=0 AND store_id IS NOT NULL AND id IN ("
+                + String.join(",",java.util.Collections.nCopies(visibleOrders.size(),"?"))+")",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> rows.put(rs.getString(1),
+                        new com.rigour.order.api.v1.model.OrderRegisterModels.LinkedStore(rs.getString(2),rs.getString(3))),
+                args.toArray());
+        return rows;
+    }
+
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.rigour.shared.cache.QueryCache queryCache = com.rigour.shared.cache.QueryCache.disabled();
 
@@ -918,8 +935,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         like(where, "o.order_no", c.orderNo());
         like(where, DHB_ORDER_NO_EXPRESSION, c.dhbOrderNo());
         eq(where, "o.customer_id", c.customerId());
-        like(where, "o.customer_name_snapshot", c.customerName());
-        like(where, "o.customer_code_snapshot", c.customerCode());
+        customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         eq(where, "COALESCE(snap.employee_code,o.owner_employee_code)", c.ownerEmployeeCode());
         paymentOwnerFilter(where, c.paymentOwnerEmployeeCode());
@@ -981,8 +997,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         where.and("l.deleted=0");
         like(where, "o.order_no", c.orderNo());
         eq(where, "o.customer_id", c.customerId());
-        like(where, "o.customer_name_snapshot", c.customerName());
-        like(where, "o.customer_code_snapshot", c.customerCode());
+        customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         eq(where, "COALESCE(snap.employee_code,o.owner_employee_code)", c.ownerEmployeeCode());
         paymentOwnerFilter(where, c.paymentOwnerEmployeeCode());
@@ -1036,8 +1051,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         where.and("p.deleted=0");
         like(where, "o.order_no", c.orderNo());
         eq(where, "o.customer_id", c.customerId());
-        like(where, "o.customer_name_snapshot", c.customerName());
-        like(where, "o.customer_code_snapshot", c.customerCode());
+        customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         if ("__PENDING__".equals(c.ownerEmployeeCode())) where.and("(p.payment_owner_evidence IS NULL OR p.payment_owner_code IS NULL)");
         else eq(where, "p.payment_owner_code", c.ownerEmployeeCode());
@@ -1158,6 +1172,17 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         var result = new ArrayList<>(base);
         for (Object value : values) result.add(value);
         return result;
+    }
+
+    private static void customerOrStore(Sql where, String name, String code) {
+        if (name!=null && !name.isBlank()) {
+            String pattern="%"+name.strip()+"%";
+            where.and("(o.customer_name_snapshot LIKE ? OR o.store_name_snapshot LIKE ? OR CAST(o.store_id AS CHAR)=?)",
+                    pattern,pattern,name.strip());
+        }
+        if (code!=null && !code.isBlank())
+            where.and("(o.customer_code_snapshot LIKE ? OR CAST(o.store_id AS CHAR)=?)",
+                    "%"+code.strip()+"%",code.strip());
     }
 
     private static void like(Sql where, String column, String value) {
