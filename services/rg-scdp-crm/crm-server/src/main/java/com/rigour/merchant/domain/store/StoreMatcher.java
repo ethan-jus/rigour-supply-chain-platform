@@ -14,7 +14,7 @@ public final class StoreMatcher {
                         Double lon,Double lat,long transaction,boolean regionConflict){
         @Override public String toString(){return "[input]";}
     }
-    /** For the future verified source link reader only. Never accept mappings in the submission body. */
+    /** For the authoritative source link reader only. Never accept mappings in the submission body. */
     public record Link(long store,long from,long until,boolean verified,boolean branchProven){}
     public record Hit(long store,long revision,List<String> evidence,Integer meters,int classes){}
     public record Decision(String state,String reason,List<Hit> hits){}
@@ -91,6 +91,15 @@ public final class StoreMatcher {
 
     public Decision decide(Input in,List<Link> links){
         if(!city.equals(in.city()))throw new IllegalArgumentException("城市版本不符");
+        var valid=links.stream().filter(l->l.verified() && l.from()<=in.transaction() && in.transaction()<l.until()).toList();
+        // Once the exact source and branch were checked, a second shop sharing only a name is not a new match.
+        if(valid.size()==1 && valid.getFirst().branchProven() && !in.regionConflict()){
+            var verified=places.get(valid.getFirst().store());
+            if(verified!=null && !verified.frozen() && "ACTIVE".equals(verified.status()) && city.equals(verified.city())
+                    && (in.district()==null || in.district().equals(verified.district())))
+                return new Decision("REUSE","VERIFIED_LINK",List.of(new Hit(verified.id(),verified.revision(),
+                        List.of("LINK"),null,0)));
+        }
         String name=norm(in.name()),variant=alias(in.name());
         Map<Long,Set<String>> found=new HashMap<>();
         find(found,"NAME",name);
@@ -106,7 +115,6 @@ public final class StoreMatcher {
             find(found,"PHONE",phone);
             shared|=terms.getOrDefault("PHONE"+phone,List.of()).stream().distinct().limit(2).count()>1;
         }
-        var valid=links.stream().filter(l->l.verified() && l.from()<=in.transaction() && in.transaction()<l.until()).toList();
         for(var link:valid)found.computeIfAbsent(link.store(),k->new TreeSet<>()).add("LINK");
         if(found.isEmpty() && in.regionConflict())return review("SOURCE_REGION",List.of());
         if(found.isEmpty())return new Decision("UNMATCHED","NO_HIT",List.of());

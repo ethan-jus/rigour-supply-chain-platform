@@ -2,6 +2,7 @@ package com.rigour.merchant.application.service;
 
 import static com.rigour.merchant.api.v1.model.StoreMatch.*;
 import com.rigour.merchant.application.port.out.*;
+import com.rigour.merchant.api.v1.model.SourceLink;
 import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
@@ -42,14 +43,18 @@ public class StoreMatchService {
         require(city!=null && ("PREFECTURE".equals(city.level()) || MUNICIPALITIES.contains(city.code())
                 || "COUNTY".equals(city.level()) && nodes.containsKey(city.parentCode())
                 && !MUNICIPALITIES.contains(city.parentCode()) && "PROVINCE".equals(nodes.get(city.parentCode()).level())));
-        var ends=new HashMap<UUID,Long>();
+        var ends=new HashMap<UUID,Map<String,Long>>();
         for(var r:b.refs()){
             require(r!=null && r.binding()!=null && r.payloadHash()!=null && r.payloadHash().matches("[0-9a-f]{64}")
                     && r.revision()>=0 && r.fromMs()>=0 && r.fromMs()<=r.transactionMs() && r.transactionMs()<r.untilMs()
                     && r.orders()>=0 && (r.gcjLongitude()==null && r.gcjLatitude()==null ||
                        coordinate(r.gcjLongitude(),180) && coordinate(r.gcjLatitude(),90)));
-            require(r.fromMs()>=ends.getOrDefault(r.binding(),0L));
-            ends.put(r.binding(),r.untilMs());
+            require(r.branch().isEmpty() || SourceLink.CITY.equals(b.city())
+                    && r.branch().matches("[A-Za-z0-9_-]{1,96}"));
+            var intervals=ends.computeIfAbsent(r.binding(),ignored->new HashMap<>());
+            require(intervals.isEmpty() || intervals.containsKey("")==r.branch().isEmpty());
+            require(r.fromMs()>=intervals.getOrDefault(r.branch(),0L));
+            intervals.put(r.branch(),r.untilMs());
             if(r.district()!=null){
                 var n=nodes.get(r.district());
                 require(n!=null && "COUNTY".equals(n.level()) && (city.code().equals(n.parentCode()) || city.code().equals(n.code())));
@@ -58,12 +63,28 @@ public class StoreMatchService {
     }
     public Receipt run(Submission s){
         var a=AuthorizationContext.requireCurrent();
+        if(!"SERVICE".equals(a.principalScope()) || a.tenantId()==null || !a.permissions().contains(SUBMIT)
+                    || !UUID.nameUUIDFromBytes(("service:"+CLIENT).getBytes(StandardCharsets.UTF_8)).equals(a.principalId())
+                    || s==null || !a.tenantId().equals(s.tenant()) || s.manifest()==null || s.manifest().length>4194304) {
+            if(a.tenantId()!=null)store.audit(a.tenantId(),a.principalId(),SUBMIT,null,"DENIED");
+            throw new AuthorizationDeniedException(SUBMIT);
+        }
+        return accept(s,a);
+    }
+
+    // Local pilot input is constructed from our own bindings. No user-supplied manifest or target is accepted.
+    int generateXian(List<Ref> refs,String areaVersion){
+        var actor=AuthorizationContext.requireCurrent();
+        var batch=new Batch(actor.tenantId(),UUID.randomUUID(),SOURCE,SourceLink.CITY,areaVersion,
+                System.currentTimeMillis(),RULE,refs);
+        var manifest=json.writeValueAsBytes(batch);
+        require(manifest.length<=4194304);
+        return accept(sign(actor.tenantId(),manifest,env.getRequiredProperty("CRM_MATCH_BATCH_KEY")),actor).accepted();
+    }
+
+    private Receipt accept(Submission s,CallerIdentity a){
         UUID run=null;
         try{
-            if(!"SERVICE".equals(a.principalScope()) || a.tenantId()==null || !a.permissions().contains(SUBMIT)
-                    || !UUID.nameUUIDFromBytes(("service:"+CLIENT).getBytes(StandardCharsets.UTF_8)).equals(a.principalId())
-                    || s==null || !a.tenantId().equals(s.tenant()) || s.manifest()==null || s.manifest().length>4194304)
-                throw new AuthorizationDeniedException(SUBMIT);
             var key=env.getRequiredProperty("CRM_MATCH_BATCH_KEY");
             if(!valid(s,key))throw new AuthorizationDeniedException(SUBMIT);
             Batch b;

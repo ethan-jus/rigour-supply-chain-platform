@@ -33,6 +33,10 @@ public final class StoreScope {
         var ancestry=ancestry(code);
         return areas.stream().anyMatch(a -> catalog.version().equals(a.version()) && ancestry.stream().anyMatch(n->n.code().equals(a.code())));
     }
+    public boolean unrestricted() {
+        return !access.personalLimitEnabled() && access.grants().stream()
+                .anyMatch(g -> g.national() && "ALL".equals(g.ownerScope()));
+    }
     public boolean permitsArea(String code) {
         if(!nodes().containsKey(code)) return false;
         return access.grants().stream().anyMatch(g->g.national() || inside(code,g.areas()))

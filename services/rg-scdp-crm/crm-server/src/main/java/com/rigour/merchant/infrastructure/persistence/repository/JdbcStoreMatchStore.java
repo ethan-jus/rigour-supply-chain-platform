@@ -93,19 +93,19 @@ public class JdbcStoreMatchStore implements StoreMatchStore {
         var address=(String)source.get("address");
         var input=new StoreMatcher.Input(b.city(),ref.district(),name,address,phones,ref.gcjLongitude(),ref.gcjLatitude(),
                 ref.transactionMs(),reader.conflict(b.city(),ref.district(),(String)source.get("city"),(String)source.get("area")));
-        // A binding's PARTY target is never a verified store link. S2-4 has not supplied a link reader yet.
-        var decision=index.matcher().decide(input,List.of());
+        var links = "610100".equals(b.city()) ? JdbcSourceLinkStore.verified(db, tenant, ref) : List.<StoreMatcher.Link>of();
+        var decision=index.matcher().decide(input,links);
         var raw=json.writeValueAsBytes(List.of(tenant,b.source(),b.city(),b.areaVersion(),ref,source,
                 StoreMatcher.norm(name),StoreMatcher.norm(address),phones));
         String hash=digest(raw),version=digest(json.writeValueAsBytes(List.of(hash,index.version(),RULE,decision)));
-        String id=UUID.nameUUIDFromBytes(json.writeValueAsBytes(List.of(tenant,run,ref.binding(),ref.fromMs(),ref.untilMs()))).toString();
+        String id=UUID.nameUUIDFromBytes(json.writeValueAsBytes(List.of(tenant,run,ref.binding(),ref.fromMs(),ref.untilMs(),ref.branch()))).toString();
         byte[] sealed=RecordEnvelope.seal(env.getRequiredProperty("CRM_MATCH_EVIDENCE_KEY"),tenant+"/"+id,raw);
         db.update("""
                 INSERT INTO crm_match_source(tenant_id,id,run_id,binding_id,binding_revision,payload_hash,area_code,
-                       from_ms,until_ms,transaction_ms,order_count,source_hash,sealed_source,state,reason,evidence_version)
-                VALUES(?,?,?,UUID_TO_BIN(?),?,?,?,?,?,?,?,?,?,?,?,?)
+                       from_ms,until_ms,transaction_ms,order_count,source_hash,sealed_source,state,reason,evidence_version,branch_key)
+                VALUES(?,?,?,UUID_TO_BIN(?),?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,tenant,id,run,ref.binding().toString(),ref.revision(),ref.payloadHash(),Objects.requireNonNullElse(ref.district(),b.city()),
-                ref.fromMs(),ref.untilMs(),ref.transactionMs(),ref.orders(),hash,sealed,decision.state(),decision.reason(),version);
+                ref.fromMs(),ref.untilMs(),ref.transactionMs(),ref.orders(),hash,sealed,decision.state(),decision.reason(),version,ref.branch());
         var params=new ArrayList<Object[]>();
         for(var hit:decision.hits())params.add(new Object[]{tenant,id,hit.store(),version,hit.revision(),params.size()+1,
                 String.join(",",hit.evidence()),hit.meters(),index.phoneVersions().get(hit.store())});
