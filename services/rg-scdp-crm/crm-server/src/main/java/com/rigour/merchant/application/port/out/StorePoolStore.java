@@ -2,6 +2,7 @@ package com.rigour.merchant.application.port.out;
 
 import com.rigour.merchant.application.service.LeadMapCheck;
 import com.rigour.merchant.api.v1.model.NearbyModels;
+import com.rigour.merchant.api.v1.model.PunchStoreReferences;
 
 import com.rigour.merchant.api.v1.model.StoreModels.*;
 import com.rigour.merchant.application.service.StoreScope;
@@ -10,6 +11,10 @@ import java.util.List;
 import java.util.Set;
 
 public interface StorePoolStore {
+    record AddressCandidate(String name,String address,java.math.BigDecimal longitude,
+                            java.math.BigDecimal latitude,String system) {}
+    List<AddressCandidate> punchCandidates(java.util.Map<String,StoreScope> scopes, PunchStoreReferences.Point point);
+
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy currentPolicy(String tenant);
     List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> policyHistory(String tenant);
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy publishPolicy(StoreScope scope, com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command);

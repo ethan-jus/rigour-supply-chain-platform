@@ -184,6 +184,36 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     @Autowired private com.rigour.sales.application.service.SalesFieldworkReviewService reviews;
     @Autowired private com.rigour.sales.application.port.out.SalesFieldworkEvidenceRepository deviceEvidence;
 
+    @Autowired private com.rigour.sales.application.port.out.PunchAddressHistory addressHistory;
+
+    @Test void reverseAddressHistoryIsBoundToTheEmployeePointAndActualPunch() {
+        var day = UUID.randomUUID();
+        var punch = UUID.randomUUID();
+        var at = Instant.parse("2026-12-22T03:20:00Z");
+        var x = new BigDecimal("120.1000001");
+        var y = new BigDecimal("30.2345678");
+        punchStore.insertWorkDay(day,tenantId,employeeId,profileId,java.time.LocalDate.of(2026,12,22),"Asia/Shanghai",policyVersionId,at);
+        punchStore.insertPunchEvent(punch,tenantId,day,"CHECK_IN",punch.toString(),at,at,x,y,BigDecimal.TEN,null,"ONLINE",policyVersionId,false,null);
+        var point = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
+                "CHECK_IN",at,at,x,y,BigDecimal.TEN,"VALID",null,punch,false,false);
+        addressHistory.remember(tenantId, UUID.randomUUID(),point,"错误员工");
+        assertThat(addressHistory.previous(tenantId,profileId,point)).isEmpty();
+        addressHistory.remember(tenantId,profileId,point,"实际解析结果");
+        addressHistory.remember(tenantId,profileId,point,"重复响应");
+        assertThat(addressHistory.previous(tenantId,profileId,point)).contains("实际解析结果");
+        assertThat(addressHistory.previous(UUID.randomUUID(),profileId,point)).isEmpty();
+        assertThat(addressHistory.previous(tenantId,UUID.randomUUID(),point)).isEmpty();
+        var other = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
+                "CHECK_OUT",at,at.plusSeconds(60),x,y,BigDecimal.TEN,"VALID",null,UUID.randomUUID(),false,false);
+        assertThat(addressHistory.previous(tenantId,profileId,other)).contains("实际解析结果");
+        var neighbor = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
+                "CHECK_OUT",at,at.plusSeconds(60),new BigDecimal("120.1000002"),y,BigDecimal.TEN,"VALID",null,UUID.randomUUID(),false,false);
+        assertThat(addressHistory.previous(tenantId,profileId,neighbor)).isEmpty();
+        var prior = new com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackPunchView(
+                "CHECK_OUT",at,at.minusSeconds(60),x,y,BigDecimal.TEN,"VALID",null,UUID.randomUUID(),false,false);
+        assertThat(addressHistory.previous(tenantId,profileId,prior)).isEmpty();
+    }
+
     private UUID observe(UUID employee, UUID profile, String instance, Instant at) {
         UUID day=UUID.randomUUID(), punch=UUID.randomUUID();
         var date=at.atZone(java.time.ZoneId.of("Asia/Shanghai")).minusHours(4).toLocalDate();

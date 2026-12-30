@@ -2,6 +2,7 @@ package com.rigour.merchant.infrastructure.persistence.repository;
 
 import com.rigour.merchant.application.service.LeadMapCheck;
 import com.rigour.merchant.api.v1.model.NearbyModels;
+import com.rigour.merchant.api.v1.model.PunchStoreReferences;
 
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.rigour.merchant.api.v1.model.StoreModels.*;
@@ -282,6 +283,44 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var items=nearby.hits().stream().filter(h->byId.containsKey(h.id())).map(h->new NearbyModels.Item<>(byId.get(h.id()),h.meters(),h.longitude(),h.latitude(),h.coordinateSystem())).toList();
         return new NearbyModels.Page<>(total,items,nearby.nextCursor(),origin);
     }
+    @Override
+    public List<AddressCandidate> punchCandidates(Map<String,StoreScope> scopes, PunchStoreReferences.Point point) {
+        if (scopes.isEmpty() || !point.eligible()) return List.of();
+        var visibility = new StringJoiner(" OR ");
+        var args = new ArrayList<Object>();
+        double x = point.longitude().doubleValue(), y = point.latitude().doubleValue();
+        // 只取索引窗口内的候选，WGS84 原点预留转换余量，最终按同一坐标系精算。
+        double dx = 0.001 / Math.max(0.000001, Math.cos(Math.toRadians(Math.min(90, Math.abs(y) + 0.001))));
+        args.addAll(List.of(scopes.values().iterator().next().access().tenantId(), Timestamp.from(point.receivedAt()),
+                x-dx,x+dx,y-0.001,y+0.001,x-dx-0.02,x+dx+0.02,y-0.021,y+0.021));
+        scopes.forEach((view,scope)->{
+            var visible = filter(scope,new Query(view,null,null,null,null,null,null,null,null,null,null,1),false);
+            String active = ("MINE".equals(view) || "TEAM".equals(view)) ? """
+                    AND EXISTS (SELECT 1 FROM crm_store_ownership o WHERE o.tenant_id=q.tenant_id
+                        AND o.id=q.current_ownership_id AND o.store_id=q.store_id AND o.ended_at IS NULL
+                        AND o.started_at<=UTC_TIMESTAMP(6) AND (o.hold_reason IS NOT NULL OR
+                         (o.deadline_at>UTC_TIMESTAMP(6) AND q.deadline_at>UTC_TIMESTAMP(6))))
+                    """ : "";
+            visibility.add("(" + visible.sql() + " " + active + ")");
+            args.addAll(visible.args());
+        });
+        var candidates = jdbc.query("""
+                SELECT s.name,s.address,s.longitude,s.latitude,s.coordinate_system
+                FROM crm_store_master s FORCE INDEX(ix_store_map_coordinates)
+                STRAIGHT_JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
+                WHERE s.tenant_id=? AND s.created_at<=?
+                  AND ((s.coordinate_system='GCJ02' AND s.longitude BETWEEN ? AND ? AND s.latitude BETWEEN ? AND ?)
+                    OR (s.coordinate_system='WGS84' AND s.longitude BETWEEN ? AND ? AND s.latitude BETWEEN ? AND ?))
+                  AND s.record_status='ACTIVE' AND q.record_status='ACTIVE'
+                  AND s.business_status IN ('OPEN','UNKNOWN') AND q.business_status IN ('OPEN','UNKNOWN')
+                  AND TRIM(s.name)<>'' AND TRIM(s.address)<>'' AND (s.longitude<>0 OR s.latitude<>0)
+                  AND (""" + visibility + ") LIMIT 257",
+                (rs,n)->new AddressCandidate(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getBigDecimal(4),rs.getString(5)),
+                args.toArray());
+        // 候选被截断时不能无依据地选一家。
+        return candidates.size() > 256 ? List.of() : candidates;
+    }
+
     private static final String LOCATED="s.longitude BETWEEN -180 AND 180 AND s.latitude BETWEEN -90 AND 90 AND s.coordinate_system IN ('GCJ02','WGS84')";
     private record MapStats(long total,long located,MapBounds bounds) {}
 
@@ -970,12 +1009,13 @@ public class JdbcStorePoolStore implements StorePoolStore {
         }
         if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
         validateSign(sign, !removePhoto && (photo != null || old.get("storefront_photo_request_id") != null));
-        // 旧端未识别待核验标记时，不允许原坐标在重提中静默变成已核验。
-        if (Boolean.TRUE.equals(old.get("location_pending")) && !c.locationPending()
-                && ((java.math.BigDecimal)old.get("proposed_longitude")).compareTo(c.longitude()) == 0
-                && ((java.math.BigDecimal)old.get("proposed_latitude")).compareTo(c.latitude()) == 0
-                && c.amapPoiId() == null && map.match() == null)
-            throw new StateConflictException("原地点尚未核验，请重新选点或保留待核验标记");
+        // 已进入地点人工核验流程的退回单，旧端即便丢弃标记，重提也不得变成自动建店。
+        if (!c.locationPending() && jdbc.queryForObject(
+                "SELECT location_pending FROM crm_store_lead WHERE tenant_id=? AND id=?",
+                Boolean.class,scope.access().tenantId(),id)) {
+            c = new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),
+                    c.publicPhone(),c.storeTypeCode(),c.coordinateSystem(),null,true);
+        }
         pendingDuplicate(scope,c.areaCode(),c.name(),c.address(),id);
         jdbc.update("UPDATE crm_store_lead SET location_pending=?,proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,duplicate_store_id=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.locationPending(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
         savePhoto(scope,id,c.requestId(),photo);

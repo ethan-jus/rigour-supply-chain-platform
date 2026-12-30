@@ -1,6 +1,8 @@
 package com.rigour.merchant.infrastructure.persistence.repository;
 
 import com.rigour.merchant.application.port.out.StorePoiClient;
+import com.rigour.merchant.api.v1.model.PunchStoreReferences;
+import com.rigour.merchant.application.port.out.StorePoolStore.AddressCandidate;
 import com.rigour.merchant.application.service.LeadMapCheck;
 import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.application.port.out.StoreReferenceClient;
@@ -34,6 +36,7 @@ import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Supplier;
@@ -482,6 +485,94 @@ class JdbcStorePoolStoreTest {
         var stale=scope("crm:pool:public-read","1",List.of(new StoreAccessView.Grant("SELF",List.of(),false,false,List.of(new StoreAccessView.Area("OLD","330100")))),false,List.of(),Map.of());
         assertThat(stale.context().areas()).isEmpty();
     }
+    private PunchStoreReferences.Point punchAt(Instant when) {
+        return new PunchStoreReferences.Point(UUID.randomUUID(), new BigDecimal("120.1234567"),
+                new BigDecimal("30.1234567"), BigDecimal.TEN, when);
+    }
+
+    @Test void punchReferencesCombineOnlyVisiblePublicAndOwnStoresWithinTenantAndArea() {
+        create("330105","可见公海");
+        create("330203","异地公海");
+        String mine=create("330105","本人私海"), other=create("330105","他人私海");
+        claim(mine,hangzhou("crm:pool:claim","2"));
+        claim(other,hangzhou("crm:pool:claim","3"));
+        var point=punchAt(Instant.now().plusSeconds(60));
+        var pub=hangzhou("crm:pool:public-read","2");
+        var own=hangzhou("crm:pool:private-read","2");
+        assertThat(store.punchCandidates(Map.of("PUBLIC",pub),point))
+                .extracting(AddressCandidate::name).containsExactly("可见公海");
+        assertThat(store.punchCandidates(Map.of("MINE",own),point))
+                .extracting(AddressCandidate::name).containsExactly("本人私海");
+        assertThat(store.punchCandidates(Map.of("PUBLIC",pub,"MINE",own),point))
+                .extracting(AddressCandidate::name).containsExactlyInAnyOrder("可见公海","本人私海");
+        var limited=scope("crm:store:library-read","2",List.of(nationalGrant()),true,
+                List.of(new StoreAccessView.Area(VERSION,"330100")),Map.of());
+        assertThat(store.punchCandidates(Map.of("ALL",limited),point)).extracting(AddressCandidate::name)
+                .containsExactlyInAnyOrder("可见公海","本人私海","他人私海");
+        tenant=UUID.randomUUID().toString();
+        assertThat(store.punchCandidates(Map.of("ALL",national("crm:store:library-read","2")),point)).isEmpty();
+    }
+
+    @Test void punchReferencesCheckLivePrivateOwnershipForBothPersonalAndTeamViews() {
+        String id=create("330105","归属变更门店");
+        claim(id,hangzhou("crm:pool:claim","2"));
+        var mine=Map.of("MINE",hangzhou("crm:pool:private-read","2"));
+        var team=Map.of("TEAM",national("crm:pool:team-read","4"));
+        var library=Map.of("ALL",national("crm:store:library-read","4"));
+        var point=punchAt(Instant.now().plusSeconds(60));
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).hasSize(1);
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?",tenant,id);
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).isEmpty();
+        jdbc.update("UPDATE crm_store_summary SET deadline_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?",tenant,id);
+        jdbc.update("UPDATE crm_store_ownership SET deadline_at=UTC_TIMESTAMP(6)-INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?",tenant,id);
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).isEmpty();
+        assertThat(store.punchCandidates(library,point)).hasSize(1);
+        jdbc.update("UPDATE crm_store_ownership SET hold_reason='PENDING_REVIEW' WHERE tenant_id=? AND store_id=?",tenant,id);
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).hasSize(1);
+        jdbc.update("UPDATE crm_store_ownership SET started_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?",tenant,id);
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).isEmpty();
+        jdbc.update("""
+                UPDATE crm_store_ownership SET started_at=UTC_TIMESTAMP(6)-INTERVAL 2 HOUR,
+                    ended_at=UTC_TIMESTAMP(6),end_reason='RELEASED',hold_reason=NULL,
+                    deadline_at=UTC_TIMESTAMP(6)+INTERVAL 1 HOUR WHERE tenant_id=? AND store_id=?
+                """,tenant,id);
+        for (var view:List.of(mine,team)) assertThat(store.punchCandidates(view,point)).isEmpty();
+    }
+
+    @Test void punchReferencesRejectFutureArchivedClosedAndStaleAreaRecordsEvenForTheLibrary() {
+        var views=Map.of("ALL",national("crm:store:library-read","1"));
+        String id=create("330105","状态核验门店");
+        Instant created=Instant.parse("2026-12-01T05:00:00Z");
+        jdbc.update("UPDATE crm_store_master SET created_at=? WHERE tenant_id=? AND id=?",java.sql.Timestamp.from(created),tenant,id);
+        assertThat(store.punchCandidates(views,punchAt(created.minusSeconds(1)))).isEmpty();
+        var point=punchAt(created);
+        assertThat(store.punchCandidates(views,point)).hasSize(1);
+        jdbc.update("UPDATE crm_store_master SET record_status='SUSPENDED' WHERE tenant_id=? AND id=?",tenant,id);
+        assertThat(store.punchCandidates(views,point)).isEmpty();
+        jdbc.update("UPDATE crm_store_master SET record_status='ACTIVE',business_status='TEMP_CLOSED' WHERE tenant_id=? AND id=?",tenant,id);
+        assertThat(store.punchCandidates(views,point)).isEmpty();
+        jdbc.update("UPDATE crm_store_master SET business_status='OPEN' WHERE tenant_id=? AND id=?",tenant,id);
+        jdbc.update("UPDATE crm_store_summary SET business_status='CLOSED' WHERE tenant_id=? AND store_id=?",tenant,id);
+        assertThat(store.punchCandidates(views,point)).isEmpty();
+        jdbc.update("UPDATE crm_store_summary SET business_status='OPEN',admin_area_version='OLD' WHERE tenant_id=? AND store_id=?",tenant,id);
+        assertThat(store.punchCandidates(views,point)).isEmpty();
+    }
+
+    @Test void punchSearchKeepsRawGpsWithinConversionMarginButDoesNotExpandTheMapCoordinateWindow() {
+        String gps=create("110101","原始定位店");
+        create("110101","地图坐标店");
+        jdbc.update("UPDATE crm_store_master SET longitude=116.397128,latitude=39.916527 WHERE tenant_id=?",tenant);
+        jdbc.update("UPDATE crm_store_master SET coordinate_system='WGS84' WHERE tenant_id=? AND id=?",tenant,gps);
+        var point=new PunchStoreReferences.Point(UUID.randomUUID(),new BigDecimal("116.403372"),
+                new BigDecimal("39.917931"),BigDecimal.TEN,Instant.now().plusSeconds(60));
+        var views=Map.of("PUBLIC",national("crm:pool:public-read","2"));
+        assertThat(store.punchCandidates(views,point)).singleElement().satisfies(c -> {
+            assertThat(c.name()).isEqualTo("原始定位店");
+            assertThat(c.system()).isEqualTo("WGS84");
+            assertThat(c.longitude()).isEqualByComparingTo("116.397128");
+        });
+    }
+
     @Test void mapCountsEveryStoreBeyondListPaginationAndDrillsIntoCoincidentStores(){
         for(int i=0;i<105;i++)create("330105","重合门店"+i);
         var scope=national("crm:pool:public-read","1");
@@ -1253,5 +1344,13 @@ class JdbcStorePoolStoreTest {
         var changed = new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),
                 null,c.storeTypeCode(),c.coordinateSystem());
         assertThatThrownBy(()->inTx(()->submitRecognized(author,changed))).isInstanceOf(StateConflictException.class);
+        var rejected=inTx(()->store.review(national("crm:lead:review","1"),lead.id(),
+                new Review(UUID.randomUUID().toString(),lead.revision(),false,"请核实门牌")));
+        var legacy=new LeadCommand(UUID.randomUUID().toString(),c.name(),"测试路289号",c.areaCode(),
+                c.longitude(),c.latitude(),null,c.storeTypeCode(),c.coordinateSystem());
+        var second=inTx(()->resubmitRecognized(author,lead.id(),new Resubmit(rejected.revision(),legacy)));
+        assertThat(second.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(second.locationPending()).isTrue();
+        assertThat(second.resultStoreId()).isNull();
     }
 }

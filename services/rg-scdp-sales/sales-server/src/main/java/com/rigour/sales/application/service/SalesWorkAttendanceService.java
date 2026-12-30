@@ -653,11 +653,24 @@ public class SalesWorkAttendanceService {
         return caller;
     }
 
-    List<TrackPunchView> managementPunches(UUID profile, LocalDate date) {
-        var caller = requireManagedLocation(profile);
-        var day = repository.findWorkDay(caller.tenantId(), profile, date)
+    record AuthorizedPunches(UUID tenant, UUID profile, List<TrackPunchView> punches) {}
+
+    AuthorizedPunches ownPunches(LocalDate date) {
+        var caller = requireCaller("sales:track:own:read");
+        var profile = contextService.resolveIdentity(caller,clock.instant()).profile().id();
+        return authorizedPunches(caller.tenantId(),profile,date);
+    }
+
+    AuthorizedPunches managementPunches(UUID profile, LocalDate date) {
+        if (profile == null) throw badRequest("销售人员不能为空");
+        return authorizedPunches(requireManagedLocation(profile).tenantId(),profile,date);
+    }
+
+    private AuthorizedPunches authorizedPunches(UUID tenant, UUID profile, LocalDate date) {
+        if (date == null) throw badRequest("业务日期不能为空");
+        var day = repository.findWorkDay(tenant,profile,date)
                 .orElseThrow(() -> new BusinessException(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
-        return punchViews(caller.tenantId(), day.id());
+        return new AuthorizedPunches(tenant,profile,punchViews(tenant,day.id()));
     }
 
     public SalesWorkManagementService.EvidenceContent punchPhoto(UUID profile, UUID punchId) {
