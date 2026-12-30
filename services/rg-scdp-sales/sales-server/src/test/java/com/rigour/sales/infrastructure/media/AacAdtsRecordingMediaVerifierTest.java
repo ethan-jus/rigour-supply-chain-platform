@@ -172,6 +172,41 @@ class AacAdtsRecordingMediaVerifierTest {
     }
 
     @Test
+    void shortPhoneMuxerRoundingPreservesAllDecodedPacketsAndCreditsOnlyShorterTime() throws Exception {
+        // Reproduce the four observed timing pairs with the existing synthetic 16 kHz AAC fixture.
+        for (int[] example : new int[][]{{15,920},{14,920},{7,480},{13,800}}) {
+            int packets = example[0], containerMs = example[1];
+            var precise = verifier.verify("audio/aac", shortPhoneClip(packets, packets * 64));
+            var rounded = verifier.verify("audio/aac", shortPhoneClip(packets, containerMs));
+            assertThat(precise.status()).isEqualTo("VERIFIED");
+            assertThat(rounded.status()).as("%s packets, %s ms", packets, containerMs).isEqualTo("VERIFIED");
+            assertThat(rounded.observedDurationMs()).isEqualTo(Math.min(containerMs, packets * 64));
+            assertThat(rounded.decodedContentHash()).isEqualTo(precise.decodedContentHash());
+        }
+        for (int[] outside : new int[][]{{7,489},{7,407},{4,288}}) {
+            assertThat(verifier.verify("audio/aac", shortPhoneClip(outside[0],outside[1])).reason())
+                    .isEqualTo("AAC_DECODE_DURATION_MISMATCH");
+        }
+    }
+
+    private static byte[] shortPhoneClip(int packets, int containerMs) throws Exception {
+        try (var input = AacAdtsRecordingMediaVerifierTest.class.getResourceAsStream("/media/short-clock-drift.m4a")) {
+            byte[] bytes = input.readAllBytes();
+            var buf = ByteBuffer.wrap(bytes);
+            int stts = indexOf(bytes, ascii("stts"));
+            // Spread the clock discrepancy across all packets, leaving the AAC data untouched.
+            int ticks = containerMs * 16;
+            buf.putInt(stts + 12, packets - 1);
+            buf.putInt(stts + 16, ticks / packets);
+            buf.putInt(stts + 24, ticks / packets + ticks % packets);
+            buf.putInt(indexOf(bytes, ascii("mdhd")) + 20, ticks);
+            buf.putInt(indexOf(bytes, ascii("stsc")) + 16, packets);
+            buf.putInt(indexOf(bytes, ascii("stsz")) + 12, packets);
+            return bytes;
+        }
+    }
+
+    @Test
     void rejectsDurationMismatchWhenMoreThanOneSampleIsShortened() {
         var result = verifier.verify("audio/m4a", RecordingMediaSamples.m4aWithShortTail(1, 2));
 

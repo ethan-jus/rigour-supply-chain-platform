@@ -303,10 +303,13 @@ public class AacAdtsRecordingMediaVerifier implements RecordingMediaVerifier {
                 return decoded.verified(structuralDurationMs, "audio/m4a");
             }
             // Device muxers stamp presentation time independently from AAC's fixed packet clock.
-            // Short mobile clips can differ by 32–40 ms even with every packet decoded.
-            // Keep the one-packet ceiling and the 1% rule for sub-second and longer recordings.
+            // 16 kHz AAC-LC phone clips can have 64 ms audio packets but a 40 ms container clock.
+            // For sub-second clips limit the discrepancy to one clock tick, one packet AND 10%.
+            // This branch is reached only after every declared packet decoded successfully.
             long confirmedMs = Math.min(decodedDurationMs, structuralDurationMs);
-            long toleranceMs = confirmedMs < 1000 ? confirmedMs / 100 : Math.max(40L, confirmedMs / 100);
+            boolean shortPhoneClip = confirmedMs < 1000 && decodedDurationMs == declaredFrames * 64L;
+            long toleranceMs = shortPhoneClip ? Math.min(40L, confirmedMs / 10)
+                    : confirmedMs < 1000 ? confirmedMs / 100 : Math.max(40L, confirmedMs / 100);
             long clockDifference = Math.abs(decodedDurationMs - structuralDurationMs);
             if (timing.sampleCount() == declaredFrames && clockDifference <= toleranceMs
                     && clockDifference * declaredFrames <= decodedDurationMs) {
