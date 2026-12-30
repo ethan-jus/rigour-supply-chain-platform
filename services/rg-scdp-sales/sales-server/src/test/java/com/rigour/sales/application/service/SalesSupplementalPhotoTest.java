@@ -34,6 +34,26 @@ class SalesSupplementalPhotoTest {
         assertThatThrownBy(()->check(Instant.parse("2026-12-16T16:00:00Z"),BigDecimal.ONE,10)).hasMessageContaining("当天");
         assertThat(visit.checkedOutAt()).isEqualTo(end);
     }
+    @Test void returningToTheOriginalStoreAfterAutomaticCheckoutAllowsAnUnsubmittedVisitOnly() {
+        var arrival = Instant.parse("2026-12-30T07:35:09Z");
+        var departed = Instant.parse("2026-12-30T08:22:57Z");
+        var attempt = Instant.parse("2026-12-30T08:38:00Z");
+        when(visit.checkedInAt()).thenReturn(arrival);
+        when(visit.checkedOutAt()).thenReturn(departed);
+        when(visit.submittedAt()).thenReturn(departed);
+        when(policy.checkInRadiusMeters()).thenReturn(200);
+        when(policy.captureRules()).thenReturn(new CaptureRules(true,100,true,false,false,true,200));
+        var received = attempt.plusSeconds(5);
+        assertThatThrownBy(() -> SalesWorkEvidenceService.validateCaptureTime(visit,attempt,received,
+                "APP_CAMERA",policy,BigDecimal.valueOf(783),BigDecimal.valueOf(4.05))).hasMessageContaining("门店范围");
+        SalesWorkEvidenceService.validateCaptureTime(visit,attempt,received,"APP_CAMERA",policy,
+                BigDecimal.valueOf(200),BigDecimal.TEN);
+        assertThat(visit.checkedOutAt()).isEqualTo(departed);
+        when(visit.status()).thenReturn("CANCELLED");
+        assertThatThrownBy(() -> SalesWorkEvidenceService.validateCaptureTime(visit,attempt,received,
+                "APP_CAMERA",policy,BigDecimal.TEN,BigDecimal.TEN)).hasMessageContaining("不能补拍");
+    }
+
     @Test void requiresOpenResultAndAccurateOnSitePhoto() {
         Instant at=end.plusSeconds(61);
         assertThatThrownBy(()->check(at,null,10)).isInstanceOf(BusinessException.class);
