@@ -6,6 +6,7 @@ import com.rigour.sales.temporarycheckin.TemporaryCheckinRiskModels.*;
 import com.rigour.sales.temporarycheckin.TemporaryCheckinRiskRepository.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -23,8 +24,10 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /** 设备、原文件关联与证据版本复核；全授权历史和当前筛选分开，任何线索均不判定实际操作者。 */
@@ -36,12 +39,34 @@ public class TemporaryCheckinRiskService {
     private final UUID tenant;
     private final Clock clock;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate registryTransactions;
     public TemporaryCheckinRiskService(TemporaryCheckinRiskRepository repository,TemporaryCheckinProperties properties,
             Clock clock,PlatformTransactionManager manager) {
         this.repository=repository;this.tenant=properties.requireTenantId();this.clock=clock;
         this.transactions=new TransactionTemplate(manager);
+        this.registryTransactions=new TransactionTemplate(manager);
+        this.registryTransactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.registryTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
-    public void ensureRegistry() {repository.ensureRegistry(tenant,clock.instant());}
+    public void ensureRegistry() {
+        // INSERT SELECT 在 RR 下会锁住来源行；仅编号补登记使用独立 RC 事务，避免并发后台读取耦合销售写入。
+        for(int attempt=1;attempt<=3;attempt++) {
+            try {
+                registryTransactions.executeWithoutResult(tx->repository.ensureRegistry(tenant,clock.instant()));
+                return;
+            } catch(DataAccessException failure) {
+                if(attempt==3||!isRegistryDeadlock(failure))throw failure;
+                // execute 已回滚本次事务；短暂退避后必须从一个新事务重试两张登记表。
+                try {Thread.sleep(50L*attempt);}
+                catch(InterruptedException interrupted) {Thread.currentThread().interrupt();throw failure;}
+            }
+        }
+    }
+    private static boolean isRegistryDeadlock(DataAccessException failure) {
+        for(Throwable cause=failure;cause!=null;cause=cause.getCause())
+            if(cause instanceof SQLException sql&&sql.getErrorCode()==1213&&"40001".equals(sql.getSQLState()))return true;
+        return false;
+    }
 
     /** 控制器已补登记；可供既有 Workbook 的只读事务复用，不执行写入。 */
     public BatchSummary summariesPrepared(AdminScope scope,List<UUID> ids,LocalDate from,LocalDate to,String city,UUID salespersonId) {
