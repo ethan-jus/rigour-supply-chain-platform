@@ -18,6 +18,10 @@ public class SalesDashboardRepositoryTest {
     JdbcTemplate jdbc;
     JdbcSalesDashboardStore store;
 
+    public static byte[] unhex(String key) {
+        return key == null ? null : java.util.HexFormat.of().parseHex(key);
+    }
+
     public static String dateFormat(Timestamp date, String format) {
         return date.toInstant().atZone(ZoneOffset.UTC)
                 .format(
@@ -35,6 +39,9 @@ public class SalesDashboardRepositoryTest {
                         "sa",
                         "");
         jdbc = new JdbcTemplate(ds);
+        jdbc.execute("CREATE ALIAS IF NOT EXISTS UNHEX FOR '" + getClass().getName() + ".unhex'");
+        jdbc.execute("CREATE TABLE bi_cash_application(tenant_id VARCHAR,id BIGINT,cash_key VARCHAR,verified INT)");
+        jdbc.execute("CREATE TABLE bi_cash_receipt(tenant_id VARCHAR,id VARBINARY,cash_at TIMESTAMP,verified INT)");
         var targets = org.mockito.Mockito.mock(HrDashboardTargets.class);
         org.mockito.Mockito.when(targets.values("T","2026-01","2026-12")).thenReturn(List.of(
             new com.rigour.hr.api.v1.model.TargetSettingsModels.Target("2026-08","SALES_OWNER","S1","Sales1","SALES_AMOUNT",new BigDecimal("123"),1),
@@ -131,6 +138,16 @@ public class SalesDashboardRepositoryTest {
                 null,
                 null,
                 null);
+    }
+
+    @Test
+    void cashDateTakesPriorityOverRecordTimeForRankingAndSelectedSummary() {
+        jdbc.update("INSERT INTO bi_cash_application VALUES('T',3,'AB',1),('OTHER',3,'AB',0)");
+        jdbc.update("INSERT INTO bi_cash_receipt VALUES('T',X'AB','2026-08-30 03:00:00',1),('OTHER',X'AB','2026-09-05',0)");
+        var data = store.query("T", filter("S1"));
+        assertThat(data.people().getFirst().receipts()).isEqualByComparingTo("90");
+        assertThat(data.dailyReceipts()).hasSize(3);
+        assertThat(store.summary("T",filter(null),List.of("S1")).receipts()).isEqualByComparingTo("90");
     }
 
     @Test

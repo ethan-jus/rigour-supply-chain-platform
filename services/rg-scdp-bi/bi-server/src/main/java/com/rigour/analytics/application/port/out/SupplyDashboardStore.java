@@ -146,7 +146,10 @@ public interface SupplyDashboardStore {
             List<TargetCompletionItem> cityTargetCompletions,
             List<DataFreshness> freshness) {}
 
-    record CityReceiptDay(String day, String regionCode, String regionName, BigDecimal receiptAmount) {}
+    record CityReceiptDay(String day, String regionCode, String regionName,
+                          BigDecimal receiptAmount, BigDecimal confirmedAmount) {}
+
+    default BigDecimal settledPerformance(String tenantId, SupplyDashboardFilter filter) { return null; }
 
     record BoardOverviewData(
             SalesSummary sales,

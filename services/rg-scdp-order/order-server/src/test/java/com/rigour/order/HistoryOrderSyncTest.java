@@ -1677,6 +1677,15 @@ class HistoryOrderSyncTest {
             assertThat(store.receipt(tenant,receipt).state()).isEqualTo("CONFIRMED".equals(status)?"SYNCED":"SOURCE_CHANGED_REVIEW");
         }
         assertThat(paid(1)).isEqualByComparingTo("135");
+        var saved = db.queryForMap("SELECT pending_payload,pending_checksum,revision FROM order_sync_receipt WHERE receipt_no='R1'");
+        assertThat(saved.get("pending_checksum")).isEqualTo("again");
+        assertThat(saved.get("pending_payload").toString()).contains("CANCELLED");
+        for (String status : List.of("CANCELLED", "CONFIRMED")) {
+            var replay = new Receipt(connector, "R1", "D1", 1L, BigDecimal.valueOf(545), paidAt, status, paidAt, "again");
+            assertThat(store.receipt(tenant, replay).state()).isEqualTo("SOURCE_CHANGED_REVIEW");
+        }
+        assertThat(db.queryForMap("SELECT pending_payload,pending_checksum,revision FROM order_sync_receipt WHERE receipt_no='R1'")).isEqualTo(saved);
+        assertThat(paid(1)).isEqualByComparingTo("135");
     }
 
     @Test

@@ -236,6 +236,13 @@ class SupplyDashboardQueryServiceTest {
             var view = service.overview(NOW.minusSeconds(86400), NOW, "CQ", null, null, null, null, projection);
             assertThat(view.metrics()).filteredOn(card -> card.metricCode().equals("receipt_amount"))
                     .singleElement().satisfies(card -> assertThat(card.value()).isEqualByComparingTo("22794.74"));
+            if (projection == OverviewProjection.CITY)
+                assertThat(view.metrics()).filteredOn(card -> card.metricCode().equals("settled_performance_amount"))
+                        .singleElement().satisfies(card -> assertThat(card.value()).isEqualByComparingTo("10073.58"));
+            assertThat(view.metrics()).filteredOn(card -> card.metricCode().equals("receipt_confirmed_amount"))
+                    .singleElement().satisfies(card -> assertThat(card.value()).isEqualByComparingTo("22572.44"));
+            assertThat(view.metrics()).filteredOn(card -> card.metricCode().equals("receipt_pending_amount"))
+                    .singleElement().satisfies(card -> assertThat(card.value()).isEqualByComparingTo("222.30"));
             assertThat(view.collectionTrend()).singleElement().satisfies(day ->
                     assertThat(day.value()).isEqualByComparingTo("22794.74"));
         }
@@ -770,9 +777,14 @@ class SupplyDashboardQueryServiceTest {
         }
 
         @Override
+        public BigDecimal settledPerformance(String tenantId, SupplyDashboardFilter filter) {
+            return new BigDecimal("10073.58");
+        }
+
+        @Override
         public List<CityReceiptDay> operatingReceiptDays(String tenantId, SupplyDashboardFilter filter) {
-            return List.of(new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("22572.44")),
-                    new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("222.30")));
+            return List.of(new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("22572.44"), new BigDecimal("22572.44")),
+                    new CityReceiptDay("2026-08-25", "CQ", "重庆", new BigDecimal("222.30"), BigDecimal.ZERO));
         }
 
         int peopleSnapshotCalls;

@@ -13,6 +13,25 @@ import org.springframework.web.client.RestClient;
 
 class HttpHrEmployeeDisplayClientTest {
     @Test
+    void onlyPostDepartureReceiptsUseTheLastUnambiguousAssignment() {
+        var leave = java.time.Instant.parse("2026-11-10T00:00:00Z");
+        var paid = leave.plusSeconds(864000);
+        Map<String,Object> early = Map.of("id", 1, "departmentId", 10, "departmentName", "苏州",
+                "effectiveFrom", "2026-01-01T00:00:00Z", "effectiveTo", "2026-10-01T00:00:00Z");
+        Map<String,Object> last = Map.of("id", 2, "departmentId", 11, "departmentName", "杭州",
+                "effectiveFrom", "2026-10-01T00:00:00Z", "effectiveTo", "2026-11-15T00:00:00Z");
+        var rows = java.util.List.of(last, early);
+        var after = HttpHrEmployeeDisplayClient.selectAssignment(rows, paid, leave);
+        assertThat(after.departmentId()).isEqualTo(11);
+        assertThat(after.beforeDeparture()).isTrue();
+        assertThat(HttpHrEmployeeDisplayClient.selectAssignment(rows, paid, null)).isNull();
+        assertThat(HttpHrEmployeeDisplayClient.selectAssignment(rows, java.time.Instant.parse("2026-09-01T00:00:00Z"), leave).departmentId()).isEqualTo(10);
+        assertThat(HttpHrEmployeeDisplayClient.selectAssignment(rows, paid, paid)).isEqualTo(after);
+        assertThat(HttpHrEmployeeDisplayClient.selectAssignment(java.util.List.of(last, last), paid, leave)).isNull();
+        assertThat(HttpHrEmployeeDisplayClient.selectAssignment(java.util.List.of(), paid, leave)).isNull();
+    }
+
+    @Test
     void batchesHistoricalNamesWithoutDroppingFormerStaffOrTruncatingAfterFirstPage() {
         var builder = RestClient.builder();
         var server = MockRestServiceServer.bindTo(builder).build();

@@ -130,7 +130,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     public OrderRegisterPage<OrderRegisterOrderView> orders(
             String tenantId, int begin, int step, OrderCriteria criteria) {
         if (RegisterPage.snapshot()!=null) return loadOrders(tenantId,begin,step,criteria,false);
-        return queryCache.read(tenantId, RegisterPage.cacheKey("orders"), java.util.Arrays.asList(begin, step, criteria), 15,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("orders-receipt-v2"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadOrders(tenantId, begin, step, criteria, false));
     }
 
@@ -141,14 +141,14 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         filterSettlements(where, settlements, criteria.settledFrom(), criteria.settledTo(), criteria.settlementMethodCode());
         if (invoiceLookup) eq(where, "o.order_no", criteria.orderNo());
         var batch = invoiceLookup ? null : exportBatch(where, "o.id", begin, step, () ->
-                        "SELECT o.id,o.id FROM order_sales_order o "
-                                + (criteria.hasDiscount()!=null || orderOrderBy(criteria).contains("ol.") ? ORDER_ORIGINAL_JOIN : "")
+                        "SELECT o.id,o.id FROM order_sales_order o " + where.receiptJoin
+                                + (criteria.hasDiscount()!=null || orderOrderBy(criteria, where).contains("ol.") ? ORDER_ORIGINAL_JOIN : "")
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + " WHERE "
                                 + where.sql()
-                                + orderOrderBy(criteria));
+                                + orderOrderBy(criteria, where));
         java.util.function.Supplier<Long> countRows = () -> jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM order_sales_order o "
+                        "SELECT COUNT(*) FROM order_sales_order o " + where.receiptJoin
                                 + ORDER_ORIGINAL_JOIN
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + " WHERE "
@@ -158,7 +158,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         where.args().toArray());
         long total = invoiceLookup ? 0 :
                 batch != null ? batch.total() :
-                queryCache.read(tenantId, RegisterPage.cacheKey("loadOrders-count"), criteria, 30, new TypeReference<Long>() {}, countRows);
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadOrders-count-receipt-v2"), criteria, 30, new TypeReference<Long>() {}, countRows);
         var items =
                 jdbc.query(
                         "SELECT o.remark AS sync_remark," + SYNC_PROTECTIONS + " AS sync_protections,o.id,o.order_no,m.internal_order_no,m.state AS mapping_state,"
@@ -177,8 +177,8 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " o.order_date,o.shipment_time,o.created_by,o.created_time,"
                                 + " o.updated_by,o.updated_time,o.synced_by,o.synced_at,o.revision,"
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at, "
-                                + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
-                                + " FROM order_sales_order o "
+                                + where.paymentTime() + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
+                                + " FROM order_sales_order o " + where.receiptJoin
                                 + (batch == null ? ORDER_ORIGINAL_JOIN : batch.restrict(ORDER_ORIGINAL_JOIN))
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + " LEFT JOIN order_number_mapping m ON m.tenant_id=o.tenant_id AND m.dhb_order_no=o.order_no AND m.state='ACTIVE' AND m.deleted=0 "
@@ -189,7 +189,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + "             GROUP BY tenant_id,order_id) pc ON pc.tenant_id=o.tenant_id AND pc.order_id=o.id "
                                 + " WHERE "
                                 + where.sql()
-                                + orderOrderBy(criteria) + " LIMIT ? OFFSET ?",
+                                + orderOrderBy(criteria, where) + " LIMIT ? OFFSET ?",
                         (rs, i) ->
                                 new OrderRegisterOrderView(
                                         rs.getLong("id"),
@@ -317,10 +317,34 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                 .thenComparing(OrderRegisterModels.PaymentContribution::ownerName)).toList();
     }
 
-    private static void paymentOwnerFilter(Sql where, String employeeCode) {
-        if (employeeCode == null || employeeCode.isBlank()) return;
-        where.and("EXISTS (SELECT 1 FROM order_payment_record r WHERE " + VALID_ORDER_PAYMENTS
-                + " AND r.payment_owner_evidence IS NOT NULL AND r.payment_owner_code=?)", employeeCode);
+    private static final String CASH_ROWS = """
+            FROM order_cash_application_v a
+            JOIN order_payment_record p ON p.tenant_id=a.tenant_id AND p.id=a.id AND p.order_id=a.order_id
+            LEFT JOIN order_cash_receipt_v cash_entry
+              ON cash_entry.tenant_id=a.tenant_id COLLATE utf8mb4_general_ci AND cash_entry.id=UNHEX(a.cash_key)
+            """;
+
+    // 同笔有效分配同时匹配到账日和回款人。先按订单合计，避免多次回款放大订单金额。
+    private static void receiptWindow(Sql where, String tenantId, String employeeCode, Instant from, Instant to) {
+        if (from == null && to == null && (employeeCode == null || employeeCode.isBlank())) return;
+        var receipts = new Sql();
+        receipts.and("a.tenant_id=?", tenantId);
+        if (employeeCode != null && !employeeCode.isBlank()) {
+            receipts.and("p.payment_owner_evidence IS NOT NULL AND p.payment_owner_code=?", employeeCode);
+        }
+        ge(receipts, "COALESCE(cash_entry.cash_at,p.payment_time)", from);
+        lt(receipts, "COALESCE(cash_entry.cash_at,p.payment_time)", to);
+        where.receiptJoin = """
+                 JOIN (
+                  SELECT a.tenant_id,a.order_id,MAX(COALESCE(cash_entry.cash_at,p.payment_time)) latest_at,
+                         SUM(a.amount) received,
+                         SUM(CASE WHEN COALESCE(cash_entry.verified,a.verified,0)=1 THEN a.amount ELSE 0 END) confirmed
+                    %s
+                   WHERE %s
+                   GROUP BY a.tenant_id,a.order_id
+                ) matched ON matched.tenant_id=o.tenant_id AND matched.order_id=o.id
+                """.formatted(CASH_ROWS, receipts.sql());
+        where.args.addAll(0, receipts.args());
     }
 
     @Override
@@ -328,7 +352,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     public OrderRegisterPage<OrderRegisterLineView> lines(
             String tenantId, int begin, int step, LineCriteria criteria) {
         if (RegisterPage.snapshot()!=null) return loadLines(tenantId,begin,step,criteria);
-        return queryCache.read(tenantId, RegisterPage.cacheKey("lines"), java.util.Arrays.asList(begin, step, criteria), 15,
+        return queryCache.read(tenantId, RegisterPage.cacheKey("lines-receipt-v2"), java.util.Arrays.asList(begin, step, criteria), 15,
                 new tools.jackson.core.type.TypeReference<>() {}, () -> loadLines(tenantId, begin, step, criteria));
     }
 
@@ -337,7 +361,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         var where = lineWhere(tenantId, criteria);
         var batch = exportBatch(where, "l.id", begin, step, () ->
                         "SELECT l.id,o.id FROM order_sales_order_line l "
-                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
+                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 " + where.receiptJoin
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + (criteria.hasDiscount()!=null || lineOrderBy(criteria).contains("la.") ? LINE_ALLOCATION_JOIN : "")
                                 + " WHERE "
@@ -345,7 +369,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " ORDER BY " + lineOrderBy(criteria));
         java.util.function.Supplier<Long> countRows = () -> jdbc.queryForObject(
                         "SELECT COUNT(*) FROM order_sales_order_line l "
-                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
+                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 " + where.receiptJoin
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + LINE_ALLOCATION_JOIN
                                 + " WHERE "
@@ -355,7 +379,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         where.args().toArray());
         long total =
                 batch != null ? batch.total() :
-                queryCache.read(tenantId, RegisterPage.cacheKey("loadLines-count"), criteria, 30, new TypeReference<Long>() {}, countRows);
+                queryCache.read(tenantId, RegisterPage.cacheKey("loadLines-count-receipt-v2"), criteria, 30, new TypeReference<Long>() {}, countRows);
         var items =
                 jdbc.query(
                         "SELECT l.id,l.order_id,l.line_no,l.source_line_id,l.product_id,l.product_variant_id,"
@@ -375,9 +399,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                                 + " " + allocatedAmount("paid_amount") + " AS received_amount,"
                                 + " o.created_by,o.created_time,o.updated_by,o.updated_time,"
                                 + " o.source_creator_name,o.source_created_at,o.source_modifier_name,o.source_updated_at,"
-                                + " o.synced_by,o.synced_at, " + LATEST_PAYMENT_TIME + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
+                                + " o.synced_by,o.synced_at, " + where.paymentTime() + " AS payment_time," + PAYMENT_CONTRIBUTIONS + " AS payment_contributions "
                                 + " FROM order_sales_order_line l "
-                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 "
+                                + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0 " + where.receiptJoin
                                 + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                                 + (batch == null ? LINE_ALLOCATION_JOIN : batch.restrict(LINE_ALLOCATION_JOIN))
                                 + " WHERE "
@@ -657,7 +681,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
     }
 
     private Map<String, BigDecimal> orderTotals(String tenantId, OrderCriteria criteria, Sql where) {
-        return queryCache.read(tenantId, RegisterPage.cacheKey("orderTotals"), criteria, 30, new TypeReference<>() {},
+        return queryCache.read(tenantId, RegisterPage.cacheKey("orderTotals-receipt-v2"), criteria, 30, new TypeReference<>() {},
                 () -> orderTotals(where));
     }
 
@@ -673,7 +697,9 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                         + " COALESCE(SUM((SELECT SUM(p.paid_amount) FROM order_payment_record p"
                         + " WHERE p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.deleted=0"
                         + " AND p.payment_status_code='CHECKED')),0) checked_amount"
-                        + " FROM order_sales_order o "
+                        + (where.receiptJoin.isEmpty() ? "" : ", COALESCE(SUM(matched.received),0) period_received,"
+                                + " COALESCE(SUM(matched.confirmed),0) period_confirmed")
+                        + " FROM order_sales_order o " + where.receiptJoin
                         + ORDER_ORIGINAL_JOIN
                         + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN' "
                         + " WHERE " + where.sql(), where.args().toArray());
@@ -694,6 +720,13 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         totals.put("paidAmount", decimal(row, "paid_amount"));
         totals.put("unpaidAmount", decimal(row, "unpaid_amount"));
         totals.put("checkedAmount", decimal(row, "checked_amount"));
+        if (!where.receiptJoin.isEmpty()) {
+            var received = decimal(row, "period_received");
+            var confirmed = decimal(row, "period_confirmed");
+            totals.put("periodReceiptAmount", received);
+            totals.put("periodConfirmedAmount", confirmed);
+            totals.put("periodPendingAmount", received.subtract(confirmed));
+        }
         return totals;
     }
 
@@ -724,20 +757,6 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                             + " GROUP BY 2,3 ORDER BY 2,3",
                     (rs,i) -> new OrderRegisterModels.MonthlyPerformanceRow(rs.getString("month"),rs.getString("region_code"),null,
                             rs.getString("employee_code"),rs.getString("employee_name"),rs.getBigDecimal("transaction_amount"),ZERO,ZERO),args.toArray()));
-            // 回款人员按已确认快照独立分组，不能挂到下单业务员上；未知归属保留单独一行。
-            var receipts = scopes.registerPredicate(RegisterPage.PAYMENTS, RegisterPage.ORDERS.permission());
-            var paymentArgs = new ArrayList<Object>(List.of(month.toString(), Timestamp.from(monthFrom),
-                    Timestamp.from(monthTo), tenantId));
-            paymentArgs.addAll(receipts.args());
-            rows.addAll(jdbc.query("SELECT ? month,COALESCE(p.payment_owner_region_code COLLATE utf8mb4_general_ci,snap.region_code,o.region_code) region_code,"
-                    + " p.payment_owner_code employee_code,MAX(p.payment_owner_name) employee_name,SUM(p.paid_amount) received_amount"
-                    + " FROM order_payment_record p JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id"
-                    + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'"
-                    + " WHERE p.deleted=0 AND p.payment_status_code IN ('RECEIVED','CHECKED') AND p.payment_time>=? AND p.payment_time<?"
-                    + " AND o.tenant_id=? AND o.deleted=0 AND o.payable_amount>0"
-                    + " AND o.order_status_code NOT IN ('CANCELLED','DELETED') AND " + receipts.sql()
-                    + " GROUP BY 2,3", (rs,i)->new OrderRegisterModels.MonthlyPerformanceRow(rs.getString("month"),rs.getString("region_code"),null,
-                        rs.getString("employee_code"),rs.getString("employee_code")==null ? "回款归属待确认" : rs.getString("employee_name"),ZERO,rs.getBigDecimal("received_amount"),ZERO),paymentArgs.toArray()));
             // 待收余额按月末客户责任归属单独计算，不用个人交易额减个人回款额。
             var debtArgs=new ArrayList<Object>(); debtArgs.add(Timestamp.from(monthTo)); debtArgs.add(Timestamp.from(monthTo)); debtArgs.add(Timestamp.from(monthTo)); debtArgs.addAll(where.args());
             var debts=jdbc.queryForList("SELECT o.customer_id,COALESCE(snap.region_code,o.region_code) region_code,"
@@ -755,6 +774,23 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             }
             month = month.plusMonths(1);
         }
+        // 同一导出范围只扫描一次实际到账，独立使用回款授权和回款人，避免按月重复扫描资金视图。
+        var receipts = scopes.registerPredicate(RegisterPage.PAYMENTS, RegisterPage.ORDERS.permission());
+        var paymentArgs = new ArrayList<Object>(List.of(Timestamp.from(from), Timestamp.from(to), tenantId));
+        paymentArgs.addAll(receipts.args());
+        rows.addAll(jdbc.query("""
+                SELECT DATE_FORMAT(TIMESTAMPADD(HOUR,8,COALESCE(cash_entry.cash_at,p.payment_time)),'%Y-%m') month,
+                       COALESCE(p.payment_owner_region_code COLLATE utf8mb4_general_ci,snap.region_code,o.region_code) region_code,
+                       p.payment_owner_code employee_code,MAX(p.payment_owner_name) employee_name,SUM(a.amount) received_amount
+                """ + CASH_ROWS + """
+                 JOIN order_sales_order o ON o.tenant_id=p.tenant_id AND o.id=p.order_id
+                 LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'
+                 WHERE COALESCE(cash_entry.cash_at,p.payment_time)>=? AND COALESCE(cash_entry.cash_at,p.payment_time)<?
+                   AND o.tenant_id=? AND o.deleted=0 AND o.order_status_code NOT IN ('CANCELLED','DELETED')
+                   AND (""" + receipts.sql() + ") GROUP BY 1,2,3 ORDER BY 1,2,3",
+                (rs,i) -> new OrderRegisterModels.MonthlyPerformanceRow(rs.getString("month"),rs.getString("region_code"),null,
+                        rs.getString("employee_code"),rs.getString("employee_code")==null ? "回款归属待确认" : rs.getString("employee_name"),
+                        ZERO,rs.getBigDecimal("received_amount"),ZERO),paymentArgs.toArray()));
         var combined = new LinkedHashMap<List<String>, OrderRegisterModels.MonthlyPerformanceRow>();
         for (var row:rows) {
             var key=java.util.Arrays.asList(row.month(),row.regionCode(),row.employeeCode());
@@ -905,7 +941,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     + " s.tenant_id=hm.tenant_id AND s.group_id=hm.group_id AND s.state='BOUND'"
                     + " WHERE hm.tenant_id=o.tenant_id AND hm.order_id=o.id))";
 
-    private static String orderOrderBy(OrderCriteria c) {
+    private static String orderOrderBy(OrderCriteria c, Sql where) {
         String column = switch (c.sortBy() == null ? "" : c.sortBy()) {
             case "payableAmount" -> "o.payable_amount";
             case "discountAmount" -> "(ol.original_amount-o.payable_amount)";
@@ -913,7 +949,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
             case "orderNo" -> "o.order_no";
             case "createdTime" -> "COALESCE(o.source_created_at,o.created_time)";
             case "syncedAt" -> "o.synced_at";
-            case "paymentTime" -> LATEST_PAYMENT_TIME;
+            case "paymentTime" -> where.paymentTime();
             default -> "o.order_date";
         };
         return " ORDER BY " + column + ("asc".equalsIgnoreCase(c.sortDirection()) ? " ASC" : " DESC") + ",o.id DESC";
@@ -938,13 +974,11 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         eq(where, "COALESCE(snap.employee_code,o.owner_employee_code)", c.ownerEmployeeCode());
-        paymentOwnerFilter(where, c.paymentOwnerEmployeeCode());
+        receiptWindow(where, tenantId, c.paymentOwnerEmployeeCode(), c.paymentTimeFrom(), c.paymentTimeTo());
         if (c.departmentIds() != null && c.departmentIds().isEmpty()) where.and("1=0");
         else inIds(where, DEPARTMENT, c.departmentIds());
         ge(where, "o.order_date", c.orderDateFrom());
         lt(where, "o.order_date", c.orderDateTo());
-        ge(where, LATEST_PAYMENT_TIME, c.paymentTimeFrom());
-        lt(where, LATEST_PAYMENT_TIME, c.paymentTimeTo());
         eq(where, "o.order_status_code", c.orderStatusCode());
         eq(where, orderCollectionStatus(), c.paymentStatusCode());
         if (c.hasDiscount() != null) {
@@ -1000,7 +1034,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         eq(where, "COALESCE(snap.employee_code,o.owner_employee_code)", c.ownerEmployeeCode());
-        paymentOwnerFilter(where, c.paymentOwnerEmployeeCode());
+        receiptWindow(where, tenantId, c.paymentOwnerEmployeeCode(), c.paymentTimeFrom(), c.paymentTimeTo());
         if (c.departmentIds() != null && c.departmentIds().isEmpty()) where.and("1=0");
         else inIds(where, DEPARTMENT, c.departmentIds());
         ge(where, "o.order_date", c.orderDateFrom());
@@ -1016,8 +1050,6 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         }
         like(where, "l.product_code_snapshot", c.productCode());
         inIds(where, "l.product_variant_id", variantIds(c.productVariantId(), c.productVariantIds()));
-        ge(where, LATEST_PAYMENT_TIME, c.paymentTimeFrom());
-        lt(where, LATEST_PAYMENT_TIME, c.paymentTimeTo());
         if (c.productIds() != null && !c.productIds().isEmpty()) {
             where.and(
                     "l.product_id IN ("
@@ -1416,6 +1448,11 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
 
     private static final class Sql {
         private final StringBuilder sql = new StringBuilder("1=1");
+        private String receiptJoin = "";
+
+        String paymentTime() {
+            return receiptJoin.isEmpty() ? LATEST_PAYMENT_TIME : "matched.latest_at";
+        }
         private final List<Object> args = new ArrayList<>();
 
         void and(String condition, Object... values) {
@@ -1432,7 +1469,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         }
     }
     private Map<String, BigDecimal> lineTotals(String tenantId, LineCriteria criteria) {
-        return queryCache.read(tenantId, RegisterPage.cacheKey("line-totals"), criteria, 30, new TypeReference<>() {}, () -> {
+        return queryCache.read(tenantId, RegisterPage.cacheKey("line-totals-receipt-v2"), criteria, 30, new TypeReference<>() {}, () -> {
             var where = lineWhere(tenantId, criteria);
             where.and("o.order_status_code NOT IN ('CANCELLED','DELETED')");
             var totals = jdbc.queryForMap(
@@ -1444,7 +1481,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                             + " COUNT(DISTINCT CASE WHEN la.original_amount=0 AND (o.payable_amount<>0 OR o.paid_amount<>0 OR o.unpaid_amount<>0) THEN o.id END) allocation_missing_count,"
                             + " COALESCE(SUM(l.quantity),0) quantity_sum"
                             + " FROM order_sales_order_line l"
-                            + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0"
+                            + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0" + where.receiptJoin
                             + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'"
                             + LINE_ALLOCATION_JOIN
                             + " WHERE " + where.sql(), where.args().toArray());
@@ -1459,7 +1496,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     || (criteria.productIds() != null && !criteria.productIds().isEmpty());
             if (lineFiltered) {
                 orderWhere.and("o.id IN (SELECT l.order_id FROM order_sales_order_line l"
-                        + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0"
+                        + " JOIN order_sales_order o ON o.tenant_id=l.tenant_id AND o.id=l.order_id AND o.deleted=0" + where.receiptJoin
                         + " LEFT JOIN order_attribution_snapshot snap ON snap.tenant_id=o.tenant_id AND snap.order_id=o.id AND snap.state='FROZEN'"
                         + LINE_ALLOCATION_JOIN
                         + " WHERE " + where.sql() + ")", where.args().toArray());
