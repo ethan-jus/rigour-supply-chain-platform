@@ -57,7 +57,7 @@ public class StoreWorkService {
         var row=pools.visibleStore(s,store);
         var conversions=new ArrayList<NearbyModels.Origin>(2);
         if ("WGS84".equals(row.coordinateSystem()) || "WGS84".equals(c.coordinateSystem())) {
-            // A successful request can be replayed even when the conversion provider is unavailable.
+            // 重放同一请求时沿用首次签到的门店和定位快照。
             var prior=visits.priorCheckIn(s,store,c);
             if(prior!=null)return prior;
             if("WGS84".equals(row.coordinateSystem()) && row.longitude()!=null && row.latitude()!=null)

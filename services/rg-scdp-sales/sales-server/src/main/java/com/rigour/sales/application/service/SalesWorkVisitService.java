@@ -138,7 +138,7 @@ public class SalesWorkVisitService {
         var nearby = amapPoiClient.searchAround(normalizeKeyword(query), longitude, latitude,
                 radius, page, Math.min(pageSize, MAX_PAGE_SIZE));
         List<NearbyStoreView> items = nearby.items().stream()
-                .map(poi -> toNearbyStore(caller.tenantId(), poi))
+                .map(poi -> toNearbyStore(caller.tenantId(), poi, longitude, latitude))
                 .toList();
         return new NearbyStorePageView(items, nearby.page(), nearby.pageSize(), nearby.total());
     }
@@ -704,10 +704,20 @@ public class SalesWorkVisitService {
                 checkpoint.distanceToTargetMeters(), checkpoint.evidenceStatus());
     }
 
-    private NearbyStoreView toNearbyStore(UUID tenantId, AmapPoiClient.NearbyPoi poi) {
+    // 周边候选可能来自邻近查询的短时缓存，距离始终基于本次传入的 GCJ-02 中心点。
+    static BigDecimal nearbyDistance(BigDecimal longitude, BigDecimal latitude, AmapPoiClient.NearbyPoi poi) {
+        if (poi.longitude() == null || poi.latitude() == null
+                || poi.longitude().abs().compareTo(BigDecimal.valueOf(180)) > 0
+                || poi.latitude().abs().compareTo(BigDecimal.valueOf(90)) > 0) return null;
+        return BigDecimal.valueOf(distanceMeters(longitude, latitude, poi.longitude(), poi.latitude()))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    private NearbyStoreView toNearbyStore(UUID tenantId, AmapPoiClient.NearbyPoi poi,
+                                          BigDecimal longitude, BigDecimal latitude) {
         UUID storeId = stablePoiStoreId(poi.poiId());
         return new NearbyStoreView(poi.poiId(), poi.name(), poi.address(), poi.type(), poi.typeCode(),
-                poi.longitude(), poi.latitude(), poi.distanceMeters(), storeId,
+                poi.longitude(), poi.latitude(), nearbyDistance(longitude, latitude, poi), storeId,
                 queryRepository.existsStore(tenantId, storeId), "AMAP");
     }
 
@@ -915,7 +925,7 @@ public class SalesWorkVisitService {
         double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
                 + Math.cos(lat1Rad) * Math.cos(lat2Rad)
                 * Math.sin(dLng / 2) * Math.sin(dLng / 2);
-        return 2 * 6_371_000 * Math.asin(Math.sqrt(a));
+        return 2 * 6_371_000 * Math.asin(Math.sqrt(Math.min(1.0, a)));
     }
 
     private record Target(String targetType, UUID customerId, UUID storeId,

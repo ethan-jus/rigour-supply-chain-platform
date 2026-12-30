@@ -2,6 +2,7 @@ package com.rigour.integration.infrastructure.amap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.queryParam;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -11,10 +12,19 @@ import com.rigour.integration.application.port.out.AmapPoiClient.NearbyPoiPage;
 import com.rigour.integration.application.port.out.AmapPoiClient.GpsPoint;
 import com.rigour.integration.application.port.out.AmapPoiException;
 import com.rigour.integration.infrastructure.config.AmapProperties;
+import com.rigour.shared.context.TenantContext;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
@@ -23,6 +33,88 @@ import tools.jackson.databind.json.JsonMapper;
 class RestAmapPoiClientTest {
 
     private final AmapProperties properties = properties();
+
+    @BeforeEach void tenant() { TenantContext.setTenantId("tenant-a"); }
+    @AfterEach void clear() { TenantContext.clear(); }
+
+    private static String poi(String name) {
+        return """
+                {"status":"1","count":"1","pois":[{"id":"B001","name":"%s","location":"120.1,30.2"}]}
+                """.formatted(name);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"text", "around", "detail"})
+    void mergesOnlyInFlightRequestsAndRefetchesUncachedResults(String endpoint) throws Exception {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        if (!endpoint.equals("detail")) properties.setNearbyCacheTtl(Duration.ZERO);
+        var client = new RestAmapPoiClient(builder.build(), properties, JsonMapper.builder().build());
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        server.expect(requestTo(containsString("/place/" + endpoint))).andRespond(request -> {
+            started.countDown();
+            try {
+                assertThat(release.await(5, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(interrupted);
+            }
+            return withSuccess(poi("旧名称"), MediaType.APPLICATION_JSON).createResponse(request);
+        });
+        server.expect(requestTo(containsString("/place/" + endpoint)))
+                .andRespond(withSuccess(poi("新名称"), MediaType.APPLICATION_JSON));
+        Supplier<String> query = () -> switch (endpoint) {
+            case "text" -> client.searchText("门店", "330105", 1, 20).items().getFirst().name();
+            case "around" -> client.searchAround("门店", BigDecimal.ONE, BigDecimal.ONE, 3000, 1, 20)
+                    .items().getFirst().name();
+            default -> client.detail("B001").name();
+        };
+        var first = tenantTask(query);
+        var second = tenantTask(query);
+        Thread.startVirtualThread(first);
+        try {
+            assertThat(started.await(3, TimeUnit.SECONDS)).isTrue();
+            var waiting = Thread.startVirtualThread(second);
+            await().atMost(Duration.ofSeconds(3)).until(() -> waiting.getState() == Thread.State.WAITING);
+        } finally {
+            release.countDown();
+        }
+        assertThat(first.get(3, TimeUnit.SECONDS)).isEqualTo("旧名称");
+        assertThat(second.get(3, TimeUnit.SECONDS)).isEqualTo("旧名称");
+        assertThat(query.get()).isEqualTo("新名称");
+        server.verify();
+    }
+
+    private static FutureTask<String> tenantTask(Supplier<String> query) {
+        return new FutureTask<>(() -> {
+            TenantContext.setTenantId("tenant-a");
+            try { return query.get(); }
+            finally { TenantContext.clear(); }
+        });
+    }
+
+    @Test void searchesAreTenantScopedAndFailuresCanBeRetriedImmediately() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var client = new RestAmapPoiClient(builder.build(), properties, JsonMapper.builder().build());
+        server.expect(requestTo(containsString("/place/text")))
+                .andRespond(withSuccess("{\"status\":\"0\",\"infocode\":\"10044\"}", MediaType.APPLICATION_JSON));
+        for (var tenant : List.of("tenant-a", "tenant-b")) {
+            for (var endpoint : List.of("text", "around")) {
+                server.expect(requestTo(containsString("/place/" + endpoint)))
+                        .andRespond(withSuccess(poi(tenant), MediaType.APPLICATION_JSON));
+            }
+        }
+        assertThatThrownBy(() -> client.searchText("门店", "330105", 1, 20)).isInstanceOf(AmapPoiException.class);
+        for (var tenant : List.of("tenant-a", "tenant-b", "tenant-a")) {
+            TenantContext.setTenantId(tenant);
+            assertThat(client.searchText("门店", "330105", 1, 20).items().getFirst().name()).isEqualTo(tenant);
+            assertThat(client.searchAround("门店", BigDecimal.ONE, BigDecimal.ONE, 3000, 1, 20)
+                    .items().getFirst().name()).isEqualTo(tenant);
+        }
+        server.verify();
+    }
 
     @Test
     void normalizesGpsWithoutWebKeyOrUpstreamRequest() {

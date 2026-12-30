@@ -11,8 +11,6 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class StorePoolService {
-    @org.springframework.beans.factory.annotation.Autowired(required=false)
-    private com.rigour.shared.cache.QueryCache queryCache=com.rigour.shared.cache.QueryCache.disabled();
     @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.read-enabled:false}")
     private boolean readRoles;
     @org.springframework.beans.factory.annotation.Value("${crm.contact-roles.write-enabled:false}")
@@ -160,9 +158,7 @@ public class StorePoolService {
         if(near==null||near.nearLongitude()==null||near.nearLatitude()==null||!Double.isFinite(near.nearLongitude())||!Double.isFinite(near.nearLatitude())
                 ||Math.abs(near.nearLongitude())>180||Math.abs(near.nearLatitude())>90||!"WGS84".equals(near.nearCoordinateSystem())
                 ||near.nearCursor()!=null&&near.nearCursor().length()>512)throw new RequestValidationException("请提供有效的设备 WGS84 定位");
-        var point=queryCache.read(scope.access().tenantId(),"nearby-origin",List.of(near.nearLongitude(),near.nearLatitude()),300,
-                new tools.jackson.core.type.TypeReference<NearbyModels.Coordinates>(){},
-                ()->pois.convertGps(scope.access().tenantId(),near.nearLongitude(),near.nearLatitude()));
+        var point=pois.convertGps(scope.access().tenantId(),near.nearLongitude(),near.nearLatitude());
         if(point==null||!"GCJ02".equals(point.coordinateSystem())||!Double.isFinite(point.longitude())||!Double.isFinite(point.latitude())
                 ||Math.abs(point.longitude())>180||Math.abs(point.latitude())>90)throw new RequestValidationException("坐标转换未完成，请重新定位");
         return new NearbyModels.Origin(near.nearLongitude(),near.nearLatitude(),point.longitude(),point.latitude());

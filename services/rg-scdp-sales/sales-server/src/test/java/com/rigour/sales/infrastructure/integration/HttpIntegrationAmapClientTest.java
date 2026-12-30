@@ -3,6 +3,7 @@ package com.rigour.sales.infrastructure.integration;
 import static org.assertj.core.api.Assertions.*;
 
 import com.rigour.sales.application.port.out.AmapPoiException;
+import com.rigour.sales.application.port.out.AmapPoiClient.GpsPoint;
 import com.rigour.shared.context.*;
 import com.sun.net.httpserver.HttpServer;
 import java.math.BigDecimal;
@@ -83,16 +84,23 @@ class HttpIntegrationAmapClientTest {
                 .hasMessageNotContaining("private");
     }
 
-    @Test void gpsConversionUsesSignedServiceContract() {
-        body = """
-                {"code":"OK","data":{"longitude":120.104,"latitude":30.202,"coordinateSystem":"GCJ02"}}
-                """;
-        var point=client.convertGps(new BigDecimal("120.1"),new BigDecimal("30.2"));
+    @Test void gpsAndTrackBatchWorkWithoutIntegrationAndPreserveInputOrder() {
+        body = "{}";
+        status = 503;
+        var first = new GpsPoint(new BigDecimal("116.397128"), new BigDecimal("39.916527"));
+        var second = new GpsPoint(new BigDecimal("-122.419400"), new BigDecimal("37.774900"));
+        var point = client.convertGps(first.longitude(), first.latitude());
         assertThat(point.coordinateSystem()).isEqualTo("GCJ02");
-        assertThat(point.longitude()).isEqualByComparingTo("120.104");
-        assertThat(signer.verify(request)).isTrue();
-        assertThat(request.getRequestURI()).endsWith("/coordinates/gps");
-        assertThat(request.getHeader(RequestHeaders.PRINCIPAL_SCOPE)).isEqualTo("SERVICE");
-        assertThat(request.getQueryString()).doesNotContain("key=");
+        assertThat(point.longitude()).isEqualByComparingTo("116.403372");
+        assertThat(point.latitude()).isEqualByComparingTo("39.917931");
+        var result = client.convertGpsBatch(List.of(first, second, first));
+        assertThat(result.getFirst()).isEqualTo(point);
+        assertThat(result.get(1).longitude()).isEqualByComparingTo(second.longitude());
+        assertThat(result.getLast()).isEqualTo(point);
+        assertThat(client.convertGpsBatch(Collections.nCopies(40, first))).hasSize(40);
+        assertThatThrownBy(() -> client.convertGpsBatch(Collections.nCopies(41, first))).isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGpsBatch(List.of())).isInstanceOf(AmapPoiException.class);
+        assertThatThrownBy(() -> client.convertGps(BigDecimal.ZERO, BigDecimal.valueOf(91))).isInstanceOf(AmapPoiException.class);
+        assertThat(request).isNull();
     }
 }

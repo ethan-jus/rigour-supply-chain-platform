@@ -71,6 +71,15 @@ class HttpStorePoiClientTest {
         });
         assertThat(signer.verify(request)).isTrue();assertThat(request.getQueryString()).contains("radius=1000").contains("size=20");
     }
+    @Test void nearbyOriginIsCalculatedEvenWhenIntegrationIsOffline() {
+        body = "{}";
+        status = 503;
+        var point = client.convertGps(UUID.randomUUID().toString(), 116.397128, 39.916527);
+        assertThat(point.coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(point.longitude()).isEqualTo(116.403372);
+        assertThat(point.latitude()).isEqualTo(39.917931);
+        assertThat(request).isNull();
+    }
     @Test void locationResolutionUsesTheCorrectCoordinateEndpoint() {
         status=200;body="""
           {"code":"OK","data":{"status":"RESOLVED","formattedAddress":"浙江省杭州市","adcode":"330105","amapLongitude":120.105,"amapLatitude":30.202}}

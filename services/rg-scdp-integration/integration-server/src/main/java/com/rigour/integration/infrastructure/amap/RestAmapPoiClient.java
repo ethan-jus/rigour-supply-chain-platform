@@ -9,8 +9,6 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,8 +33,9 @@ public class RestAmapPoiClient implements AmapPoiClient {
     private final Wgs84Gcj02Converter coordinateConverter;
     private final AmapProperties properties;
     private final ObjectMapper objectMapper;
-    private final ConcurrentMap<CacheKey, CacheEntry> nearbyCache = new ConcurrentHashMap<>();
-    private final ConcurrentMap<TextCacheKey, CacheEntry> textCache = new ConcurrentHashMap<>();
+    private final AmapRequests<CacheKey, NearbyPoiPage> nearby = new AmapRequests<>();
+    private final AmapRequests<TextCacheKey, NearbyPoiPage> text = new AmapRequests<>();
+    private final AmapRequests<String, NearbyPoi> details = new AmapRequests<>();
 
     @Autowired
     public RestAmapPoiClient(RestClient.Builder builder, AmapProperties properties,
@@ -70,12 +69,12 @@ public class RestAmapPoiClient implements AmapPoiClient {
             throw new AmapPoiException("高德 Web 服务 key 未配置");
         }
         CacheKey cacheKey = cacheKey(keyword, longitude, latitude, radiusMeters, page, pageSize);
-        long now = System.nanoTime();
-        CacheEntry cached = nearbyCache.get(cacheKey);
-        if (cached != null && cached.expiresAtNanos() > now) {
-            return cached.page();
-        }
-        if (cached != null) nearbyCache.remove(cacheKey, cached);
+        return nearby.get(cacheKey, properties.getNearbyCacheMaxEntries(), ignored -> properties.getNearbyCacheTtl(),
+                () -> fetchAround(keyword, longitude, latitude, radiusMeters, page, pageSize));
+    }
+
+    private NearbyPoiPage fetchAround(String keyword, BigDecimal longitude, BigDecimal latitude,
+                                      int radiusMeters, int page, int pageSize) {
         long startedAt = System.nanoTime();
         try {
             String body = restClient.get().uri(uriBuilder -> {
@@ -104,9 +103,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
             long total = parseCount(scalarText(response.get("count")));
             log.info("高德附近门店查询成功 endpoint=/place/around radiusMeters={} items={} elapsedMs={}",
                     radiusMeters, pois.size(), (System.nanoTime() - startedAt) / 1_000_000);
-            NearbyPoiPage result = new NearbyPoiPage(pois, page, pageSize, total);
-            cache(cacheKey, result, now);
-            return result;
+            return new NearbyPoiPage(pois, page, pageSize, total);
         } catch (RestClientResponseException exception) {
             log.warn("高德附近门店HTTP失败 endpoint=/place/around httpStatus={}",
                     exception.getStatusCode().value());
@@ -133,12 +130,11 @@ public class RestAmapPoiClient implements AmapPoiClient {
         TextCacheKey cacheKey = new TextCacheKey(
                 keyword.trim().toLowerCase(Locale.ROOT), city.trim().toLowerCase(Locale.ROOT),
                 page, pageSize);
-        long now = System.nanoTime();
-        CacheEntry cached = textCache.get(cacheKey);
-        if (cached != null && cached.expiresAtNanos() > now) {
-            return cached.page();
-        }
-        if (cached != null) textCache.remove(cacheKey, cached);
+        return text.get(cacheKey, properties.getNearbyCacheMaxEntries(), ignored -> properties.getNearbyCacheTtl(),
+                () -> fetchText(keyword, city, page, pageSize));
+    }
+
+    private NearbyPoiPage fetchText(String keyword, String city, int page, int pageSize) {
         long startedAt = System.nanoTime();
         try {
             String body = restClient.get().uri(uriBuilder -> uriBuilder.path("/place/text")
@@ -160,9 +156,7 @@ public class RestAmapPoiClient implements AmapPoiClient {
             long total = parseCount(scalarText(response.get("count")));
             log.info("高德城市门店查询成功 endpoint=/place/text city={} items={} elapsedMs={}",
                     city.trim(), pois.size(), (System.nanoTime() - startedAt) / 1_000_000);
-            NearbyPoiPage result = new NearbyPoiPage(pois, page, pageSize, total);
-            cacheText(cacheKey, result, now);
-            return result;
+            return new NearbyPoiPage(pois, page, pageSize, total);
         } catch (RestClientResponseException exception) {
             log.warn("高德城市门店HTTP失败 endpoint=/place/text httpStatus={}",
                     exception.getStatusCode().value());
@@ -183,6 +177,11 @@ public class RestAmapPoiClient implements AmapPoiClient {
     @Override
     public NearbyPoi detail(String poiId) {
         if (!StringUtils.hasText(properties.getWebKey())) throw new AmapPoiException("高德 Web 服务 key 未配置");
+        // 详情是建档、编辑的核验依据，只合并在途请求，后续核验始终重新查询。
+        return details.get(poiId, 0, ignored -> Duration.ZERO, () -> fetchDetail(poiId));
+    }
+
+    private NearbyPoi fetchDetail(String poiId) {
         try {
             String body=restClient.get().uri(uri->uri.path("/place/detail")
                     .queryParam("key",properties.getWebKey()).queryParam("id",poiId)
@@ -296,28 +295,6 @@ public class RestAmapPoiClient implements AmapPoiClient {
         }
     }
 
-    private void cache(CacheKey key, NearbyPoiPage page, long nowNanos) {
-        Duration ttl = properties.getNearbyCacheTtl();
-        int maxEntries = properties.getNearbyCacheMaxEntries();
-        if (ttl == null || ttl.isZero() || ttl.isNegative() || maxEntries <= 0) return;
-        nearbyCache.entrySet().removeIf(entry -> entry.getValue().expiresAtNanos() <= nowNanos);
-        if (nearbyCache.size() >= maxEntries) {
-            nearbyCache.keySet().stream().findFirst().ifPresent(nearbyCache::remove);
-        }
-        nearbyCache.put(key, new CacheEntry(page, nowNanos + ttl.toNanos()));
-    }
-
-    private void cacheText(TextCacheKey key, NearbyPoiPage page, long nowNanos) {
-        Duration ttl = properties.getNearbyCacheTtl();
-        int maxEntries = properties.getNearbyCacheMaxEntries();
-        if (ttl == null || ttl.isZero() || ttl.isNegative() || maxEntries <= 0) return;
-        textCache.entrySet().removeIf(entry -> entry.getValue().expiresAtNanos() <= nowNanos);
-        if (textCache.size() >= maxEntries) {
-            textCache.keySet().stream().findFirst().ifPresent(textCache::remove);
-        }
-        textCache.put(key, new CacheEntry(page, nowNanos + ttl.toNanos()));
-    }
-
     private static CacheKey cacheKey(String keyword, BigDecimal longitude, BigDecimal latitude,
                                      int radiusMeters, int page, int pageSize) {
         return new CacheKey(normalizeCoordinate(longitude), normalizeCoordinate(latitude),
@@ -341,6 +318,4 @@ public class RestAmapPoiClient implements AmapPoiClient {
     private record TextCacheKey(String keyword, String city, int page, int pageSize) {
     }
 
-    private record CacheEntry(NearbyPoiPage page, long expiresAtNanos) {
-    }
 }

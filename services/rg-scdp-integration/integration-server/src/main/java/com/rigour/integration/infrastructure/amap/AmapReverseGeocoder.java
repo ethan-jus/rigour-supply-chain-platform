@@ -4,6 +4,7 @@ import com.rigour.integration.application.port.out.ReverseGeocoder;
 import com.rigour.integration.infrastructure.config.AmapProperties;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,7 +28,7 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
     private final AmapProperties properties;
     private final ObjectMapper objectMapper;
     private final Wgs84Gcj02Converter coordinateConverter;
-    private final java.util.concurrent.ConcurrentHashMap<String,CachedGeocode> cache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final AmapRequests<Wgs84Gcj02Converter.Coordinates, GeocodeResult> addresses = new AmapRequests<>();
 
     @Autowired
     public AmapReverseGeocoder(
@@ -77,27 +78,25 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
         if (!StringUtils.hasText(properties.getWebKey())) {
             return GeocodeResult.keyMissing();
         }
-        String key=(gcj02 ? "GCJ02:" : "WGS84:")+longitude.stripTrailingZeros().toPlainString()+","+latitude.stripTrailingZeros().toPlainString();
-        CachedGeocode cached=cache.compute(key,(ignored, previous) -> {
-            long now=System.nanoTime();
-            if(previous!=null && now-previous.expiresAtNanos()<0) return previous;
-            GeocodeResult result=resolveUncached(longitude,latitude,gcj02);
-            long ttl="RESOLVED".equals(result.status())?300_000_000_000L:15_000_000_000L;
-            return new CachedGeocode(result,System.nanoTime()+ttl);
-        });
-        if(cache.size()>256) cache.entrySet().stream().filter(entry -> !entry.getKey().equals(key))
-                .min(java.util.Comparator.comparingLong(entry -> entry.getValue().expiresAtNanos()))
-                .ifPresent(entry -> cache.remove(entry.getKey(),entry.getValue()));
-        return cached.result();
+        Wgs84Gcj02Converter.Coordinates amap;
+        try {
+            amap = gcj02 ? new Wgs84Gcj02Converter.Coordinates(longitude, latitude)
+                    : coordinateConverter.convert(longitude, latitude);
+        } catch (RuntimeException exception) {
+            log.warn("逆地理编码坐标转换失败 reason={}", exception.getClass().getSimpleName());
+            return GeocodeResult.failed("AMAP_RESPONSE_INVALID");
+        }
+        // 只去掉无意义的尾零，不能用周边搜索的网格近似打卡点。
+        var point = new Wgs84Gcj02Converter.Coordinates(
+                amap.longitude().stripTrailingZeros(), amap.latitude().stripTrailingZeros());
+        return addresses.get(point, 256,
+                result -> "RESOLVED".equals(result.status()) ? Duration.ofMinutes(5) : Duration.ofSeconds(15),
+                () -> resolveUncached(amap));
     }
 
-    /** 同坐标并发请求合并，缓存仅保留有限个真实坐标地址，不套用其他门店地址。 */
-    private record CachedGeocode(GeocodeResult result,long expiresAtNanos) { }
-
-    private GeocodeResult resolveUncached(BigDecimal longitude, BigDecimal latitude, boolean gcj02) {
+    private GeocodeResult resolveUncached(Wgs84Gcj02Converter.Coordinates amap) {
         long startedAt = System.nanoTime();
         try {
-            Wgs84Gcj02Converter.Coordinates amap = gcj02 ? new Wgs84Gcj02Converter.Coordinates(longitude, latitude) : coordinateConverter.convert(longitude, latitude);
             GeocodeResult result = reverseGeocode(amap);
             log.info("临时打卡逆地理编码成功 endpoint=/geocode/regeo elapsedMs={}",
                     (System.nanoTime() - startedAt) / 1_000_000);

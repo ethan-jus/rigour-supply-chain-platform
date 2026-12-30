@@ -17,8 +17,12 @@ public class StoreLocationController {
     @PostMapping("/api/v1/sales/work/location/normalize")
     public ApiResponse<AmapPoiClient.Coordinates> normalize(@RequestBody Location c){
         var caller=AuthorizationContext.current().orElseThrow(()->new RequestValidationException("缺少登录上下文"));
+        // 转换已在销售服务内完成，租户校验不能依赖外发请求的签名逻辑。
+        if (!"TENANT".equals(caller.principalScope()) || caller.tenantId() == null || caller.userId() == null)
+            throw new BusinessException(ErrorCode.FORBIDDEN, "需要租户销售用户", List.of());
         if(!caller.permissions().contains("sales:location:write")) AuthorizationContext.requirePermission("sales:visit:own:write");
-        if(c==null||c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90)
+        if(c==null||c.longitude()==null||c.latitude()==null||c.longitude().abs().compareTo(BigDecimal.valueOf(180))>0
+                ||c.latitude().abs().compareTo(BigDecimal.valueOf(90))>0)
             throw new RequestValidationException("设备坐标无效");
         if("GCJ02".equals(c.coordinateSystem()))return ApiResponse.success(new AmapPoiClient.Coordinates(c.longitude(),c.latitude(),"GCJ02"));
         if(!"WGS84".equals(c.coordinateSystem()))throw new RequestValidationException("设备坐标系无效");

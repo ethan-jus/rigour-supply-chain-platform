@@ -5,6 +5,7 @@ import com.rigour.sales.application.port.out.AmapPoiException;
 import com.rigour.sales.temporarycheckin.TemporaryCheckinReverseGeocoder;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.ApiResponse;
+import com.rigour.shared.core.math.GpsCoordinates;
 import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Duration;
@@ -44,14 +45,28 @@ public class HttpIntegrationAmapClient implements AmapPoiClient, TemporaryChecki
         if(id==null || !id.matches("[A-Za-z0-9]{1,64}")) throw new AmapPoiException("POI 编码无效");
         return get("/pois/"+id,Map.of(),new ParameterizedTypeReference<>(){});
     }
-    public Coordinates convertGps(BigDecimal longitude,BigDecimal latitude) {
-        return get("/coordinates/gps",Map.of("longitude",longitude,"latitude",latitude),new ParameterizedTypeReference<>(){});
+    // 保留销售端口契约。坐标计算不再发起跨服务调用，集成服务停机也不影响签到。
+    @Override
+    public Coordinates convertGps(BigDecimal longitude, BigDecimal latitude) {
+        try {
+            var point = GpsCoordinates.toGcj02(longitude, latitude);
+            return new Coordinates(point.longitude(), point.latitude(), "GCJ02");
+        } catch (IllegalArgumentException invalid) {
+            throw new AmapPoiException("经纬度无效");
+        }
     }
+
     @Override
     public List<Coordinates> convertGpsBatch(List<GpsPoint> points) {
-        URI uri = URI.create(base + "/coordinates/gps:batch");
-        return send(client.post().uri(uri).body(points), "POST", uri, new ParameterizedTypeReference<>() {});
+        if (points == null || points.isEmpty() || points.size() > MAX_COORDINATES_PER_REQUEST) {
+            throw new AmapPoiException("坐标批次无效");
+        }
+        return points.stream().map(point -> {
+            if (point == null) throw new AmapPoiException("经纬度无效");
+            return convertGps(point.longitude(), point.latitude());
+        }).toList();
     }
+
     public Address reverseGcj02(BigDecimal longitude,BigDecimal latitude) {
         return get("/reverse-geocode/gcj02",Map.of("longitude",longitude,"latitude",latitude),new ParameterizedTypeReference<>(){});
     }
@@ -62,14 +77,12 @@ public class HttpIntegrationAmapClient implements AmapPoiClient, TemporaryChecki
     private <T> T get(String path,Map<String,?> parameters,ParameterizedTypeReference<ApiResponse<T>> type) {
         var builder=UriComponentsBuilder.fromUriString(base+path); parameters.forEach(builder::queryParam);
         URI uri=builder.build().encode().toUri();
-        return send(client.get().uri(uri), "GET", uri, type);
-    }
-    private <T> T send(RestClient.RequestHeadersSpec<?> request, String method, URI uri, ParameterizedTypeReference<ApiResponse<T>> type) {
+        var request = client.get().uri(uri);
         String tenant=AuthorizationContext.current().filter(c->c.tenantId()!=null)
                 .map(c->c.tenantId().toString()).orElse(temporaryTenant);
         if(tenant==null || tenant.isBlank()) throw new AmapPoiException("查询缺少租户上下文");
         try {
-            var response=request.headers(h->OutboundContextHeaders.service(signer,method,uri,
+            var response=request.headers(h->OutboundContextHeaders.service(signer,"GET",uri,
                     "rigour-sales-work-service",tenant,"integration:amap:read").forEach(h::set)).retrieve().body(type);
             if(response!=null && "OK".equals(response.code()) && response.data()!=null) return response.data();
         } catch(RestClientResponseException e) {

@@ -12,8 +12,11 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.rigour.integration.infrastructure.config.AmapProperties;
+import com.rigour.shared.context.TenantContext;
 import java.math.BigDecimal;
 import java.time.Duration;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
@@ -21,6 +24,9 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.json.JsonMapper;
 
 class AmapReverseGeocoderTest {
+
+    @BeforeEach void tenant() { TenantContext.setTenantId("tenant-a"); }
+    @AfterEach void clear() { TenantContext.clear(); }
 
     @Test
     void convertsGpsLocallyAndCallsOnlyReverseGeocode() {
@@ -58,8 +64,32 @@ class AmapReverseGeocoderTest {
         assertThat(result.city()).isNull();
         assertThat(result.district()).isEqualTo("东城区");
         assertThat(result.amapLongitude()).isEqualByComparingTo("116.431200");
-        assertThat(geocoder.resolve(new BigDecimal("116.425123400"),new BigDecimal("39.886788600"))).isEqualTo(result);
+        assertThat(geocoder.resolveGcj02(new BigDecimal("116.4312"),new BigDecimal("39.8883000"))).isEqualTo(result);
         verify(converter).convert(new BigDecimal("116.4251234"), new BigDecimal("39.8867886"));
+        server.verify();
+    }
+
+    @Test void exactAddressCacheSeparatesTenantsAndAdjacentPointsAndBypassesMissingTenant() {
+        var builder = RestClient.builder();
+        var server = MockRestServiceServer.bindTo(builder).build();
+        var geocoder = new AmapReverseGeocoder(builder.build(), properties("test-key"), JsonMapper.builder().build());
+        var lng = new BigDecimal("116.431200");
+        var lat = new BigDecimal("39.888300");
+        for (String address : java.util.List.of("原点", "相邻点", "其他租户", "无租户一次", "无租户二次")) {
+            server.expect(requestTo(containsString("/geocode/regeo")))
+                    .andRespond(withSuccess("""
+                            {"status":"1","regeocode":{"formatted_address":"%s"}}
+                            """.formatted(address), MediaType.APPLICATION_JSON));
+        }
+        assertThat(geocoder.resolveGcj02(lng, lat).address()).isEqualTo("原点");
+        assertThat(geocoder.resolveGcj02(new BigDecimal("116.431201"), lat).address()).isEqualTo("相邻点");
+        TenantContext.setTenantId("tenant-b");
+        assertThat(geocoder.resolveGcj02(lng, lat).address()).isEqualTo("其他租户");
+        TenantContext.setTenantId("tenant-a");
+        assertThat(geocoder.resolveGcj02(lng, lat).address()).isEqualTo("原点");
+        TenantContext.clear();
+        assertThat(geocoder.resolveGcj02(lng, lat).address()).isEqualTo("无租户一次");
+        assertThat(geocoder.resolveGcj02(lng, lat).address()).isEqualTo("无租户二次");
         server.verify();
     }
 
@@ -97,6 +127,7 @@ class AmapReverseGeocoderTest {
 
         assertThat(result.status()).isEqualTo("FAILED");
         assertThat(result.errorCode()).isEqualTo("AMAP_10001");
+        assertThat(geocoder.resolveGcj02(new BigDecimal("116.406"), new BigDecimal("39.901"))).isEqualTo(result);
         server.verify();
     }
 

@@ -73,7 +73,6 @@ public class SalesWorkAttendanceService {
 
     private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(48);
     private static final int MAX_LOCATION_POINTS = 100;
-    private static final int MAX_AMAP_COORDINATES = 40;
 
     private final SalesWorkContextService contextService;
     private final SalesWorkAttendanceRepository repository;
@@ -345,8 +344,8 @@ public class SalesWorkAttendanceService {
                 .map(point -> new AmapPoiClient.GpsPoint(point.rawLongitude(), point.rawLatitude())).toList();
         var converted = new ArrayList<AmapPoiClient.Coordinates>(raw.size());
         try {
-            for (int offset = 0; offset < raw.size(); offset += MAX_AMAP_COORDINATES) {
-                var chunk = raw.subList(offset, Math.min(raw.size(), offset + MAX_AMAP_COORDINATES));
+            for (int offset = 0; offset < raw.size(); offset += AmapPoiClient.MAX_COORDINATES_PER_REQUEST) {
+                var chunk = raw.subList(offset, Math.min(raw.size(), offset + AmapPoiClient.MAX_COORDINATES_PER_REQUEST));
                 var result = maps.convertGpsBatch(chunk);
                 if (result == null || result.size() != chunk.size() || result.stream().anyMatch(point ->
                         point == null || !"GCJ02".equals(point.coordinateSystem()) || point.longitude() == null

@@ -17,6 +17,8 @@ public interface AmapPoiClient {
 
     NearbyPoi detail(String poiId);
 
+    int MAX_COORDINATES_PER_REQUEST = 40;
+
     Coordinates convertGps(BigDecimal longitude, BigDecimal latitude);
     List<Coordinates> convertGpsBatch(List<GpsPoint> points);
     Address reverseGcj02(BigDecimal longitude, BigDecimal latitude);

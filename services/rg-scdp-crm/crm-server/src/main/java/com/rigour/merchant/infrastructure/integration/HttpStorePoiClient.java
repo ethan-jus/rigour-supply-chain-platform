@@ -7,6 +7,8 @@ import com.rigour.merchant.application.port.out.StorePoiClient;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.*;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.math.GpsCoordinates;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Duration;
 import java.util.List;
@@ -37,10 +39,10 @@ public class HttpStorePoiClient implements StorePoiClient {
                 .queryParam("keyword",keyword).queryParam("areaCode",areaCode).build().encode().toUri();
         return get(tenant,uri,new ParameterizedTypeReference<ApiResponse<List<Poi>>>(){});
     }
-    public NearbyModels.Coordinates convertGps(String tenant,double longitude,double latitude) {
-        URI uri=UriComponentsBuilder.fromUriString(base).path("/internal/v1/integration/amap/coordinates/gps")
-                .queryParam("longitude",longitude).queryParam("latitude",latitude).build().encode().toUri();
-        return get(tenant,uri,new ParameterizedTypeReference<ApiResponse<NearbyModels.Coordinates>>(){});
+    @Override
+    public NearbyModels.Coordinates convertGps(String tenant, double longitude, double latitude) {
+        var point = GpsCoordinates.toGcj02(BigDecimal.valueOf(longitude), BigDecimal.valueOf(latitude));
+        return new NearbyModels.Coordinates(point.longitude().doubleValue(), point.latitude().doubleValue(), "GCJ02");
     }
     private record ProviderPoi(String poiId,String name,String address,String publicPhone,String typeCode,String adcode,java.math.BigDecimal longitude,java.math.BigDecimal latitude) {}
     private record ProviderPage(List<ProviderPoi> items, long total) {}
