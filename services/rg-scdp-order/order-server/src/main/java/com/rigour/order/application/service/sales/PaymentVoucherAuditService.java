@@ -45,7 +45,10 @@ public class PaymentVoucherAuditService {
             var reasons=new LinkedHashSet<>(group.reasonCodes());
             if (previous != null) reasons.addAll(previous.reasonCodes());
             results.put(payment.id(),new PaymentAuditState(status,List.copyOf(reasons),payment.evidence().stream().filter(e -> e.paidTime()!=null)
-                    .map(e -> new VoucherTime(e.paidTime(),e.paidTimePrecision())).distinct().sorted(java.util.Comparator.comparing(VoucherTime::paidTime)).toList()));
+                    .map(e -> new VoucherTime(e.paidTime(),e.paidTimePrecision())).distinct().sorted(java.util.Comparator.comparing(VoucherTime::paidTime)).toList(),
+                    payment.evidence().stream()
+                            .map(e -> new VoucherFact(e.paidTime(), e.paidTimePrecision(), e.amount(), e.transactionNo()))
+                            .toList()));
         }
         return results;
     }

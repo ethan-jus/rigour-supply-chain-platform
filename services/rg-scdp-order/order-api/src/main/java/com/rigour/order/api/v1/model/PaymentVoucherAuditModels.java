@@ -77,7 +77,12 @@ public final class PaymentVoucherAuditModels {
         }
     }
     public record VoucherTime(Instant paidTime, String precision) {}
-    public record PaymentAuditState(String statusCode, List<String> reasonCodes, List<VoucherTime> voucherTimes) {
+    public record VoucherFact(Instant paidTime, String precision, BigDecimal amount, String transactionNo) {}
+    public record PaymentAuditState(String statusCode, List<String> reasonCodes, List<VoucherTime> voucherTimes,
+            List<VoucherFact> voucherFacts) {
+        public PaymentAuditState(String statusCode,List<String> reasonCodes,List<VoucherTime> times) {
+            this(statusCode,reasonCodes,times,List.of());
+        }
         public PaymentAuditState(String statusCode,List<String> reasonCodes) {this(statusCode,reasonCodes,List.of());}
     }
     public record Scan(Instant scannedAt, int paymentsScanned, int paymentsWithEvidence,

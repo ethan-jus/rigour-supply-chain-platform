@@ -38,7 +38,9 @@ class PaymentVoucherAuditServiceTest {
         when(store.payments(tenant.toString(),"order:read")).thenReturn(List.of(a,b));
         when(store.reviews(tenant.toString())).thenReturn(Map.of());
         assertThat(service.paymentStates(List.of("2","unauthorized")))
-                .containsOnlyKeys("2").containsEntry("2",new PaymentAuditState("NORMAL",List.of(),List.of(new VoucherTime(java.time.Instant.parse("2026-08-01T00:00:00Z"),"SECOND"))));
+                .containsOnlyKeys("2").containsEntry("2",new PaymentAuditState("NORMAL",List.of(),
+                        List.of(new VoucherTime(java.time.Instant.parse("2026-08-01T00:00:00Z"),"SECOND")),
+                        List.of(new VoucherFact(java.time.Instant.parse("2026-08-01T00:00:00Z"),"SECOND",new BigDecimal("300"),"T"))));
         assertThatThrownBy(() -> service.paymentStates(Collections.nCopies(201,"1"))).isInstanceOf(BusinessException.class);
         assertThat(service.paymentStates(List.of())).isEmpty();
     }
@@ -55,6 +57,7 @@ class PaymentVoucherAuditServiceTest {
         when(store.reviews(tenant.toString())).thenReturn(Map.of());
         var state = service.paymentStates(List.of("1")).get("1");
         assertThat(state.voucherTimes()).containsExactly(new VoucherTime(paidTime,"SECOND"));
+        assertThat(state.voucherFacts()).containsExactly(new VoucherFact(paidTime,"SECOND",evidence.amount(),evidence.transactionNo()));
         assertThat(state.statusCode()).isEqualTo("PENDING_REVIEW");
         assertThat(payment.time()).isEqualTo(paymentTime);
         verify(store,never()).appendReview(any(),any(),any(),any(),any(),any(),any(),any());
