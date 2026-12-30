@@ -39,7 +39,7 @@ public class StorePoolController {
     }
     @GetMapping("/intake/location")
     public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem,
-            @RequestParam(defaultValue="false") boolean allowBackup){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem,allowBackup));}
+            @RequestParam(defaultValue="true") boolean allowBackup){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem,allowBackup));}
     @GetMapping("/intake/company-search")
     public ApiResponse<List<SearchMatch>> companySearch(@RequestParam(defaultValue="") String keyword, @RequestParam(defaultValue="false") boolean recent, @RequestParam(defaultValue="") String areaCode,
             @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="PUBLIC") String view) {
@@ -47,9 +47,11 @@ public class StorePoolController {
     }
     @GetMapping("/intake/discover")
     public ResponseEntity<ApiResponse<IntakeResult>> discover(@ModelAttribute IntakeQuery query,
-            @RequestParam(defaultValue="false") boolean ownership, @RequestParam(defaultValue="false") boolean allowBackup) {
+            @RequestParam(defaultValue="false") boolean ownership, @RequestParam(required=false) Boolean allowBackup) {
+        // 254 / 257 的公海搜索会传 ownership=true，但尚无 allowBackup 和独立 ticket 字段。
+        if (ownership && allowBackup == null) return LegacyStoreIntake.discover(service, query);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(ApiResponse.success(service.discover(query,ownership,allowBackup)));
+                .body(ApiResponse.success(service.discover(query,ownership,Boolean.TRUE.equals(allowBackup))));
     }
     @GetMapping("/intake/types")
     public ApiResponse<List<com.rigour.settings.api.v1.model.DictItemView>> intakeTypes(){return ApiResponse.success(service.intakeTypes());}
@@ -58,9 +60,12 @@ public class StorePoolController {
     @PostMapping("/intake/map")
     public ApiResponse<Admission> admitMap(@RequestBody MapAdmission command){return ApiResponse.success(service.admitMap(command));}
     @PostMapping("/intake/amap")
-    public ApiResponse<Admission> admit(@RequestBody AmapAdmission command){return ApiResponse.success(service.admit(command));}
+    public ApiResponse<Admission> admit(@RequestBody AmapAdmission command) {
+        var mapped = LegacyStoreIntake.admission(command);
+        return ApiResponse.success(mapped == null ? service.admit(command) : service.admitMap(mapped));
+    }
     @PutMapping("/leads/{id}")
-    public ApiResponse<Lead> resubmit(@PathVariable String id,@RequestBody Resubmit command){return ApiResponse.success(service.resubmit(id,command));}
+    public ApiResponse<Lead> resubmit(@PathVariable String id,@RequestBody Resubmit command){return ApiResponse.success(service.resubmit(id,LegacyStoreIntake.manual(command)));}
     @PostMapping("/leads/{id}/storefront-review")
     public ApiResponse<Lead> requestStorefrontReview(@PathVariable String id, @RequestBody StorefrontReviewRequest command) {
         return ApiResponse.success(service.requestStorefrontReview(id, command));
@@ -138,7 +143,7 @@ public class StorePoolController {
         service.archive(id,true,command);return ApiResponse.success(null);
     }
     @PostMapping("/leads")
-    public ApiResponse<Lead> submit(@RequestBody LeadCommand command){return ApiResponse.success(service.submit(command));}
+    public ApiResponse<Lead> submit(@RequestBody LeadCommand command){return ApiResponse.success(service.submit(LegacyStoreIntake.manual(command)));}
     @PostMapping("/leads/{id}/review")
     public ApiResponse<Lead> review(@PathVariable String id,@RequestBody Review command){return ApiResponse.success(service.review(id,command));}
     @GetMapping("/coverage")

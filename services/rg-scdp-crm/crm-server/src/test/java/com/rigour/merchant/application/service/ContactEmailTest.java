@@ -19,7 +19,8 @@ class ContactEmailTest {
     private final String key = "fixed-request-0001";
     private final String email = "Li+tag@sub.example.com";
     private final StoreContactStore store = mock(StoreContactStore.class);
-    private final StoreContactService service = new StoreContactService(mock(StorePoolService.class),store,Clock.systemUTC());
+    private final StorePoolService pools = mock(StorePoolService.class);
+    private final StoreContactService service = new StoreContactService(pools,store,Clock.systemUTC());
     private final Method method = new Method("3","EMAIL",email,"PENDING",null,null,null,1);
     private final Contact row = new Contact("2","甲",1,"店长",false,"ACTIVE",1,List.of(method),List.of());
 
@@ -68,7 +69,10 @@ class ContactEmailTest {
 
     @Test void lastMileFilteringDoesNotMutateSharedSnapshots() {
         var api = new StoreContactController(service);
-        when(store.list(any(),eq("1"))).thenReturn(List.of(row));
+        var scope = mock(StoreScope.class);
+        doAnswer(call -> call.<java.util.function.Function<StoreScope, List<Contact>>>getArgument(2).apply(scope))
+                .when(pools).contactRead(eq("1"), eq("MINE"), any());
+        when(store.list(same(scope),eq("1"))).thenReturn(List.of(row));
         when(store.reception(any(),eq("1"),eq("4"))).thenReturn(List.of(row));
         assertThat(api.list("1","MINE",true).data().getFirst().methods()).isEmpty();
         setField(api,"readEmail",true);

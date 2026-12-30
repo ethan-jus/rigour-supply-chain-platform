@@ -7,6 +7,15 @@ import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.context.ContextTrustProperties;
 import com.rigour.shared.core.exception.RequestValidationException;
 import com.rigour.tenant.iam.api.v1.model.StoreAccessView;
+import com.rigour.merchant.api.StorePoolController;
+import com.rigour.merchant.api.StoreLeadPhotoController;
+import com.rigour.shared.core.api.ApiErrorDetail;
+import com.rigour.shared.core.api.ErrorCode;
+import com.rigour.shared.core.exception.BusinessException;
+import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
@@ -75,5 +84,115 @@ class StoreCandidateTicketsTest {
         assertThat(rows).singleElement().satisfies(hit->assertThat(hit.poi().ticket()).isNull());
         assertThatThrownBy(()->svc.admit(new AmapAdmission(id,"A1","TIANDITU"))).isInstanceOf(RequestValidationException.class);
         verify(maps,never()).detail(anyString(),anyString());
+    }
+
+    private static final String BASE="/api/v1/crm/stores/intake";
+    private static final IntakeQuery QUERY=new IntakeQuery("新星台球","110101",null,null,null,null);
+
+    @Test void releasedAppsRoundTripOpaquePoiIdThroughTheOldRoutesWithoutLosingOrigin() throws Exception {
+        access("t","u","1","110101");
+        var service=new StorePoolService(refs,null,db,maps,null,null,tickets(0));
+        var controller=new StorePoolController(service);
+        var mvc=MockMvcBuilders.standaloneSetup(controller).build();
+        var json=new ObjectMapper();
+        when(maps.discover("t","新星台球","110101",null,null,null)).thenReturn(List.of(poi));
+        when(db.intakeCandidates(any(),eq(List.of(poi)))).thenReturn(List.of(new IntakeCandidate(poi,"NEW",null,null)));
+        when(db.admitCandidate(any(),eq(new AmapAdmission(id,poi.id(),"TIANDITU")),eq(poi),isNull()))
+                .thenReturn(new Admission("42",poi.name()));
+        var response=mvc.perform(get(BASE+"/discover").param("ownership","true")
+                .param("keyword",QUERY.keyword()).param("areaCode",QUERY.areaCode()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        var data=json.readTree(response.getContentAsByteArray()).get("data");
+        var candidate=data.get("items").get(0);
+        assertThat(data.get("coordinateSystem").asText()).isEqualTo("GCJ02");
+        assertThat(candidate.get("state").asText()).isEqualTo("NEW");
+        var wirePoi=candidate.get("poi");
+        assertThat(wirePoi.get("provider").asText()).isEqualTo("TIANDITU");
+        assertThat(wirePoi.hasNonNull("ticket")).isFalse();
+        var opaque=wirePoi.get("id").asText();
+        assertThat(opaque).isNotEqualTo(poi.id()).startsWith("map:v1:");
+        var admission=mvc.perform(post(BASE+"/amap").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("requestId",id,"poiId",opaque))))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(json.readTree(admission.getContentAsByteArray()).at("/data/storeId").asText()).isEqualTo("42");
+        verify(maps).discover("t","新星台球","110101",null,null,null);
+        verifyNoMoreInteractions(maps);
+        assertThatThrownBy(()->controller.admit(new AmapAdmission(id,opaque+"x")))
+                .isInstanceOf(RequestValidationException.class);
+        access("t","different-user","1","110101");
+        assertThatThrownBy(()->controller.admit(new AmapAdmission(id,opaque)))
+                .isInstanceOf(RequestValidationException.class);
+        access("t","u","1","110102");
+        assertThatThrownBy(()->controller.admit(new AmapAdmission(id,opaque)))
+                .isInstanceOf(AuthorizationDeniedException.class);
+        verify(db,times(1)).admitCandidate(any(),any(),any(),any());
+    }
+
+    @Test void legacyReviewCannotBecomeAnAdmissionOrAnAmapLead() throws Exception {
+        access("t","u","1","110101");
+        var controller=new StorePoolController(new StorePoolService(refs,null,db,maps,null,null,tickets(0)));
+        when(maps.discover("t","新星台球","110101",null,null,null)).thenReturn(List.of(poi));
+        when(db.intakeCandidates(any(),eq(List.of(poi)))).thenReturn(List.of(new IntakeCandidate(poi,"REVIEW",null,null)));
+        var item=controller.discover(QUERY,true,null).getBody().data().items().get(0);
+        assertThat(item.state()).isEqualTo("REVIEW");
+        assertThatThrownBy(()->controller.admit(new AmapAdmission(id,item.poi().id())))
+                .isInstanceOf(RequestValidationException.class);
+        verify(db,never()).admitCandidate(any(),any(),any(),any());
+        var svc=mock(StorePoolService.class);
+        var photo=new StoreLeadPhotoController(svc,new ObjectMapper());
+        var file=new MockMultipartFile("file",new byte[]{1,2,3});
+        var legacy=new LeadCommand(id,poi.name(),"改过的地址","110101",poi.longitude(),poi.latitude(),
+                null,"POI_080113","GCJ02",item.poi().id());
+        var manual=new LeadCommand(id,poi.name(),"改过的地址","110101",poi.longitude(),poi.latitude(),
+                null,"POI_080113","GCJ02");
+        var json=new ObjectMapper();
+        photo.submit(json.writeValueAsString(legacy),file);
+        verify(svc).submit(eq(manual),any(byte[].class));
+        photo.resubmit("12",json.writeValueAsString(new Resubmit(7,legacy)),file);
+        verify(svc).resubmit(eq("12"),eq(new Resubmit(7,manual)),any(byte[].class));
+        photo.resubmitWithoutPhoto("12",new Resubmit(7,legacy));
+        verify(svc).resubmitWithoutPhoto("12",new Resubmit(7,manual));
+        var ctrl=new StorePoolController(svc);
+        ctrl.submit(legacy);
+        verify(svc).submit(manual);
+        ctrl.resubmit("12",new Resubmit(7,legacy));
+        verify(svc).resubmit("12",new Resubmit(7,manual));
+    }
+
+    @Test void legacyManualEntryOnlyDegradesExplicitMapOutages() {
+        var svc=mock(StorePoolService.class);
+        var ctrl=new StorePoolController(svc);
+        var failure=new BusinessException(ErrorCode.SERVICE_UNAVAILABLE,"暂不可用",List.of(
+                new ApiErrorDetail("amap","AMAP_DAILY_LIMIT","限额"),
+                new ApiErrorDetail("tianditu","TIANDITU_LIMIT","限额")));
+        var other=new BusinessException(ErrorCode.SERVICE_UNAVAILABLE);
+        when(svc.discover(QUERY,true,true)).thenThrow(failure,failure,other);
+        var response=ctrl.discover(QUERY,true,null);
+        assertThat(response.getHeaders().getFirst("X-Store-Map-Status")).isEqualTo("unavailable");
+        assertThat(response.getBody().data().items()).isEmpty();
+        assertThat(response.getBody().data().coordinateSystem()).isEqualTo("GCJ02");
+        assertThatThrownBy(()->ctrl.discover(QUERY,true,true)).isSameAs(failure);
+        assertThatThrownBy(()->ctrl.discover(QUERY,true,null)).isSameAs(other);
+    }
+
+    @Test void backupAwareAndExplicitOptOutKeepTheirContractsAndOldLocationEnablesFallback() throws Exception {
+        var svc=mock(StorePoolService.class);
+        var ctrl=new StorePoolController(svc);
+        var signed=tickets(0).issue(access("t","u","1","110101"),poi);
+        var result=new IntakeResult(List.of(new IntakeCandidate(signed,"NEW",null,null)),"GCJ02");
+        when(svc.discover(QUERY,true,true)).thenReturn(result);
+        assertThat(ctrl.discover(QUERY,true,true).getBody().data()).isSameAs(result);
+        ctrl.discover(QUERY,true,false);
+        verify(svc).discover(QUERY,true,false);
+        ctrl.discover(QUERY,false,null);
+        verify(svc).discover(QUERY,false,false);
+        var command=new AmapAdmission(id,"B0001");
+        ctrl.admit(command);
+        verify(svc).admit(command);
+        verify(svc,never()).admitMap(any());
+        var mvc=MockMvcBuilders.standaloneSetup(ctrl).build();
+        mvc.perform(get(BASE+"/location").param("longitude","116.4")
+                .param("latitude","39.9").param("coordinateSystem","WGS84")).andExpect(status().isOk());
+        verify(svc).intakeLocation(116.4,39.9,"WGS84",true);
     }
 }

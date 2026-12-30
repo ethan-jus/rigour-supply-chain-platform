@@ -24,17 +24,17 @@ public class StoreLeadPhotoController {
 
     @PostMapping(value="/with-photo", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<Lead> submit(@RequestParam String command, @RequestPart("file") MultipartFile file) throws IOException {
-        return ApiResponse.success(service.submit(decode(command, LeadCommand.class), file.getBytes()));
+        return ApiResponse.success(service.submit(LegacyStoreIntake.manual(decode(command, LeadCommand.class)), file.getBytes()));
     }
 
     @PostMapping(value="/{id}/with-photo", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<Lead> resubmit(@PathVariable String id, @RequestParam String command, @RequestPart("file") MultipartFile file) throws IOException {
-        return ApiResponse.success(service.resubmit(id,decode(command, Resubmit.class),file.getBytes()));
+        return ApiResponse.success(service.resubmit(id,LegacyStoreIntake.manual(decode(command, Resubmit.class)),file.getBytes()));
     }
 
     @PutMapping("/{id}/without-photo")
     public ApiResponse<Lead> resubmitWithoutPhoto(@PathVariable String id, @RequestBody Resubmit command) {
-        return ApiResponse.success(service.resubmitWithoutPhoto(id, command));
+        return ApiResponse.success(service.resubmitWithoutPhoto(id, LegacyStoreIntake.manual(command)));
     }
 
     private <T> T decode(String command, Class<T> type) {
