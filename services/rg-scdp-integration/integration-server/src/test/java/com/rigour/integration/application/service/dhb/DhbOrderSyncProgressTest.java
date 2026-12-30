@@ -47,6 +47,32 @@ class DhbOrderSyncProgressTest {
     }
 
     @Test
+    void changingOrderTotalFailsWithoutAcceptingAnIncompleteWindow() {
+        var worker = service();
+        var work = mock(DhbIncrementalWorkStore.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(worker, "incrementalWork", work);
+        var summaries = java.util.stream.IntStream.range(0, 100).mapToObj(i ->
+                new DhbClient.OrderSummary("O" + i, "O" + i, "submitted", BigDecimal.TEN,
+                        from, from, "C1", null, Map.of())).toList();
+        when(work.stage(eq(tenant), eq(connector), eq("SALES_ORDER"), anyList(), any()))
+                .thenReturn(summaries.stream().map(DhbClient.OrderSummary::orderNumber)
+                        .collect(java.util.stream.Collectors.toSet()));
+        when(client.getOrders(any(), any())).thenReturn(
+                new DhbClient.Page<>(DhbClient.PageRequest.first(100), 200, summaries),
+                new DhbClient.Page<>(new DhbClient.PageRequest(100, 100), 199, List.of()));
+
+        assertThatThrownBy(() -> worker.runOrderPull(
+                DhbSyncOrchestrationService.serviceCaller(tenant), taskId,
+                new SyncRunCommand(from, to, null, null, null, "SALES_ORDER"), 500, s -> {}))
+                .hasMessageContaining("DHB_PAGE_TOTAL_CHANGED");
+        verify(store).finishRun(eq(tenant), any(), eq(taskId), any(), eq(from), eq(to),
+                eq("FAILED"), eq(100L), eq(0L), eq(100L), anyLong(), any(), eq("DHB_SYNC_FAILED"),
+                contains("DHB_PAGE_TOTAL_CHANGED"));
+        verify(client, never()).getOrderContent(any(), any());
+        verifyNoInteractions(projection);
+    }
+
+    @Test
     void generalOrderSyncDoesNotPullOrRetryPausedShipmentAndTransferBacklog() {
         var worker = service();
         var work = mock(DhbIncrementalWorkStore.class);

@@ -42,6 +42,7 @@ public class DhbPageSyncJobService {
                         return t;
                     });
     private final Set<Key> owned = ConcurrentHashMap.newKeySet();
+    private final ConcurrentMap<Key, Completion> pendingCompletions = new ConcurrentHashMap<>();
     private volatile boolean stopping;
 
     public DhbPageSyncJobService(
@@ -114,15 +115,12 @@ public class DhbPageSyncJobService {
                                                                     stage,
                                                                     clock.instant()),
                                                     true);
-                            store.finish(
-                                    key.tenant(),
-                                    key.id(),
+                            complete(key, new Completion(
                                     "FAILED".equals(result.status()) ? "FAILED" : "SUCCEEDED",
                                     "SUCCEEDED".equals(result.status())
                                             ? "同步结束，请查看各项结果"
                                             : "扫描结束，仍有失败或待核对项，请查看各项结果；不代表全部更新成功",
-                                    result,
-                                    clock.instant());
+                                    result, clock.instant(), null));
                         } catch (RuntimeException error) {
                             log.error(
                                     "订货宝后台同步结束异常 jobId={} type={}",
@@ -135,23 +133,19 @@ public class DhbPageSyncJobService {
                                             instanceof
                                             com.rigour.integration.application.port.out
                                                     .CrmDhbDomainSyncClient.OutcomeUnknown;
-                            if (error instanceof CrmDhbDomainSyncClient.OutcomeUnknown lost
-                                    && lost.jobId() != null)
-                                store.dependency(key.tenant(), key.id(), lost.jobId());
-                            store.finish(
-                                    key.tenant(),
-                                    key.id(),
+                            UUID dependency = error instanceof CrmDhbDomainSyncClient.OutcomeUnknown lost
+                                    ? lost.jobId() : null;
+                            complete(key, new Completion(
                                     uncertain ? "UNKNOWN" : "FAILED",
                                     uncertain ? "跨服务状态暂不可确认，请核对后台任务，勿重复提交" : "后台执行失败，请查看同步批次问题后重试",
-                                    null,
-                                    clock.instant());
+                                    null, clock.instant(), dependency));
                         } finally {
                             owned.remove(key);
                         }
                     });
         } catch (RejectedExecutionException full) {
             owned.remove(key);
-            store.finish(key.tenant(), key.id(), "FAILED", "后台任务队列已满，本次未执行", null, clock.instant());
+            complete(key, new Completion("FAILED", "后台任务队列已满，本次未执行", null, clock.instant(), null));
         }
         return observed(caller.tenantId(), store.find(caller.tenantId(), requestId).orElseThrow());
     }
@@ -176,6 +170,11 @@ public class DhbPageSyncJobService {
 
     public DhbPageSyncJob reconcile(UUID tenant, DhbPageSyncJob job) {
         if (owned.contains(new Key(tenant, job.jobId()))) return job;
+        Key key = new Key(tenant, job.jobId());
+        if (pendingCompletions.containsKey(key)) {
+            persistCompletion(key);
+            return store.find(tenant, job.jobId()).orElse(job);
+        }
         if (Set.of("QUEUED", "RUNNING").contains(job.status())) {
             if (!job.heartbeatAt().isBefore(clock.instant().minusSeconds(900))) return job;
             try {
@@ -256,7 +255,33 @@ public class DhbPageSyncJobService {
         return job;
     }
 
+    // 结束回执落库失败不能将成功任务改成失败，也不能重执行业务。复用原时间和依赖编号。
+    private void complete(Key key, Completion completion) {
+        pendingCompletions.put(key, completion);
+        persistCompletion(key);
+    }
+
+    private void persistCompletion(Key key) {
+        pendingCompletions.computeIfPresent(key, (k, completion) -> {
+            try {
+                if (completion.dependency() != null)
+                    store.dependency(k.tenant(), k.id(), completion.dependency());
+                store.finish(k.tenant(), k.id(), completion.status(), completion.stage(),
+                        completion.result(), completion.finishedAt());
+                return null;
+            } catch (RuntimeException error) {
+                log.warn("同步结束回执暂未落库，将重试 jobId={} status={} type={}",
+                        k.id(), completion.status(), error.getClass().getSimpleName());
+                return completion;
+            }
+        });
+    }
+
+    private record Completion(String status, String stage, DhbSyncOrchestrationResult result,
+            Instant finishedAt, UUID dependency) {}
+
     private void beat() {
+        pendingCompletions.keySet().forEach(this::persistCompletion);
         for (var key : owned)
             try {
                 store.heartbeat(key.tenant(), key.id(), clock.instant());
@@ -280,6 +305,7 @@ public class DhbPageSyncJobService {
             Thread.currentThread().interrupt();
         } finally {
             heartbeat.shutdown();
+            pendingCompletions.keySet().forEach(this::persistCompletion);
         }
     }
 
