@@ -13,6 +13,13 @@ class PaymentVoucherAuditEngineTest {
         return new Payment(id,"PAY-"+id,id,"SO-"+id,"客户","销售",new BigDecimal(amount),Instant.parse("2026-09-01T00:00:00Z"),excluded?"CANCELLED":"CHECKED",excluded,primary,Arrays.stream(e).map(Evidence::key).toList(),List.of(e));
     }
     AuditGroup transaction(List<Payment> p,String n) {return PaymentVoucherAuditEngine.scan(p,Map.of()).groups().stream().filter(g->n.equals(g.transactionNo())).findFirst().orElseThrow();}
+    @Test void displayRegionDoesNotInvalidateExistingFinancialReview() {
+        var payment=p("1","100",false,"X",e("a","100","X"));
+        var previous=transaction(List.of(payment), "X");
+        var updated=transaction(List.of(payment.withRegion("HZ")), "X");
+        assertThat(updated.payments().getFirst().regionCode()).isEqualTo("HZ");
+        assertThat(updated.fingerprint()).isEqualTo(previous.fingerprint());
+    }
     @Test void combinedPaymentCountsVoucherOnceAndIgnoresCancelledAndDuplicateImages() {
         var group=transaction(List.of(p("1","702",false,"X",e("a","1625.4","X"),e("b","1625.4","X")),p("2","248.4",false,"X",e("a","1625.4","X")),p("3","216",false,"X",e("a","1625.4","X")),p("4","108",false,"X",e("a","1625.4","X")),p("5","351",false,"X",e("a","1625.4","X")),p("6","900",true,"X",e("a","1625.4","X"))),"X");
         assertThat(group.result()).isEqualTo("BALANCED");assertThat(group.allocatedAmount()).isEqualByComparingTo("1625.4");assertThat(group.voucherAmount()).isEqualByComparingTo("1625.4");

@@ -19,7 +19,20 @@ public final class PaymentVoucherAuditModels {
     }
     public record Payment(String id, String paymentNo, String orderId, String orderNo,
             String customer, String salesperson, BigDecimal amount, Instant time, String status,
-            boolean excluded, String primaryTransaction, List<String> attachmentKeys, List<Evidence> evidence) {}
+            boolean excluded, String primaryTransaction, List<String> attachmentKeys, List<Evidence> evidence,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String regionCode) {
+        public Payment(String id, String paymentNo, String orderId, String orderNo, String customer, String salesperson,
+                BigDecimal amount, Instant time, String status, boolean excluded, String primaryTransaction,
+                List<String> attachmentKeys, List<Evidence> evidence) {
+            this(id, paymentNo, orderId, orderNo, customer, salesperson, amount, time, status, excluded,
+                    primaryTransaction, attachmentKeys, evidence, null);
+        }
+        public Payment withRegion(String region) {
+            return new Payment(id, paymentNo, orderId, orderNo, customer, salesperson, amount, time, status,
+                    excluded, primaryTransaction, attachmentKeys, evidence, region);
+        }
+    }
     public record Review(String id, String fingerprint, String conclusion, String note, String actor,
             Instant time, List<String> paymentIds, List<String> reasonCodes) {
         public Review(String id, String fingerprint, String conclusion, String note, String actor,

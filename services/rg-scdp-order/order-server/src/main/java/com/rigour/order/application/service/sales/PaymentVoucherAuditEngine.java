@@ -106,7 +106,8 @@ public final class PaymentVoucherAuditEngine {
         if(rows.stream().map(Payment::salesperson).filter(Objects::nonNull).distinct().count()>1) reasons.add("涉及多个业务员，请核对归属");
         if(rows.stream().anyMatch(Payment::excluded)) reasons.add("已取消、已删除及未收款记录仅供追溯，不计入本次金额");
         String key=kind+":"+hash(value);
-        String fingerprint=hash(JSON.writeValueAsString(rows));
+        // 地区只用于核查界面筛选。核查依据沿用原字段，地区调整不使历史财务结论失效。
+        String fingerprint=hash(JSON.writeValueAsString(rows.stream().map(row -> row.withRegion(null)).toList()));
         // 不展示包含当前用户不可见回款的历史结论，避免通过备注绕过数据权限。
         var reviews=history.getOrDefault(key,List.of()).stream().filter(r->unique.keySet().containsAll(r.paymentIds())).toList();
         return new AuditGroup(key,kind,kind.equals("TRANSACTION")?value:null,firstImage,result,reasons,amount,total,excess,unresolved,rows,
