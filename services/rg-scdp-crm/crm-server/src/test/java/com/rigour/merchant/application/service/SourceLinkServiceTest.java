@@ -53,11 +53,23 @@ class SourceLinkServiceTest {
     }
     @AfterEach void close() { TestAuthorizationContext.clear(); }
 
+    @Test void emptyStoreSkipsOrdersAndLinkedStoreUsesOnlyItsOwnId() {
+        flags.add(tenant+"/ALL/DINGHUOBAO/lookup");
+        var scope = scope(tenant,LIBRARY,true);
+        assertThat(directory.sources(scope,"10").status()).isEqualTo("CONFIRMED_EMPTY");
+        verifyNoInteractions(orders);
+        when(links.sources(tenant.toString(),"11",List.of())).thenReturn(
+                List.of(new Entry("订货宝","ABC","OLD",List.of(),"","ACTIVE",0,5000,1L)));
+        assertThat(directory.sources(scope,"11").status()).isEqualTo("CONNECTED");
+        verify(orders).linked("11",null);
+        verifyNoMoreInteractions(orders);
+    }
+
     @Test void nationalLookupDoesNotGrantPilotOrCrossTenantWrites() {
         flags.add(tenant+"/ALL/DINGHUOBAO/lookup");
         assertThat(service.capabilities()).isEqualTo(new SourceLinkService.Capabilities(false,false,true));
         service.lookup("OLD",null,null);
-        verify(orders).history("__LINKED__");
+        verify(orders).linked(null,"OLD");
         assertThatThrownBy(service::generate).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(() -> service.decide(decision,false)).isInstanceOf(AuthorizationDeniedException.class);
         signIn(Set.of(LIBRARY,LEDGER));

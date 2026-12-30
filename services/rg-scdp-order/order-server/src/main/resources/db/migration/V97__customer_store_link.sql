@@ -18,6 +18,7 @@ CREATE TABLE order_customer_store_link (
 -- store_link_id 非空表示仅归店，不能走授权提单、私海保护期或成交事实投递。
 ALTER TABLE order_sales_order
     ADD COLUMN store_link_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci NULL,
+    ADD KEY ix_order_store_link (tenant_id,store_link_id),
     ADD CONSTRAINT ck_order_customer_store_link CHECK (
         store_link_id IS NULL OR (store_id IS NOT NULL
         AND ownership_id IS NULL AND store_request_id IS NULL AND store_submission_status IS NULL

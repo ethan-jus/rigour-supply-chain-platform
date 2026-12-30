@@ -591,6 +591,7 @@ public class JdbcOrderHistorySyncStore implements OrderHistorySyncStore {
                 WHERE o.tenant_id=? AND o.source_system_code='DINGHUOBAO' AND o.source_order_no=?
                   AND o.customer_id=? AND o.store_id IS NULL AND o.store_request_id IS NULL
                   AND o.ownership_id IS NULL AND o.store_submission_status IS NULL
+                  AND o.store_effective_at IS NULL AND o.crm_fact_revision=0
                 """, t,t,c.sourceNo(),c.attribution().customerId());
         restoreCancelledOrderDetails(t, actor, c);
         if (jdbc.queryForObject("SELECT COUNT(*) FROM order_dhb_projection_change_audit WHERE tenant_id=?"

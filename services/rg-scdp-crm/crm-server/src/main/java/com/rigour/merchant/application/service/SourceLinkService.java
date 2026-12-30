@@ -153,6 +153,6 @@ public class SourceLinkService {
         var access = lookupScopes();
         var tenant = access.getFirst().access().tenantId();
         return links.lookup(access, code, sourceCode, customers == null ? Set.of() : Set.copyOf(customers),
-                code == null ? List.of() : directory.linkedHistory(tenant));
+                code == null ? List.of() : directory.linkedHistory(tenant, null, code));
     }
 }

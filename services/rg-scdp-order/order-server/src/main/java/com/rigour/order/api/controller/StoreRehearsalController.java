@@ -13,8 +13,10 @@ public class StoreRehearsalController {
     public StoreRehearsalController(StoreRehearsalService service) { this.service = service; }
 
     @GetMapping(SourceLink.HISTORY)
-    public ResponseEntity<List<SourceLink.History>> history(@RequestParam String region) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.history(region));
+    public ResponseEntity<List<SourceLink.History>> history(
+            @RequestParam(required=false) String region, @RequestParam(required=false) String storeId,
+            @RequestParam(required=false) String code) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.history(region, storeId, code));
     }
 
     @GetMapping("/api/v1/orders/store-links/xian/rehearsal")

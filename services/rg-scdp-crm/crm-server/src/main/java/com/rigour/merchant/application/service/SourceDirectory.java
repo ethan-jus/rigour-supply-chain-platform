@@ -32,10 +32,10 @@ public class SourceDirectory {
         return sources && flags.contains(tenant + "/ALL/DINGHUOBAO/lookup");
     }
 
-    List<History> linkedHistory(String tenant) {
+    List<History> linkedHistory(String tenant, String storeId, String code) {
         if (!national(tenant)) return history(tenant);
         if (!AuthorizationContext.hasPermission(LEDGER)) return List.of();
-        return Objects.requireNonNull(orders.history("__LINKED__"));
+        return Objects.requireNonNull(orders.linked(storeId, code));
     }
 
     List<History> history(String tenant) {
@@ -46,7 +46,11 @@ public class SourceDirectory {
     StoreSources sources(StoreScope scope, String id) {
         String tenant = scope.access().tenantId();
         if (!national(tenant) && !enabled(tenant, "read")) return new StoreSources(id, "NOT_CONNECTED");
-        var items = links.sources(tenant, id, linkedHistory(tenant));
+        var items = links.sources(tenant, id, List.of());
+        if (!items.isEmpty() && AuthorizationContext.hasPermission(LEDGER)) {
+            var history = linkedHistory(tenant, id, null);
+            if (!history.isEmpty()) items = links.sources(tenant, id, history);
+        }
         return new StoreSources(id, items.isEmpty() ? "CONFIRMED_EMPTY" : "CONNECTED", items);
     }
 }

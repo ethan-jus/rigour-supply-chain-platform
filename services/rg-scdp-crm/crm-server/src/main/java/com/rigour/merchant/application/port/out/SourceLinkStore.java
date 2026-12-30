@@ -17,5 +17,6 @@ public interface SourceLinkStore {
 
     interface Orders {
         List<History> history(String region);
+        List<History> linked(String storeId, String code);
     }
 }

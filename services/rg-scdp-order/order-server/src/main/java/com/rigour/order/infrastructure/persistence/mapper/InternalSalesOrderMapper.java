@@ -16,6 +16,7 @@ public interface InternalSalesOrderMapper extends BaseMapper<InternalSalesOrderE
                     o.updated_time=o.updated_time
                 WHERE o.tenant_id=#{tenant} AND o.id=#{id} AND o.ownership_id IS NULL
                   AND o.store_request_id IS NULL AND o.store_submission_status IS NULL
+                  AND o.store_effective_at IS NULL AND o.crm_fact_revision=0
                   AND (o.store_id IS NULL OR o.store_link_id IS NOT NULL)
                   AND (o.store_link_id IS NOT NULL OR l.link_id IS NOT NULL)
                 """)

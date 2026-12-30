@@ -44,15 +44,28 @@ public class JdbcStoreRehearsal implements StoreRehearsal {
     public List<History> history(String tenant, String region) {
         var args = new ArrayList<Object>();
         var allowed = scope.registerPredicate(RegisterPage.ORDERS);
-        String filter;
-        if ("__LINKED__".equals(region)) {
-            args.add(tenant);
-            args.addAll(allowed.args());
-            filter=" WHERE o.tenant_id=? AND o.store_link_id IS NOT NULL AND (" + allowed.sql() + ")";
-        } else filter=where(tenant,region,allowed,args);
+        String filter=where(tenant,region,allowed,args);
         return db.query("SELECT o.customer_id,o.customer_code_snapshot,o.order_date " + FROM + filter
                 + " AND o.deleted=0 AND o.customer_code_snapshot IS NOT NULL AND o.order_date IS NOT NULL AND o.customer_id IS NOT NULL",
                 (r,i) -> new History(r.getString(1),r.getString(2),time(r)),args.toArray());
+    }
+
+    public List<History> linked(String tenant, Long storeId, String code) {
+        if ((storeId == null) == (code == null)) throw new IllegalArgumentException("门店或编码必选其一");
+        var allowed = scope.registerPredicate(RegisterPage.ORDERS);
+        var args = new ArrayList<Object>();
+        args.add(tenant);
+        args.add(storeId != null ? storeId : code);
+        args.addAll(allowed.args());
+        String match = storeId != null ? "o.store_id=?" : "o.customer_code_snapshot=?";
+        // 全国关联只有一个有效区间。单店及旧码查找只返回可见的、已核准的客户编码。
+        var rows = db.query("SELECT o.customer_id,o.customer_code_snapshot,MIN(o.order_date) AS order_date " + FROM
+                + " WHERE o.tenant_id=? AND " + match + " AND o.store_link_id IS NOT NULL AND (" + allowed.sql() + ")"
+                + " AND o.deleted=0 AND o.customer_code_snapshot IS NOT NULL AND o.order_date IS NOT NULL AND o.customer_id IS NOT NULL"
+                + " GROUP BY o.customer_id,o.customer_code_snapshot,BINARY o.customer_code_snapshot LIMIT 501",
+                (r,i) -> new History(r.getString(1),r.getString(2),time(r)),args.toArray());
+        if (rows.size() > 500) throw new IllegalStateException("门店历史编码超过查询上限");
+        return rows;
     }
 
     // Child totals are independently authorised. No join to a one-to-many table may multiply an order.

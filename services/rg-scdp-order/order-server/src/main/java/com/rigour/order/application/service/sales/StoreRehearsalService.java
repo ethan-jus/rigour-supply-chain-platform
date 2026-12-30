@@ -45,10 +45,19 @@ public class StoreRehearsalService {
         return caller.tenantId().toString();
     }
 
-    public List<History> history(String region) {
-        if (region == null || region.isBlank() || region.length() > 128)
-            throw new RequestValidationException("请核对原销售地区");
-        return store.history(tenant(),region);
+    public List<History> history(String region, String storeId, String code) {
+        String tenant = tenant();
+        if ((region == null ? 0 : 1) + (storeId == null ? 0 : 1) + (code == null ? 0 : 1) != 1)
+            throw new RequestValidationException("请选择唯一的查询条件");
+        if (region != null && !region.isBlank() && region.length() <= 128)
+            return store.history(tenant, region);
+        if (code != null && !code.isBlank() && code.length() <= 50)
+            return store.linked(tenant, null, code);
+        if (storeId != null && storeId.matches("[1-9][0-9]{0,18}")) {
+            try { return store.linked(tenant, Long.valueOf(storeId), null); }
+            catch (NumberFormatException ignored) { /* 超过 BIGINT 上限 */ }
+        }
+        throw new RequestValidationException("请核对原销售地区、门店或客户编码");
     }
 
     public Report report() {

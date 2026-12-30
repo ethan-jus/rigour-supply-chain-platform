@@ -24,8 +24,16 @@ public class HttpSourceHistory implements SourceLinkStore.Orders {
     }
 
     public List<SourceLink.History> history(String region) {
+        return fetch("region", region);
+    }
+
+    public List<SourceLink.History> linked(String storeId, String code) {
+        return storeId == null ? fetch("code", code) : fetch("storeId", storeId);
+    }
+
+    private List<SourceLink.History> fetch(String field, String value) {
         var uri = UriComponentsBuilder.fromUriString(base).path(SourceLink.HISTORY)
-                .queryParam("region", "{region}").encode().buildAndExpand(region).toUri();
+                .queryParam(field, "{value}").encode().buildAndExpand(value).toUri();
         var headers = OutboundContextHeaders.caller(signer, "GET", uri, AuthorizationContext.requireCurrent());
         return http.get().uri(uri).headers(h -> headers.forEach(h::set)).retrieve()
                 .body(new ParameterizedTypeReference<>() {});

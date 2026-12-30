@@ -92,6 +92,10 @@ class JdbcStoreRehearsalTest {
     }
 
     private StoreRehearsalService.Report report(String mode) {
+        return scoped(mode, StoreRehearsalService::report);
+    }
+
+    private <T> T scoped(String mode, java.util.function.Function<StoreRehearsalService,T> query) {
         var caller = new CallerIdentity("TENANT",user,tenant,user,null,UUID.randomUUID(),1,1,1,Set.of(),
                 Set.of(LEDGER,"order:register-payments:read",LIBRARY,SOURCE_READ,"crm:match:read",
                         "order:fund:read","order:refund:read","order:shipment:read"));
@@ -105,9 +109,28 @@ class JdbcStoreRehearsalTest {
             var service = new StoreRehearsalService(store,evidence);
             return read.execute(tx -> {
                 assertThat(db.queryForObject("SELECT @@session.transaction_read_only", Integer.class)).isOne();
-                return service.report();
+                return query.apply(service);
             });
         } finally { TestAuthorizationContext.clear(); }
+    }
+
+    @Test void exactLinkedHistoryIsCappedToVisibleStoreOrCode() {
+        String t=tenant.toString();
+        db.update("UPDATE order_sales_order SET store_id=customer_id+100,store_link_id=UUID() WHERE tenant_id=? AND customer_id IN (1,2,10)",t);
+        scoped("ALL", service -> {
+            assertThat(service.history(null,"101",null)).extracting(History::code).containsExactly("H1");
+            assertThat(service.history(null,null,"H2")).extracting(History::customerId).containsExactly("2");
+            assertThat(service.history(null,null,"H3")).isEmpty();
+            assertThat(service.history(null,null,"H10")).isEmpty();
+            assertThatThrownBy(() -> service.history(null,null,null)).isInstanceOf(RuntimeException.class);
+            assertThatThrownBy(() -> service.history(null,"101","H2")).isInstanceOf(RuntimeException.class);
+            return true;
+        });
+        scoped("SELF", service -> {
+            assertThat(service.history(null,"102",null)).isEmpty();
+            assertThat(service.history(null,null,"H1")).hasSize(1);
+            return true;
+        });
     }
 
     @Test void nationalMappingPreservesTransactionsAndDoesNotEmitCrmFacts() throws Exception {
