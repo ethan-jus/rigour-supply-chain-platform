@@ -70,4 +70,31 @@ class StoreIntakeDiscoveryTest {
             assertThatThrownBy(()->service.discover(q)).isInstanceOf(RequestValidationException.class);
         verifyNoInteractions(pois,store);
     }
+
+    @Test void unavailableLocationIsRetryableWithoutTreatingAnUnauthorizedAreaAsAnOutage() {
+        assertThat(service.intakeContext().pendingLocationReviewEnabled()).isTrue();
+        when(pois.resolve("t",116.4,39.9,"GCJ02")).thenReturn(
+                new IntakeLocation("FAILED",null,null,null,null),
+                new IntakeLocation("RESOLVED","地址","110102",116.4,39.9));
+        assertThatThrownBy(()->service.intakeLocation(116.4,39.9,"GCJ02"))
+                .isInstanceOfSatisfying(com.rigour.shared.core.exception.BusinessException.class,
+                        e->assertThat(e.getErrorCode()).isEqualTo(com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE));
+        assertThatThrownBy(()->service.intakeLocation(116.4,39.9,"GCJ02"))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+    }
+
+    @Test void pendingLocationSkipsMapCheckAndRequiresAuthorizedAreaAndRealPoint() {
+        when(references.storeTypeCodes("t")).thenReturn(Set.of("POI_080113"));
+        var c = new LeadCommand(UUID.randomUUID().toString(),"店","测试路9号","110101",
+                BigDecimal.TEN,BigDecimal.ONE,null,"POI_080113","GCJ02",null,true);
+        service.submit(c);
+        verify(store).submit(any(),eq(c),isNull(),any(),argThat(check->check.conflict() && check.match()==null));
+        assertThatThrownBy(()->service.submit(new LeadCommand(c.requestId(),c.name(),c.address(),"110102",
+                c.longitude(),c.latitude(),null,c.storeTypeCode(),"GCJ02",null,true)))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertThatThrownBy(()->service.submit(new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),
+                BigDecimal.ZERO,BigDecimal.ZERO,null,c.storeTypeCode(),"GCJ02",null,true)))
+                .isInstanceOf(RequestValidationException.class);
+        verifyNoInteractions(pois);
+    }
 }

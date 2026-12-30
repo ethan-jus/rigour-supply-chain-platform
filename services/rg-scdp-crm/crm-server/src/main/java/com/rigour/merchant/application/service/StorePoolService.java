@@ -261,7 +261,11 @@ public class StorePoolService {
         return store.leads(scope(review?"crm:lead:review":"crm:lead:read"),review,page,size,
                 keyword==null?null:keyword.strip(),status==null||status.isBlank()?null:status);
     }
-    public Context intakeContext(){return scope("crm:lead:create").context();}
+    public Context intakeContext(){
+        var c = scope("crm:lead:create").context();
+        return new Context(c.areaVersion(),c.scopeLabel(),c.national(),c.areas(),c.permissions(),
+                c.employeeId(),c.emptyScopeReason(),c.contactMultiRole(),true);
+    }
     private void searchArea(StoreScope scope,String code) {
         var node=scope.nodes().get(code);
         if(node==null||scope.context().areas().stream().noneMatch(a->code.equals(a.code())))throw new AuthorizationDeniedException("store-area");
@@ -323,7 +327,8 @@ public class StorePoolService {
         var access=scope("crm:lead:create");
         if(!Double.isFinite(longitude)||!Double.isFinite(latitude)||Math.abs(longitude)>180||Math.abs(latitude)>90||!Set.of("WGS84","GCJ02").contains(system))throw new RequestValidationException("位置无效");
         var point=pois.resolve(access.access().tenantId(),longitude,latitude,system);
-        if(point==null||!"RESOLVED".equals(point.status())||point.amapLongitude()==null||point.amapLatitude()==null)throw new RequestValidationException("地址解析暂不可用，请重试");
+        if(point==null||!"RESOLVED".equals(point.status())||point.amapLongitude()==null||point.amapLatitude()==null)throw new com.rigour.shared.core.exception.BusinessException(
+                com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE,"地址解析暂不可用，请重试",List.of());
         maintenanceArea(access,point.adcode());return point;
     }
     public List<SearchMatch> companySearch(String term, String areaCode, int page, String view) {
@@ -415,6 +420,10 @@ public class StorePoolService {
         if(c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90
                 ||!Set.of("GCJ02","WGS84").contains(Objects.toString(c.coordinateSystem(),"")))
             throw new RequestValidationException("请定位门店并选择正确的坐标系");
+        if (c.locationPending() && (c.amapPoiId() != null || !"GCJ02".equals(c.coordinateSystem())
+                || c.longitude().signum() == 0 && c.latitude().signum() == 0)) {
+            throw new RequestValidationException("待核验提报须提供有效地图坐标，不能绑定未核验的地图门店");
+        }
         if(c.publicPhone()!=null&&c.publicPhone().length()>50)throw new RequestValidationException("公开电话过长");
         var access=scope("crm:lead:create");maintenanceArea(access,c.areaCode());
         if(c.storeTypeCode()==null||!references.storeTypeCodes(access.access().tenantId()).contains(c.storeTypeCode()))throw new RequestValidationException("请选择启用的门店分类");
@@ -425,6 +434,7 @@ public class StorePoolService {
         return store.storefrontPhoto(scope(review ? "crm:lead:review" : "crm:lead:read"), recordId);
     }
     private LeadMapCheck checkMap(StoreScope scope, LeadCommand c) {
+        if (c.locationPending()) return new LeadMapCheck(null,"地点与地址待人工核验",true);
         String tenant = scope.access().tenantId();
         var path = scope.ancestry(c.areaCode()).reversed().stream().map(n -> n.name()).toList();
         var results = new ArrayList<Poi>();

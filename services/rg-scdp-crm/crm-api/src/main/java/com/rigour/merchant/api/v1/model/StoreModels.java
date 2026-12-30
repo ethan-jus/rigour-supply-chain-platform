@@ -9,7 +9,12 @@ public final class StoreModels {
     private StoreModels() {}
     public record Area(String code, String name, String level, String parentCode, String regionCode) {}
     public record Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
-            Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole) {
+            Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole,
+            boolean pendingLocationReviewEnabled) {
+        public Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
+                Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole) {
+            this(areaVersion,scopeLabel,national,areas,permissions,employeeId,emptyScopeReason,contactMultiRole,false);
+        }
         public Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
                 Set<String> permissions, String employeeId, String emptyScopeReason) {
             this(areaVersion,scopeLabel,national,areas,permissions,employeeId,emptyScopeReason,false);
@@ -80,7 +85,12 @@ public final class StoreModels {
     public record Claim(String requestId, long revision) {}
     public record Release(String requestId, long revision, String reason) {}
     public record LeadCommand(String requestId, String name, String address, String areaCode,
-            BigDecimal longitude, BigDecimal latitude, String publicPhone, String storeTypeCode, String coordinateSystem, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String amapPoiId) {
+            BigDecimal longitude, BigDecimal latitude, String publicPhone, String storeTypeCode, String coordinateSystem, @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String amapPoiId,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT) Boolean locationPending) {
+        public LeadCommand { locationPending = Boolean.TRUE.equals(locationPending); }
+        public LeadCommand(String requestId,String name,String address,String areaCode,BigDecimal longitude,BigDecimal latitude,String publicPhone,String storeTypeCode,String coordinateSystem,String amapPoiId) {
+            this(requestId,name,address,areaCode,longitude,latitude,publicPhone,storeTypeCode,coordinateSystem,amapPoiId,false);
+        }
         public LeadCommand(String requestId,String name,String address,String areaCode,BigDecimal longitude,BigDecimal latitude,String publicPhone,String storeTypeCode,String coordinateSystem) {
             this(requestId,name,address,areaCode,longitude,latitude,publicPhone,storeTypeCode,coordinateSystem,null);
         }
@@ -127,7 +137,7 @@ public final class StoreModels {
     }
     public record Lead(String id, String name, String address, String areaCode,
             BigDecimal longitude, BigDecimal latitude, String status, Instant submittedAt,
-            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto, String existingStoreId, String existingStoreView) {
+            Instant reviewedAt, String reviewReason, String resultStoreId, long revision, String publicPhone, String storeTypeCode, String coordinateSystem, String submitterUserId, String reviewerUserId, boolean hasStorefrontPhoto, String existingStoreId, String existingStoreView, boolean locationPending) {
         public static final String SIGN_CHECKER = "STORE_SIGN_CHECK";
 
         public boolean isStorefrontReviewAvailable() {
@@ -136,12 +146,12 @@ public final class StoreModels {
 
         public Lead withExistingStore(String store, String view) {
             return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reviewReason,resultStoreId,
-                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,store,view);
+                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,store,view,locationPending);
         }
 
         public Lead withReviewReason(String reason) {
             return new Lead(id,name,address,areaCode,longitude,latitude,status,submittedAt,reviewedAt,reason,resultStoreId,
-                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,existingStoreId,existingStoreView);
+                    revision,publicPhone,storeTypeCode,coordinateSystem,submitterUserId,reviewerUserId,hasStorefrontPhoto,existingStoreId,existingStoreView,locationPending);
         }
     }
     public record Ownership(String id, String ownerEmployeeId, String acquireType, String phase,

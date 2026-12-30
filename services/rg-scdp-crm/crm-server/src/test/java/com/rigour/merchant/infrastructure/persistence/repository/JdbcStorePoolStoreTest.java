@@ -1238,4 +1238,20 @@ class JdbcStorePoolStoreTest {
         assertThat(inTx(()->cached.list(hangzhou("crm:pool:private-read","2"),query("MINE",null),Set.of())).items()).extracting(Row::id).containsExactly(first);
         assertThat(inTx(()->cached.list(hangzhou("crm:pool:private-read","3"),query("MINE",null),Set.of())).total()).isZero();
     }
+
+    @Test void unresolvedLocationsStayInHumanReviewEvenWithMatchingPhotoAndName() {
+        var author=hangzhou("crm:lead:create","2");
+        var c = new LeadCommand(UUID.randomUUID().toString(),"新开球房","测试路288号","330105",
+                new BigDecimal("120.2"),new BigDecimal("30.1"),null,"POI_080113","GCJ02",null,true);
+        var lead = inTx(()->submitRecognized(author,c));
+        assertThat(lead.locationPending()).isTrue();
+        assertThat(lead.hasStorefrontPhoto()).isTrue();
+        assertThat(lead.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(lead.reviewReason()).contains("人工核验");
+        assertThat(lead.resultStoreId()).isNull();
+        assertThat(inTx(()->submitRecognized(author,c)).id()).isEqualTo(lead.id());
+        var changed = new LeadCommand(c.requestId(),c.name(),c.address(),c.areaCode(),c.longitude(),c.latitude(),
+                null,c.storeTypeCode(),c.coordinateSystem());
+        assertThatThrownBy(()->inTx(()->submitRecognized(author,changed))).isInstanceOf(StateConflictException.class);
+    }
 }

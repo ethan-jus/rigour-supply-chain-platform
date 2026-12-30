@@ -619,7 +619,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         return rows.getFirst();
     }
     private Lead lead(ResultSet rs)throws SQLException {
-        return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null,null,null);
+        return new Lead(rs.getString("id"),rs.getString("proposed_name"),rs.getString("proposed_address"),rs.getString("proposed_admin_area_code"),rs.getBigDecimal("proposed_longitude"),rs.getBigDecimal("proposed_latitude"),rs.getString("status_code"),instant(rs,"submitted_at"),instant(rs,"reviewed_at"),rs.getString("review_reason"),rs.getString("result_store_id"),rs.getLong("revision"),rs.getString("proposed_public_phone"),rs.getString("proposed_store_type_code"),rs.getString("proposed_coordinate_system"),rs.getString("created_by"),rs.getString("reviewer_user_id"),rs.getString("storefront_photo_request_id") != null,null,null,rs.getBoolean("location_pending"));
     }
     @Override @Transactional
     public Lead submit(StoreScope scope,LeadCommand c, StorefrontPhoto photo, StorefrontRecognition.Result sign, LeadMapCheck map) {
@@ -627,7 +627,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var prior=jdbc.query("SELECT * FROM crm_store_lead WHERE tenant_id=? AND request_id=?",(rs,n)->lead(rs),scope.access().tenantId(),c.requestId());
         if(!prior.isEmpty()) {
             int owned=jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=? AND request_id=? AND created_by=? AND proposed_name=? AND proposed_address=? AND proposed_admin_area_code=? AND proposed_longitude=? AND proposed_latitude=? AND proposed_public_phone<=>? AND proposed_store_type_code<=>? AND proposed_coordinate_system=?",Integer.class,scope.access().tenantId(),c.requestId(),scope.access().userId(),c.name().strip(),c.address().strip(),c.areaCode(),c.longitude(),c.latitude(),c.publicPhone(),c.storeTypeCode(),c.coordinateSystem());
-            if(owned!=1)throw new StateConflictException("请求标识已用于其他提报");
+            if(owned!=1 || prior.getFirst().locationPending()!=c.locationPending())throw new StateConflictException("请求标识已用于其他提报");
             String originalPoi = jdbc.queryForObject("SELECT JSON_UNQUOTE(JSON_EXTRACT(after_data,'$.selectedPoi')) FROM crm_store_event WHERE tenant_id=? AND request_id=? AND event_type='SUBMITTED'",String.class,scope.access().tenantId(),c.requestId());
             if (!Objects.equals(originalPoi,c.amapPoiId())) throw new StateConflictException("同一请求的地图门店已变化");
             verifyPhotoReplay(scope,prior.getFirst().id(),c.requestId(),photo);
@@ -638,8 +638,8 @@ public class JdbcStorePoolStore implements StorePoolStore {
         long id=IdWorker.getId();Instant now=Instant.now();
         jdbc.update("INSERT INTO crm_store_lead(id,tenant_id,request_type,proposed_name,proposed_address,proposed_admin_area_code,proposed_admin_area_version,proposed_longitude,proposed_latitude,proposed_coordinate_system,proposed_public_phone,proposed_store_type_code,submitter_employee_id,status_code,submitted_at,request_id,created_at,updated_at,created_by,updated_by) VALUES(?,?,'CREATE_STORE',?,?,?,?,?,?,?,?,?,?,'PENDING_REVIEW',?,?,?,?,?,?)",
                 id,scope.access().tenantId(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().employeeId(),Timestamp.from(now),c.requestId(),Timestamp.from(now),Timestamp.from(now),scope.access().userId(),scope.access().userId());
-        jdbc.update("UPDATE crm_store_lead SET submitter_department_id=? WHERE tenant_id=? AND id=?",
-                scope.access().departmentId(), scope.access().tenantId(), id);
+        jdbc.update("UPDATE crm_store_lead SET submitter_department_id=?, location_pending=? WHERE tenant_id=? AND id=?",
+                scope.access().departmentId(), c.locationPending(), scope.access().tenantId(), id);
         savePhoto(scope,Long.toString(id),c.requestId(),photo);
         event(scope,null,null,"LEAD",id,"SUBMITTED",c.requestId(),null);
         if (c.amapPoiId()!=null) jdbc.update("UPDATE crm_store_event SET after_data=JSON_OBJECT('selectedPoi',?) WHERE tenant_id=? AND request_id=? AND event_type='SUBMITTED'",c.amapPoiId(),scope.access().tenantId(),c.requestId());
@@ -677,7 +677,11 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     AND identity_scope='CN' AND external_id=?)) LIMIT 2
                 """, poi==null?null:poi.id(),tenant,c.areaCode(),c.name(),c.address(),tenant,poi==null?null:poi.id());
         boolean mismatch = sign.decision() == StorefrontRecognition.Decision.MISMATCH;
-        if (matches.size() == 1 && ((Number)matches.getFirst().get("retired")).intValue()==0 && !map.conflict() && !mismatch) {
+        if (c.locationPending()) {
+            reason = "地图暂不可用，请人工核验地区、详细地址和坐标";
+            if (!matches.isEmpty() || possibleDuplicate(scope,c)) reason += "，有疑似重复门店";
+            if (sign.decision() != StorefrontRecognition.Decision.MATCH) reason += "，请复核门头";
+        } else if (matches.size() == 1 && ((Number)matches.getFirst().get("retired")).intValue()==0 && !map.conflict() && !mismatch) {
             var row = matches.getFirst();
             state = "REJECTED";
             reason = scope.permitsArea((String)row.get("admin_area_code")) ? duplicateGuidance(scope,row)
@@ -966,8 +970,14 @@ public class JdbcStorePoolStore implements StorePoolStore {
         }
         if(!"REJECTED".equals(old.get("status_code"))||((Number)old.get("revision")).longValue()!=command.revision())throw new StateConflictException("只有已退回的提报可以修改重提，请刷新");
         validateSign(sign, !removePhoto && (photo != null || old.get("storefront_photo_request_id") != null));
+        // 旧端未识别待核验标记时，不允许原坐标在重提中静默变成已核验。
+        if (Boolean.TRUE.equals(old.get("location_pending")) && !c.locationPending()
+                && ((java.math.BigDecimal)old.get("proposed_longitude")).compareTo(c.longitude()) == 0
+                && ((java.math.BigDecimal)old.get("proposed_latitude")).compareTo(c.latitude()) == 0
+                && c.amapPoiId() == null && map.match() == null)
+            throw new StateConflictException("原地点尚未核验，请重新选点或保留待核验标记");
         pendingDuplicate(scope,c.areaCode(),c.name(),c.address(),id);
-        jdbc.update("UPDATE crm_store_lead SET proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,duplicate_store_id=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
+        jdbc.update("UPDATE crm_store_lead SET location_pending=?,proposed_name=?,proposed_address=?,proposed_admin_area_code=?,proposed_admin_area_version=?,proposed_longitude=?,proposed_latitude=?,proposed_coordinate_system=?,proposed_public_phone=?,proposed_store_type_code=?,status_code='PENDING_REVIEW',submitted_at=UTC_TIMESTAMP(6),reviewed_at=NULL,reviewer_user_id=NULL,review_reason=NULL,duplicate_store_id=NULL,revision=revision+1,updated_at=UTC_TIMESTAMP(6),updated_by=? WHERE tenant_id=? AND id=?",c.locationPending(),c.name().strip(),c.address().strip(),c.areaCode(),scope.catalog().version(),c.longitude(),c.latitude(),c.coordinateSystem(),c.publicPhone(),c.storeTypeCode(),scope.access().userId(),scope.access().tenantId(),id);
         savePhoto(scope,id,c.requestId(),photo);
         event(scope,null,null,"LEAD",Long.parseLong(id),"RESUBMITTED",c.requestId(),"修改退回资料重新提报");
         rememberCommand(scope,c.requestId(),submitted);
