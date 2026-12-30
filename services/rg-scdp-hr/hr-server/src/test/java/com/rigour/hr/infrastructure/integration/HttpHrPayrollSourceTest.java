@@ -27,7 +27,7 @@ import java.util.UUID;
 
 class HttpHrPayrollSourceTest {
     private static final String ORDER = "https://order.test";
-    private static final String ROUTE = "/api/v1/orders/cost-sources/payroll-settlements";
+    private static final String ROUTE = "/api/v1/orders/cost-sources/payroll-closing-settlements";
     private static final LocalDate FROM = LocalDate.of(2026, 11, 1);
     private static final LocalDate TO = FROM.withDayOfMonth(30);
 

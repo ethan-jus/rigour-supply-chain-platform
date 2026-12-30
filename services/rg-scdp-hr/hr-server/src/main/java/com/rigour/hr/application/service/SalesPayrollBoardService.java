@@ -134,20 +134,19 @@ public class SalesPayrollBoardService {
         var employees = new HashMap<String, PayrollEmployeeView>();
         for (var employee : store.employees(actor.tenantId().toString(), action))
             employees.put(employee.employeeCode(), employee);
+        var tenant = actor.tenantId().toString();
+        var records = store.monthRecords(tenant, month, action).stream()
+                .filter(row -> row.calculation() != null && sales(row, null)).toList();
+        var live = livePerformance(tenant, period, records);
         var result = new ArrayList<SalesPerformanceRow>();
-        for (var row : store.monthRecords(actor.tenantId().toString(), month, action)) {
+        for (var row : records) {
             var c = row.calculation();
-            if (c == null) continue;
-            if (!sales(row, c.salarySource() == null ? null : c.salarySource().payrollCategory()))
-                continue;
             var perf = c.performanceDetail();
-            // Only business performance is projected. Pay, rules, commissions and deductions stay
-            // in HR.
-            var orders = employee(period, row, null, List.of());
-            var basis =
-                    LOCKED.contains(row.statusCode())
-                            ? orders.basis()
-                            : perf == null ? null : perf.collections();
+            // 仅投影业务业绩。未确认工资不能继续使用旧快照按多人拆分的回款。
+            BigDecimal basis;
+            if (LOCKED.contains(row.statusCode())) basis = employee(period, row, null, List.of()).basis();
+            else if (settlementAttribution.applies(period)) basis = live.get(row.employeeCode());
+            else basis = perf == null ? null : perf.collections();
             var days = perf == null ? null : perf.days();
             AttendanceRow confirmation = null;
             if (perf != null) {
@@ -196,6 +195,20 @@ public class SalesPayrollBoardService {
                             exempt));
         }
         return result;
+    }
+
+    private Map<String, BigDecimal> livePerformance(String tenant, YearMonth month, List<PayrollDetailView> records) {
+        if (!settlementAttribution.applies(month)) return Map.of();
+        var codes = records.stream().filter(row -> !LOCKED.contains(row.statusCode()))
+                .map(PayrollDetailView::employeeCode).distinct().toList();
+        var amounts = new HashMap<String, BigDecimal>();
+        for (int i = 0; i < codes.size(); i += HrPayrollSource.EXPORT_BATCH_SIZE) {
+            var batch = codes.subList(i, Math.min(i + HrPayrollSource.EXPORT_BATCH_SIZE, codes.size()));
+            var rows = source.payrollSettlementsBatch(tenant, batch, month.atDay(1), month.atEndOfMonth());
+            settlementAttribution.calculateBatch(tenant, month, rows)
+                    .forEach((code, result) -> amounts.put(code, result.amount()));
+        }
+        return amounts;
     }
 
     private static boolean sales(PayrollDetailView row, String currentCategory) {
@@ -296,6 +309,12 @@ public class SalesPayrollBoardService {
             }
         } else if (settlement != null) {
             issues.addAll(settlement.issues());
+            if (settlement.amount() == null || PayrollPerformanceReportFacts.settlementChanged(c, settlement.evidence())) {
+                if (settlement.amount() != null) issues.add(PayrollPerformanceReportFacts.SETTLEMENT_CHANGED);
+                // 暂不并列展示旧提成、绩效和新结清业绩，原工资单及其版本保持不变。
+                c = null;
+                perf = null;
+            }
             for (var s : settlement.evidence())
                 orders.put(s.sourceId(), settledOrder(s, "ELIGIBLE"));
             for (var f : settlement.rows())

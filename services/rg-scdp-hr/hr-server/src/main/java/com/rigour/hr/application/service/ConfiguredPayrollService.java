@@ -273,7 +273,7 @@ public class ConfiguredPayrollService {
         var own = facts.stream().filter(f -> e.employeeCode().equals(f.employeeCode())).toList();
         var settlement = ordersRequired && settlementAttribution != null && settlementAttribution.applies(month)
                 ? settlementAttribution.calculate(tenant, e.employeeCode(), month) : null;
-        boolean usesSettlementOwner = settlement != null && "SALES".equals(definition.role());
+        boolean usesSettlementOwner = settlement != null;
         var collectionSources = settlement != null ? settlement.evidence()
                 : formerSettlement ? List.<PayrollCollectionEvidenceView>of() : collectionEvidence(own, month);
         BigDecimal achievement;
@@ -927,7 +927,7 @@ public class ConfiguredPayrollService {
                                 "按员工薪资档案与当月独立规则计算；人工调整单独留痕",
                                 settlement == null
                                         ? "提成、回款和订单类绩效按订单业绩所属月份核算，以北京时间整单结清为准"
-                                        : "提成、回款和订单类绩效按订单业绩所属月份核算，以北京时间整单结清为准。个人按核销贡献分摊，城市整单计一次",
+                                        : "提成、回款和订单类绩效按订单业绩所属月份核算，以北京时间整单结清为准。整单个人业绩归结清时最后一位有效回款人，前序回款人不分摊，城市整单计一次",
                                 "SALES".equals(definition.role())
                                         ? "销售补贴按月补贴标准÷部门整月应出勤天数×员工实际出勤天数计算；入职当月也使用部门整月分母。"
                                                 + "本次部门整月应出勤："

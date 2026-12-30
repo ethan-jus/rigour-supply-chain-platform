@@ -11,6 +11,32 @@ import java.util.*;
 final class PayrollPerformanceReportFacts {
     private PayrollPerformanceReportFacts() {}
 
+    static final String SETTLEMENT_CHANGED = "末笔有效回款人、整单结清金额或日期已变化，请重新核算工资";
+
+    /** 仅比较有核算依据的未锁定工资。旧版本可能没有保存结清明细。 */
+    static boolean settlementChanged(PayrollCalculationView calculation, List<PayrollCollectionEvidenceView> live) {
+        if (calculation == null) return false;
+        var saved = calculation.settledOrders();
+        if (saved == null) {
+            var detail = calculation.performanceDetail();
+            if (detail == null || detail.sources() == null
+                    || detail.sources().stream().noneMatch(s -> "FULLY_PAID".equals(s.kind()))) return false;
+            saved = detail.sources().stream().filter(s -> "FULLY_PAID".equals(s.kind())).toList();
+        }
+        if (saved.size() != live.size()) return true;
+        var current = new HashMap<String, PayrollCollectionEvidenceView>();
+        for (var order : live) current.put(order.sourceId(), order);
+        for (var order : saved) {
+            var match = current.remove(order.sourceId());
+            if (match == null || order.amount() == null || match.amount() == null
+                    || order.amount().compareTo(match.amount()) != 0 || !Objects.equals(order.date(), match.date())
+                    || order.paymentOwnerCode() != null && !order.paymentOwnerCode().equals(match.paymentOwnerCode())
+                    || order.settlementPaymentId() != null && !order.settlementPaymentId().equals(match.settlementPaymentId()))
+                return true;
+        }
+        return false;
+    }
+
     static PayrollPerformanceExportView enrich(PayrollDetailView row, PayrollPerformanceExportView report,
             PayrollEmployeeView employee, AttendanceRow attendance,
             List<TargetSettingsModels.Target> targets, List<TargetSettingsModels.Subject> subjects) {
@@ -81,8 +107,9 @@ final class PayrollPerformanceReportFacts {
         if (!confirmed) issues.add("考勤尚未确认，应/实出勤待核定");
         if ("SALES".equals(role) && !manager) {
             var performance = row.calculation().performanceDetail();
-            var actual = performance == null ? report.collectionAmount() : performance.collections();
-            var source = performance == null ? "按本次导出的整单付清业绩汇总" : "按工资快照的整单付清业绩";
+            boolean archived = "CONFIRMED".equals(row.statusCode()) || "PAID".equals(row.statusCode());
+            var actual = archived && performance != null ? performance.collections() : report.collectionAmount();
+            var source = archived ? "按工资快照的结清业绩" : "按本次导出的个人结清回款汇总";
             metrics.add(new PayrollPerformanceExportView.Metric("FULLY_PAID_RECEIPT_BASIS",
                     "整单付清业绩", actual, target, null, source + "；" + basis));
         }

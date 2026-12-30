@@ -698,6 +698,8 @@ class ConfiguredPayrollServiceTest {
 
         assertThat(original.performanceDetail().collections()).isZero();
         assertThat(original.settledOrders()).isEmpty();
+        assertThat(original.performanceDetail().collectionPay()).isZero();
+        assertThat(result.performanceDetail().collectionPay()).isEqualByComparingTo("900");
         assertThat(result.performanceDetail().collections()).isEqualByComparingTo(amount);
         assertThat(result.baseSalary()).isGreaterThan(original.baseSalary());
         assertThat(result.scheme().performanceBase()).isEqualByComparingTo("1500");
@@ -739,6 +741,22 @@ class ConfiguredPayrollServiceTest {
         var priorMonth = month.minusMonths(1);
         service.calculateIfConfigured("t", employee, priorMonth).orElseThrow();
         verify(source, never()).payrollSettlements("t", "A", priorMonth.atDay(1), priorMonth.atEndOfMonth());
+    }
+
+    @Test
+    void newCalculationsUseClosingPayerEvenBeforeTheFormerNovemberCutover() {
+        var attribution = new PayrollSettlementAttribution(source, payroll, "");
+        assertThat(attribution.applies(YearMonth.of(2026, 9))).isTrue();
+        assertThat(attribution.applies(YearMonth.of(2026, 12))).isTrue();
+    }
+
+    @Test
+    void batchRejectsSplitPayeesEvenWhenEachEmployeeAppearsOnlyOnce() {
+        var attribution = new PayrollSettlementAttribution(source, payroll, "");
+        var rows = Map.of("A", List.of(settlement("early", "A", "第一笔", "COMPLETE")),
+                "B", List.of(settlement("tail", "B", "最后一笔", "COMPLETE")));
+        assertThatThrownBy(() -> attribution.calculateBatch("t", YearMonth.of(2026, 11), rows))
+                .hasMessageContaining("同一订单出现多个结清回款人");
     }
 
     @Test

@@ -281,7 +281,7 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
             String tenant, String employee, LocalDate from, LocalDate to) {
         var uri =
                 UriComponentsBuilder.fromUriString(order)
-                        .path("/api/v1/orders/cost-sources/payroll-settlements")
+                        .path("/api/v1/orders/cost-sources/payroll-closing-settlements")
                         .queryParam("employeeCode", employee)
                         .queryParam("from", from)
                         .queryParam("to", to)
@@ -320,7 +320,7 @@ public final class HttpHrPayrollSource implements HrPayrollSource {
     @Override
     public Map<String, List<OrderPayrollSettlementView>> payrollSettlementsBatch(
             String tenant, List<String> employees, LocalDate from, LocalDate to) {
-        return orderPayrollBatch(tenant, "payroll-settlements/batch",
+        return orderPayrollBatch(tenant, "payroll-closing-settlements/batch",
                 new OrderPayrollBatchQuery(employees, from, to, List.of()),
                 new ParameterizedTypeReference<ApiResponse<Map<String, List<OrderPayrollSettlementView>>>>() {});
     }

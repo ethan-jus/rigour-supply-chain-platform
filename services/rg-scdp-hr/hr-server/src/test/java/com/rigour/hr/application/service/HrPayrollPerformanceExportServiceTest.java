@@ -326,6 +326,72 @@ class HrPayrollPerformanceExportServiceTest {
         assertThat(result.issues()).contains("SO-1：结清回款人待核");
     }
 
+    @Test void onlyTheClosingPayerGetsPersonalSalesCommissionAndReceiptsAcrossTheWholeOrder() {
+        var workflow = mock(HrPayrollWorkflowService.class);
+        var source = mock(HrPayrollSource.class);
+        var store = mock(HrPayrollStore.class);
+        var attendance = mock(HrAttendanceStore.class);
+        var service = new HrPayrollPerformanceExportService(workflow, source, mock(TargetSettingsStore.class),
+                store, attendance, new PayrollSettlementAttribution(source, store, ""));
+        var month = YearMonth.of(2026, 10);
+        var tenant = UUID.randomUUID();
+        var user = UUID.randomUUID();
+        String action = "hr:payroll:read";
+        TestAuthorizationContext.set(new CallerIdentity("TENANT", user, tenant, user, null, UUID.randomUUID(),
+                0, 0, 0, Set.of(), Set.of(action)));
+        var codes = List.of("E1", "E2");
+        var query = new PayrollQuery(0, 200, month.toString(), null, null, null, null, null, null, List.of("P1", "P2"));
+        var seller = mock(PayrollCalculationView.class);
+        var closingPayer = mock(PayrollCalculationView.class);
+        var day = month.atDay(2);
+        when(seller.commission()).thenReturn(BigDecimal.ZERO);
+        when(seller.settledOrders()).thenReturn(List.of());
+        when(closingPayer.commission()).thenReturn(n("100"));
+        when(closingPayer.settledOrders()).thenReturn(List.of(
+                new PayrollCollectionEvidenceView("FULL:42", "42", day, n("10000"), "FULLY_PAID")));
+        when(workflow.exportSources(query)).thenReturn(List.of(
+                new PayrollDetailView("P1", month.toString(), "E1", "甲", 1L, "北京", "北京", "READY", 2, seller, Instant.EPOCH),
+                new PayrollDetailView("P2", month.toString(), "E2", "乙", 1L, "北京", "北京", "READY", 2, closingPayer, Instant.EPOCH)));
+        when(store.employeesInScope(tenant.toString(), codes, action)).thenReturn(Map.of(
+                "E1", new PayrollEmployeeView("E1", "甲", 1L, "北京", null, month.minusMonths(3).atDay(1), null, "SALES"),
+                "E2", new PayrollEmployeeView("E2", "乙", 1L, "北京", null, month.minusMonths(3).atDay(1), null, "SALES")));
+        when(attendance.confirmationsInScope(tenant.toString(), month, codes, action))
+                .thenReturn(new HrAttendanceStore.ScopedConfirmations(Set.of(), Map.of()));
+        when(source.productCategories(tenant.toString())).thenReturn(List.copyOf(categories().values()));
+        when(source.productsByVariants(tenant.toString(), List.of(10L))).thenReturn(List.of(products().get(10L)));
+        when(source.payrollLinesBatch(tenant.toString(), codes, month.atDay(1), month.atEndOfMonth(), List.of()))
+                .thenReturn(Map.of("E1", List.of(line("L1", "42", "2026-08-01", 10, "10000", "10000")), "E2", List.of()));
+        var settled = new OrderPayrollSettlementView("42", "42", "E1", "P-2", "RC-2", "E2", "乙",
+                "MANUAL", day, month.minusMonths(1).atEndOfMonth(), n("10000"), BigDecimal.ZERO, "COMPLETE",
+                List.of(new OrderPayrollSettlementView.ProductLine("L1", 10L, 10L, "澳洋台呢", "SET", n("1"), n("10000"))), "C1");
+        when(source.payrollSettlementsBatch(tenant.toString(), codes, month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(Map.of("E1", List.of(), "E2", List.of(settled)));
+        var reports = service.export(query);
+        assertThat(reports.getFirst().salesAmount()).isEqualByComparingTo("10000");
+        assertThat(reports.getFirst().collectionAmount()).isZero();
+        assertThat(reports.getFirst().commission()).isZero();
+        assertThat(reports.getLast().salesAmount()).isZero();
+        assertThat(reports.getLast().collectionAmount()).isEqualByComparingTo("10000");
+        assertThat(reports.getLast().commission()).isEqualByComparingTo("100");
+        assertThat(reports.getLast().clothSales().getFirst().quantities()).containsExactly(
+                new PayrollPerformanceExportView.UnitQuantity("SET", BigDecimal.ONE));
+        for (var report : reports)
+            assertThat(report.metrics()).filteredOn(m -> "FULLY_PAID_RECEIPT_BASIS".equals(m.code()))
+                    .singleElement().satisfies(m -> assertThat(m.actual()).isEqualByComparingTo(report.collectionAmount()));
+
+        when(seller.settledOrders()).thenReturn(List.of(
+                new PayrollCollectionEvidenceView("FULL:42", "42", day, n("3000"), "FULLY_PAID")));
+        assertThatThrownBy(() -> service.export(query)).isInstanceOf(BusinessException.class)
+                .hasMessageContaining("E1").hasMessageContaining("重新核算工资");
+
+        var pending = new OrderPayrollSettlementView("42", "42", "E1", "P-2", "RC-2",
+                null, null, null, day, day, n("10000"), BigDecimal.ZERO, "PAYMENT_OWNER_PENDING", List.of());
+        when(source.payrollSettlementsBatch(tenant.toString(), codes, month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(Map.of("E1", List.of(pending), "E2", List.of(pending)));
+        assertThatThrownBy(() -> service.export(query)).isInstanceOf(BusinessException.class)
+                .hasMessageContaining("E1").hasMessageContaining("重新核算工资");
+    }
+
     @Test void exportKeepsArchivedSalesCollectionsAndPreservesManagerReportRules() {
         var workflow = mock(HrPayrollWorkflowService.class);
         var source = mock(HrPayrollSource.class);

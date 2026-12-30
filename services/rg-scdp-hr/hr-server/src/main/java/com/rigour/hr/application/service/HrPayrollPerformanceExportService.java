@@ -131,13 +131,13 @@ public final class HrPayrollPerformanceExportService {
             var role = SalesPayrollBoardService.payrollRole(row, employee == null ? null : employee.payrollCategory());
             boolean sales = "SALES".equals(role);
             boolean archivedPayroll = locked(row);
-            boolean unknownRole = employee == null && role == null;
+            boolean unknownRole = role == null;
             if (unknownRole && applies && !archivedPayroll) {
                 results.put(code, new ReceiptFacts(null, List.of(), List.of("工资快照缺少薪酬身份，回款归属待核定")));
                 continue;
             }
-            if (!sales && !(applies && SalesPayrollBoardService.managerRole(role))
-                    && !(unknownRole && archivedPayroll)) continue;
+            // 调岗人员可能仍有个人回款。启用末笔归属后，不能把其原销售额回填为回款额。
+            if (!applies && !sales && !(unknownRole && archivedPayroll)) continue;
             if (archivedPayroll) {
                 var archived = archivedReceipts(month, row, lines.get(code));
                 if (!sales && !unknownRole && archived.orders().stream().anyMatch(order -> !code.equals(order.paymentOwnerCode()))) {
@@ -163,8 +163,16 @@ public final class HrPayrollPerformanceExportService {
         });
         if (!needLive.isEmpty()) {
             var live = needLive.stream().collect(Collectors.toMap(Function.identity(), settlements::get));
-            settlementAttribution.calculateBatch(tenant, month, live)
-                    .forEach((code, result) -> results.put(code, receiptFacts(result)));
+            var calculated = settlementAttribution.calculateBatch(tenant, month, live);
+            for (var row : rows) {
+                var code = row.employeeCode();
+                if (!live.containsKey(code)) continue;
+                var result = calculated.get(code);
+                if (result == null) throw HrPayrollService.bad(code + "：末笔回款来源不完整，请重新导出");
+                if (PayrollPerformanceReportFacts.settlementChanged(row.calculation(), result.evidence()))
+                    throw HrPayrollService.bad(row.month() + " " + code + "：" + PayrollPerformanceReportFacts.SETTLEMENT_CHANGED);
+                results.put(code, receiptFacts(result));
+            }
         }
         return results;
     }
@@ -324,7 +332,7 @@ public final class HrPayrollPerformanceExportService {
             }
             var weights = orderLines.stream().map(OrderPayrollLineView::lineAmount).toList();
             var sales = allocate(roundedIncrement(totalSales, first.orderAmount()), weights);
-            // 有回款人贡献或工资快照时单独按其明细归集，避免原销售和回款人各记一遍。
+            // 末笔有效回款人取得整单回款和商品数量。原销售额独立列示，历史锁定工资沿用快照。
             var paid = receipts == null ? sales : Collections.nCopies(orderLines.size(), ZERO);
             var city = cities.city(first.orderId(), null);
             if (first.orderAmount().signum() != 0) cities.include(city);

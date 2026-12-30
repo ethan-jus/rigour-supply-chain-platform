@@ -665,11 +665,14 @@ class HrApplicationTests {
         jdbcTemplate.update("""
                 UPDATE hr_payroll SET department_id=IF(employee_code='D-HIDDEN',?,?), city_name='员工当前城市',
                     calculation_json=JSON_SET(calculation_json,'$.commission',0,'$.details',JSON_ARRAY(),
-                        '$.sourceFingerprint','original')
+                        '$.sourceFingerprint','original','$.settledOrders',JSON_ARRAY())
                 WHERE tenant_id=?
                 """, fixture.next(), fixture.first(), tenant);
         jdbcTemplate.update("""
                 UPDATE hr_payroll SET calculation_json=JSON_SET(calculation_json,'$.commission',37.44,
+                    '$.settledOrders',JSON_ARRAY(JSON_OBJECT('sourceId','FULL:42','orderNo','SO-42',
+                        'date','2026-11-18','amount',936,'kind','FULLY_PAID','paymentOwnerCode','B-PAYER',
+                        'settlementPaymentId','456')),
                     '$.details',JSON_ARRAY(JSON_OBJECT('sourceLineId','41','released',37.44,'ruleRevision',1,'trace',
                         JSON_OBJECT('orderId','42','cityCode','NINGBO','product',JSON_OBJECT('categoryId',3)))))
                 WHERE tenant_id=? AND employee_code='B-PAYER'
@@ -750,8 +753,8 @@ class HrApplicationTests {
                           "productName":"方便面","unitCode":"BOX","lineId":"44","orderDate":"2026-10-28","quantity":1,
                           "lineAmount":88,"orderLineTotal":88,"orderAmount":88,"qualityStatus":"COMPLETE"}]}}
                         """, MediaType.APPLICATION_JSON));
-        upstream.expect(requestTo(order + "/payroll-settlements/batch")).andRespond(withServerError());
-        upstream.expect(requestTo(order + "/payroll-settlements/batch")).andExpect(method(HttpMethod.POST))
+        upstream.expect(requestTo(order + "/payroll-closing-settlements/batch")).andRespond(withServerError());
+        upstream.expect(requestTo(order + "/payroll-closing-settlements/batch")).andExpect(method(HttpMethod.POST))
                 .andExpect(header(RequestHeaders.TENANT_ID, tenant))
                 .andExpect(content().json("""
                         {"employeeCodes":["A-SELLER","B-PAYER"],"from":"2026-11-01","to":"2026-11-30",

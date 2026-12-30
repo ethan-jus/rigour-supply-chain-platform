@@ -50,7 +50,7 @@ public interface OrderCostSourceApi {
             @RequestParam(required = false) String cityCode,
             @RequestParam LocalDate through);
 
-    @GetMapping("/api/v1/orders/cost-sources/payroll-settlements")
+    @GetMapping("/api/v1/orders/cost-sources/payroll-closing-settlements")
     ApiResponse<List<OrderPayrollSettlementView>> payrollSettlements(
             @RequestParam String employeeCode,
             @RequestParam LocalDate from,
@@ -60,7 +60,7 @@ public interface OrderCostSourceApi {
     ApiResponse<Map<String, List<OrderPayrollLineView>>> payrollLinesBatch(
             @RequestBody OrderPayrollBatchQuery query);
 
-    @PostMapping("/api/v1/orders/cost-sources/payroll-settlements/batch")
+    @PostMapping("/api/v1/orders/cost-sources/payroll-closing-settlements/batch")
     ApiResponse<Map<String, List<OrderPayrollSettlementView>>> payrollSettlementsBatch(
             @RequestBody OrderPayrollBatchQuery query);
 }

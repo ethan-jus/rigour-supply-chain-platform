@@ -70,7 +70,7 @@ class PayrollPerformanceReportFactsTest {
         assertThat(result.issues()).contains("打卡/拜访采用人工核定实绩");
     }
 
-    @Test void individualReceiptMetricUsesItsSavedBasisIndependentlyOfOrderCityTotals() {
+    @Test void individualReceiptMetricUsesCurrentClosingOwnerBeforeConfirmationAndFrozenBasisAfterwards() {
         var node = (ObjectNode)json.valueToTree(rowWithPerformanceDetail("800", "0", "800", "1200", "800"));
         var performance = (ObjectNode)node.get("calculation").get("performanceDetail");
         performance.put("collections", new BigDecimal("1234.56"));
@@ -80,14 +80,43 @@ class PayrollPerformanceReportFactsTest {
                 new BigDecimal("5000"), null);
         var employee = new PayrollEmployeeView("E1", "测试", 1L, "北京", "北京",
                 LocalDate.of(2026, 9, 29), null, "SALES");
-        var result = PayrollPerformanceReportFacts.enrich(r, report, employee, null, List.of(), List.of());
+        var current = PayrollPerformanceReportFacts.enrich(r, report, employee, null, List.of(), List.of());
         assertThat(report.collectionAmount()).isZero();
+        assertThat(current.metrics()).filteredOn(m -> m.code().equals("FULLY_PAID_RECEIPT_BASIS"))
+                .singleElement().satisfies(m -> assertThat(m.actual()).isZero());
+        node.put("statusCode", "CONFIRMED");
+        var locked = json.treeToValue(node, PayrollDetailView.class);
+        var result = PayrollPerformanceReportFacts.enrich(locked, report, employee, null, List.of(), List.of());
         assertThat(result.metrics()).filteredOn(m -> m.code().equals("FULLY_PAID_RECEIPT_BASIS"))
                 .singleElement().satisfies(m -> {
                     assertThat(m.actual()).isEqualByComparingTo("1234.56");
                     assertThat(m.target()).isEqualByComparingTo("5000");
                     assertThat(m.evidence()).contains("工资快照");
                 });
+    }
+
+    @Test void differentClosingPaymentOrAmountRequiresRecalculationButMissingLegacyDetailDoesNot() {
+        var node = (ObjectNode)json.valueToTree(row());
+        var calculation = (ObjectNode) node.get("calculation");
+        var settled = new PayrollCollectionEvidenceView("FULL:42", "SO-42", LocalDate.of(2026, 10, 1),
+                new BigDecimal("1000.00"), "FULLY_PAID", "P2", "RC-2", "E1", "甲", "MANUAL",
+                LocalDate.of(2026, 9, 30), BigDecimal.ZERO, List.of());
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(row().calculation(), List.of(settled))).isFalse();
+        calculation.set("settledOrders", json.valueToTree(List.of(settled)));
+        var c = json.treeToValue(calculation, PayrollCalculationView.class);
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(c, List.of(settled))).isFalse();
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(c, List.of())).isTrue();
+        var changed = (ObjectNode) json.valueToTree(settled);
+        changed.put("amount", new BigDecimal("1000"));
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(c,
+                List.of(json.treeToValue(changed, PayrollCollectionEvidenceView.class)))).isFalse();
+        changed.put("settlementPaymentId", "P3");
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(c,
+                List.of(json.treeToValue(changed, PayrollCollectionEvidenceView.class)))).isTrue();
+        changed.put("settlementPaymentId", "P2");
+        changed.put("amount", new BigDecimal("300"));
+        assertThat(PayrollPerformanceReportFacts.settlementChanged(c,
+                List.of(json.treeToValue(changed, PayrollCollectionEvidenceView.class)))).isTrue();
     }
 
     @org.junit.jupiter.params.ParameterizedTest

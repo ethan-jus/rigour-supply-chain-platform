@@ -4,7 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 
-/** 销售额归原销售，回款额按核算规则归属，均按订单业绩所属月份汇总。提成沿用工资快照。 */
+/** 销售额归原销售，个人回款归整单结清时最后一位有效回款人，均按业绩所属月份汇总。已锁定工资的回款和提成沿用快照。 */
 public record PayrollPerformanceExportView(
         String payrollId, int payrollRevision, String month, String employeeCode, String employeeName, String cityName,
         List<Category> categories, List<ClothSales> clothSales,

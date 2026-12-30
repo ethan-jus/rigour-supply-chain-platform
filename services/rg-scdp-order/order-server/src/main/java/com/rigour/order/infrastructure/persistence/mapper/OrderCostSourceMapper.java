@@ -216,9 +216,9 @@ ORDER BY o.id,l.id LIMIT #{limit}
         return queryPayrollLines(tenant, employee, city, null, null, null, until, 20001);
     }
 
-    // 与 BI、工作台共用已核销贡献视图。每单每人一行，分批查询不能影响其他人的份额。
+    // 贡献视图只保留截至首次整单结清的核销记录。按整单取最大 seq，再匹配员工，避免分批时把前一笔当作末笔。
     // 人员编码使用参数比较，兼容不同安装批次的字段排序规则。待核对归属按订单一次归集。
-    // MySQL 复用已核销回款的物化结果，避免两处分别展开到账和核销视图。
+    // 末笔缺少归属依据时仅向原销售及结清前参与回款的人提示待核定。前序凭证不替代末笔。
     @Select(
 """
 <script>
@@ -257,19 +257,11 @@ WITH requested AS (
     WHERE o.deleted=0 AND o.order_date&lt;#{until}
       AND o.order_status_code NOT IN ('DRAFT','CANCELLED','DELETED') AND o.payable_amount&gt;0
 ), credited AS (
-    SELECT c.*,
-           SUM(c.contribution) OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code) AS share_amount,
-           ROW_NUMBER() OVER (PARTITION BY c.tenant_id,c.order_id,c.owner_code ORDER BY c.seq DESC) AS payer_rank
+    SELECT c.*,MAX(c.seq) OVER (PARTITION BY c.tenant_id,c.order_id) AS closing_seq
     FROM order_sales_settlement_contribution_v c
     WHERE c.tenant_id=#{tenant} AND c.settled_at&gt;=#{from} AND c.settled_at&lt;#{until}
-), payers AS (
-    SELECT * FROM credited WHERE payer_rank=1 AND
-     ((owner_pending=0 AND share_amount&gt;0) OR (owner_pending=1 AND owner_code IS NULL))
-), settled AS (
-    SELECT x.*, SUM(share_amount) OVER (PARTITION BY tenant_id,order_id ORDER BY owner_code ROWS UNBOUNDED PRECEDING) AS through_share
-    FROM payers x
 ), requested_activity AS (
-    SELECT c.order_id,e.slot,1 AS verified_owner,1 AS prior_owner
+    SELECT c.order_id,e.slot
     FROM credited c JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
         (e.slot=#{slot} AND c.raw_owner_code=#{code})
@@ -285,7 +277,7 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
        p.owner_evidence AS paymentOwnerEvidence,
        DATE(CONVERT_TZ(p.settled_at,'+00:00','+08:00')) AS fullyPaidDate,
        DATE(CONVERT_TZ(p.actual_cash_at,'+00:00','+08:00')) AS actualCashDate,
-       p.share_amount AS orderAmount,o.payable_amount AS wholeAmount,p.through_share AS throughShare,
+       o.payable_amount AS orderAmount,
        COALESCE((
            SELECT SUM(f.refund_amount)
            FROM order_refund_record f
@@ -321,18 +313,16 @@ SELECT o.id AS orderId,o.order_no AS orderNo,
           FROM order_dhb_receipt_reversal rev WHERE rev.tenant_id=#{tenant}
           AND rev.order_id=o.id AND rev.occurred_at&lt;#{until}) AS reversalNos,ret.refund_nos AS refundNos
 FROM scoped o
-JOIN settled p ON p.tenant_id=o.tenant_id AND p.order_id=o.id
+JOIN credited p ON p.tenant_id=o.tenant_id AND p.order_id=o.id AND p.seq=p.closing_seq
 LEFT JOIN order_dhb_return_evidence_v ret ON ret.tenant_id=#{tenant} AND ret.order_id=o.id
 JOIN requested e ON
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
-        (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL OR p.owner_evidence IS NULL))
+        (e.slot=#{slot} AND (p.owner_code=#{code} OR p.owner_code IS NULL))
     </foreach>
 LEFT JOIN requested_activity a ON a.order_id=o.id AND a.slot=e.slot
-WHERE
+WHERE p.owner_code IS NOT NULL OR a.slot IS NOT NULL OR
     <foreach collection="employees" item="code" index="slot" separator=" OR ">
-        (e.slot=#{slot}
-          AND (o.original_employee_code=#{code} OR p.raw_owner_code=#{code} OR a.verified_owner=1)
-          AND (p.owner_code=#{code} OR o.original_employee_code=#{code} OR a.prior_owner=1))
+        (e.slot=#{slot} AND o.original_employee_code=#{code})
     </foreach>
 ORDER BY p.settled_at,p.id,o.id,e.slot LIMIT #{limit}
 </script>
@@ -376,8 +366,6 @@ ORDER BY l.order_id,l.id LIMIT #{limit}
             LocalDate fullyPaidDate,
             LocalDate actualCashDate,
             BigDecimal orderAmount,
-            BigDecimal wholeAmount,
-            BigDecimal throughShare,
             BigDecimal refundedAmount,
             String qualityStatus,
             String orderCityCode,
