@@ -13,6 +13,68 @@ class JdbcStoreVisitVerificationStoreTest {
     @AfterAll static void stop(){JdbcStorePoolStoreTest.stopContainer();}
     @BeforeEach void init(){f=new JdbcStoreVisitFieldworkStoreTest();f.init();verification=new JdbcStoreVisitVerificationStore(f.f.jdbc);visits=new JdbcStoreVisitStore(f.f.jdbc,f.f.store,new JdbcStoreLifecycleStore(f.f.jdbc,f.f.store));f.f.jdbc.update("UPDATE crm_visit SET submitted_at=UTC_TIMESTAMP(6),checked_out_at=UTC_TIMESTAMP(6),status_code='INVALID',verification_state='FAILED',review_reason='DWELL_TOO_SHORT' WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());}
     private Verification state(){return verification.read(f.f.hangzhou("crm:store:history-read","2"),f.store,f.visit.id());}
+    private void offlineEvidence(long revision, Long silence) {
+        var end=f.visit.visitedAt().plusSeconds(830);
+        var evidence=new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Evidence(f.f.tenant,f.store,
+                f.visit.ownershipId(),f.visit.id(),f.capture,"E2",f.policy,revision,end,f.visit.visitedAt(),end,end,
+                "CONTACTED","已沟通",3,828544L,"TECHNICALLY_VERIFIED",null,null,false,null,null,null,
+                "SUCCEEDED","OFFLINE_CHECKOUT",192L,silence==null?null:828544L,silence);
+        f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
+    }
+
+    @Test void offlineCheckoutUsesOriginalPolicyAndRechecksVoiceWithoutAnAppeal() {
+        f.f.jdbc.update("""
+                UPDATE crm_visit SET submitted_at=NULL,checked_out_at=NULL,status_code='IN_PROGRESS',
+                  policy_snapshot=JSON_SET(policy_snapshot,'$.recordingEnabled',CAST('true' AS JSON),
+                    '$.minimumRecordingSeconds',600,'$.captureRules.maximumNoSpeechPercent',70)
+                WHERE tenant_id=? AND id=?
+                """,f.f.tenant,f.visit.id());
+        offlineEvidence(1,null);
+        assertThat(state().state()).isEqualTo("PROCESSING");
+        assertThat(state().reason()).isEqualTo("VOICE_ANALYSIS_PENDING");
+        assertThat(state().canAppeal()).isFalse();
+        offlineEvidence(2,170128L);
+        assertThat(state().state()).isEqualTo("PASSED");
+        offlineEvidence(1,null);
+        assertThat(state().state()).isEqualTo("PASSED");
+        offlineEvidence(3,700000L);
+        assertThat(state().state()).isEqualTo("FAILED");
+        assertThat(state().reason()).isEqualTo("NO_SPEECH_LIMIT_EXCEEDED");
+        assertThat(state().appeals()).isEmpty();
+        assertThat(state().canAppeal()).isTrue();
+    }
+
+    @Test void legacyOfflineTicketIsRetiredOnlyOnNewEvidenceAndNeverOverridesAnEmployeeAppeal() {
+        var db=f.f.jdbc;
+        String id=f.visit.id();
+        db.update("""
+                UPDATE crm_visit SET status_code='SUBMITTED',verification_state='INSUFFICIENT',review_source='AUTOMATIC',
+                  review_reason='OFFLINE_LOCATION_REVIEW',capture_revision=1 WHERE tenant_id=? AND id=?
+                """,f.f.tenant,id);
+        db.update("""
+                INSERT INTO crm_visit_appeal(id,tenant_id,store_id,visit_id,salesperson_id,request_id,reason,
+                    original_state,original_reason,submitted_at)
+                SELECT id,tenant_id,store_id,id,salesperson_id,CONCAT('offline-',id),'旧系统单',
+                    verification_state,review_reason,submitted_at FROM crm_visit WHERE tenant_id=? AND id=?
+                """,f.f.tenant,id);
+        offlineEvidence(1,null);
+        assertThat(state().appeals()).hasSize(1);
+        assertThatThrownBy(()->f.f.inTx(()->{offlineEvidence(2,170128L);throw new IllegalStateException("rollback");}))
+                .hasMessage("rollback");
+        assertThat(state().appeals()).hasSize(1);
+        offlineEvidence(2,170128L);
+        assertThat(state().state()).isEqualTo("PASSED");
+        assertThat(state().appeals()).isEmpty();
+        assertThat(db.queryForObject("SELECT status FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=?",
+                String.class,f.f.tenant,id)).isEqualTo("SUPERSEDED");
+        db.update("UPDATE crm_visit SET verification_state='FAILED',status_code='SUBMITTED',review_reason='RECORDING_TOO_SHORT' WHERE id=?",id);
+        var cmd=new AppealCommand(state().revision(),UUID.randomUUID().toString(),"请核对");
+        f.f.inTx(()->verification.appeal(f.f.hangzhou("crm:store:visit-write","2"),f.store,id,cmd,Instant.now()));
+        offlineEvidence(3,170128L);
+        assertThat(state().state()).isEqualTo("APPEALED");
+        assertThat(state().appeals()).singleElement().satisfies(a->assertThat(a.reason()).isEqualTo("请核对"));
+    }
+
     @Test void newPolicyPersistsQualityVerdictAndRequiresListeningOnAppeal() {
         String id=f.visit.id();
         f.f.jdbc.update("""

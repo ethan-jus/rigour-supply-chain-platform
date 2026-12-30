@@ -23,21 +23,20 @@ import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
 import java.util.function.Supplier;
-import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.*;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.*;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.*;
-import org.testcontainers.mysql.MySQLContainer;
 
-@Testcontainers
 class StoreLifecycleIntegrationTest {
-    @Container static MySQLContainer mysql=new MySQLContainer("mysql:8.4");
     static JdbcTemplate db;static TransactionTemplate tx;
     JdbcStorePoolStore pool;JdbcStoreLifecycleStore lifecycle;JdbcStoreVisitStore visits;
     String tenant,store,ownership;Instant t;
-    @BeforeAll static void database(){var ds=new DriverManagerDataSource(mysql.getJdbcUrl()+"?connectionTimeZone=UTC",mysql.getUsername(),mysql.getPassword());Flyway.configure().dataSource(ds).locations("classpath:db/migration","classpath:db/bootstrap").load().migrate();db=new JdbcTemplate(ds);tx=new TransactionTemplate(new DataSourceTransactionManager(ds));}
+    @BeforeAll static void database() {
+        JdbcStorePoolStoreTest.setup();
+        db=JdbcStorePoolStoreTest.jdbc;
+        tx=JdbcStorePoolStoreTest.tx;
+    }
+    @AfterAll static void stop() { JdbcStorePoolStoreTest.stopContainer(); }
     <T>T transaction(Supplier<T> work){return tx.execute(s->work.get());}
     StoreScope scope(String action,String employee){return scope(tenant,action,employee);}
     StoreScope scope(String tenantId,String action,String employee){return new StoreScope(new StoreAccessView(tenantId,"actor-"+employee,action,1,employee,"E"+employee,"员工"+employee,"10",Set.of(action),List.of(new StoreAccessView.Grant("ALL",List.of(),false,true,List.of())),false,List.of()),new AdminDivisionCatalog("TEST","fixture","fixture",List.of(new AdminDivisionCatalog.Node("330000","浙江","PROVINCE",null,"EAST"),new AdminDivisionCatalog.Node("330100","杭州","PREFECTURE","330000",null),new AdminDivisionCatalog.Node("330102","上城","COUNTY","330100",null))),Map.of());}
@@ -555,7 +554,7 @@ class StoreLifecycleIntegrationTest {
         assertThat(pool.ownerships(scope("crm:store:history-read","2"),store)).hasSize(2);
     }
 
-    @Test void offlineWithoutFixKeepsTimesAndCreatesOneReviewEvenWhenEvidenceWouldPass() {
+    @Test void offlineWithoutFixKeepsTimesAndPassesAutomaticallyWithoutAppeal() {
         var owner=scope("crm:store:visit-write","1");
         var policy=new Policy("fixture",500,0,1,true,600,30,false,false,false,null);
         var capture=UUID.randomUUID().toString();
@@ -569,8 +568,9 @@ class StoreLifecycleIntegrationTest {
                 "E1","fixture",revision,t.plusSeconds(1800),v.visitedAt(),end,end,"CONTACTED","沟通",1,900000L,"TECHNICALLY_VERIFIED",null,null,false);
             transaction(()->{source().acceptEvidence(e,t.plusSeconds(1800));return null;});
         }
-        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status='PENDING'",Integer.class,tenant,v.id())).isEqualTo(1);
-        assertThat(db.queryForObject("SELECT status_code FROM crm_visit WHERE tenant_id=? AND id=? AND checkin_longitude IS NULL",String.class,tenant,v.id())).isEqualTo("SUBMITTED");
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=?",Integer.class,tenant,v.id())).isZero();
+        assertThat(db.queryForObject("SELECT status_code FROM crm_visit WHERE tenant_id=? AND id=? AND checkin_longitude IS NULL AND offline_capture=1",String.class,tenant,v.id())).isEqualTo("EFFECTIVE");
+        assertThat(db.queryForObject("SELECT valid_visit_count FROM crm_store_summary WHERE tenant_id=? AND store_id=?",Integer.class,tenant,store)).isEqualTo(1);
     }
 
     @Test void transferNeedsNamedRecipientAndBecomesInvalidAfterHrRelease() {
