@@ -10,6 +10,10 @@ public class AmapProperties {
 
     private String baseUrl = "https://restapi.amap.com/v3";
     private volatile String webKey;
+    private volatile boolean webServiceEnabled = true;
+
+    public boolean isWebServiceEnabled() { return webServiceEnabled; }
+    public void setWebServiceEnabled(boolean enabled) { webServiceEnabled = enabled; }
     private Duration connectTimeout = Duration.ofSeconds(3);
     private Duration readTimeout = Duration.ofSeconds(5);
     private Duration nearbyCacheTtl = Duration.ofMinutes(5);

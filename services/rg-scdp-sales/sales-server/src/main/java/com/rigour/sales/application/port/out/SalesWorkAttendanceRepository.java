@@ -1,5 +1,6 @@
 package com.rigour.sales.application.port.out;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.UnfinishedVisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -20,6 +21,8 @@ public interface SalesWorkAttendanceRepository {
 
     Optional<WorkDaySnapshot> findWorkDay(
             UUID tenantId, UUID salesProfileId, LocalDate businessDate);
+
+    List<UnfinishedVisitView> findUnfinishedVisits(UUID tenantId, UUID salesProfileId, UUID workDayId);
 
     List<WorkDaySnapshot> findWorkDays(
             UUID tenantId, UUID salesProfileId, LocalDate from, LocalDate to);

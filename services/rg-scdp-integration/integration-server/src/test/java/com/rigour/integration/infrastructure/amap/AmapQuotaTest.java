@@ -179,6 +179,54 @@ class AmapQuotaTest {
         assertThat(count("around", "sent")).isEqualTo(2);
     }
 
+    @Test void disabledProviderDoesNotSendOrReuseResultsWhileLocalConversionRemainsAvailable() {
+        settings.setProviderResultCacheEnabled(true);
+        response("/place/text", POI);
+        response("/place/text", NO_MATCH);
+        assertThat(pois.searchText("甲","330105",1,20).total()).isOne();
+        settings.setWebServiceEnabled(false);
+        denied(() -> pois.searchText("甲","330105",1,20), "AMAP_DISABLED");
+        denied(() -> pois.detail("B001"), "AMAP_DISABLED");
+        denied(() -> around("甲"), "AMAP_DISABLED");
+        assertThat(reverse.resolveGcj02(BigDecimal.ONE, BigDecimal.ONE).errorCode()).isEqualTo("AMAP_DISABLED");
+        assertThat(pois.convertGps(BigDecimal.ONE, BigDecimal.ONE).coordinateSystem()).isEqualTo("GCJ02");
+        assertThat(count("text", "sent")).isOne();
+        settings.setWebServiceEnabled(true);
+        clock.advance(1);
+        assertThat(pois.searchText("甲","330105",1,20).total()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings={"10001","10002","10012","10026","10041","40000","40002"})
+    void authSuspensionExpiryAndBalanceAreNotMistakenForDailyExhaustion(String code) {
+        server.expect(requestTo(containsString("/place/text"))).andRespond(withStatus(HttpStatus.FORBIDDEN)
+                .contentType(MediaType.APPLICATION_JSON).body("""
+                    {"infocode":"%s", "info":"private", "detail":"do not forward"}
+                    """.formatted(code)));
+        response("/place/text", NO_MATCH);
+        var reason = "AMAP_" + code;
+        denied(() -> pois.searchText("甲","330105",1,20), reason);
+        clock.advance(899);
+        denied(() -> pois.searchText("乙","330105",1,20), reason);
+        assertThat(count("text","sent")).isOne();
+        clock.advance(1);
+        assertThat(pois.searchText("甲","330105",1,20).total()).isZero();
+    }
+
+    @Test void infoOnlyReplyKeepsTheExactKnownCodeButNeverTheRawDetail() {
+        var mapper = JsonMapper.builder().build();
+        for (var item : Map.of("USER_DAILY_QUERY_OVER_LIMIT","10044","DAILY_QUERY_OVER_LIMIT","10003",
+                "QUOTA_PLAN_RUN_OUT","40000").entrySet()) {
+            var failure = AmapQuota.providerFailure(mapper.readTree(
+                    "{\"info\":\"" + item.getKey() + ",secret\"}"), "地图不可用");
+            assertThat(failure.providerCode()).isEqualTo(item.getValue());
+            assertThat(failure.getMessage()).doesNotContain("secret");
+        }
+        var other = AmapQuota.providerFailure(mapper.readTree("{\"infocode\":\"key=secret\"}"), "地图不可用");
+        assertThat(other.reason()).isEqualTo("AMAP_UNAVAILABLE");
+        assertThat(other.providerCode()).isNull();
+    }
+
     @Test void configurableBudgetCountsOnlyExternalAttemptsAndCanBeRaised() {
         settings.setDailyBudget(Map.of("around", 1));
         settings.setProviderResultCacheEnabled(true);
@@ -187,13 +235,13 @@ class AmapQuotaTest {
         response("/place/around", POI);
         around("ABC");
         around("  abc  ");
-        denied(() -> around("other"), DAILY);
+        denied(() -> around("other"), AmapQuota.BUDGET);
         assertThat(count("around", "hit")).isOne();
         assertThat(count("around", "budget_blocked")).isOne();
         settings.setDailyBudget(Map.of("around", 2));
         clock.advance(1);
         around("other");
-        denied(() -> around("third"), DAILY);
+        denied(() -> around("third"), AmapQuota.BUDGET);
         clock.advance(86400);
         around("third");
     }

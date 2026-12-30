@@ -145,6 +145,31 @@ public class SalesWorkRecordingService {
         }
         Instant latestAllowed = visit.checkedOutAt() == null ? receivedAt.plusSeconds(60)
                 : visit.checkedOutAt().plusSeconds(60);
+        // 自动离店时间可按轨迹回写。先判断起录时刻，避免短片段利用通用的 60 秒结束宽限。
+        if (visit.checkedOutAt() != null && (recordedFrom.isAfter(visit.checkedOutAt().plusSeconds(5))
+                || recordedTo.isAfter(latestAllowed))) {
+            Instant checkout = visit.checkedOutAt();
+            Instant automaticReceipt = visitRepository.findCheckpoints(caller.tenantId(), visitId).stream()
+                    .filter(cp -> "CHECK_OUT".equals(cp.checkpointType()) && cp.serverReceivedAt() != null)
+                    .filter(cp -> {
+                        String event = cp.deviceEventId() == null ? "" : cp.deviceEventId();
+                        if (event.startsWith("visit-auto-check-out:")) return true;
+                        // 旧记录没有明确前缀时，只有按现场时间回写的离店点才适用。
+                        return !event.startsWith("visit-check-out:") && checkout.equals(cp.clientOccurredAt())
+                                && cp.serverReceivedAt().isAfter(checkout);
+                    })
+                    .map(SalesWorkVisitRepository.VisitCheckpointSnapshot::serverReceivedAt)
+                    .max(Instant::compareTo).orElse(null);
+            if (automaticReceipt != null) {
+                if (recordedFrom.isAfter(checkout.plusSeconds(5)))
+                    throw invalid("录音开始时间超出本次拜访范围");
+                if ("APP_RECORDER".equals(captureSource) && automaticReceipt.isAfter(checkout)) {
+                    Instant extended = automaticReceipt.plusSeconds(90);
+                    Instant ceiling = receivedAt.plusSeconds(60);
+                    latestAllowed = extended.isBefore(ceiling) ? extended : ceiling;
+                }
+            }
+        }
         if (recordedTo.isAfter(latestAllowed)) {
             throw invalid("录音结束时间超出本次拜访范围");
         }

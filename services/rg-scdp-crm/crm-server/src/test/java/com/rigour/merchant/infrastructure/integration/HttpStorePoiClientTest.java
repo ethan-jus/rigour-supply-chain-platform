@@ -37,6 +37,27 @@ class HttpStorePoiClientTest {
         assertThat(signer.verify(request)).isTrue();
         assertThat(request.getHeader(RequestHeaders.PERMISSIONS)).isEqualTo("integration:amap:read");
     }
+    @Test void dualProviderUsesDedicatedScopeAndPreservesOnlySafeFailureDetails() {
+        String tenant=UUID.randomUUID().toString();
+        status=200;body="""
+          {"code":"OK","data":[{"id":"T_01","provider":"TIANDITU","name":"甲+乙","address":"地址","areaCode":"330105","longitude":120.1,"latitude":30.2}]}
+          """;
+        assertThat(client.discover(tenant,"甲+乙","330105",null,null,null)).singleElement()
+                .satisfies(p->assertThat(p.provider()).isEqualTo("TIANDITU"));
+        assertThat(request.getQueryString()).contains("%2B").doesNotContain("afterMiss");
+        assertThat(client.afterMiss(tenant,"甲+乙","330105",null,null,null)).hasSize(1);
+        assertThat(request.getQueryString()).contains("afterMiss=true","%2B");
+        assertThat(signer.verify(request)).isTrue();
+        assertThat(request.getHeader(RequestHeaders.PERMISSIONS)).isEqualTo("integration:store-lookup:read");
+        status=503;body="""
+          {"code":"SERVICE_UNAVAILABLE","message":"secret","details":[{"field":"amap","reason":"AMAP_DAILY_LIMIT","message":"secret"},
+             {"field":"tianditu","reason":"TIANDITU_ACCESS","message":"secret"}]}
+          """;
+        assertThatThrownBy(()->client.discoverLocation(tenant,120,30,"GCJ02")).isInstanceOfSatisfying(BusinessException.class,e->{
+            assertThat(e.getDetails()).extracting(d->d.reason()).containsExactly("AMAP_DAILY_LIMIT","TIANDITU_ACCESS");
+            assertThat(e.getDetails().toString()).doesNotContain("secret");
+        });
+    }
     @Test void preservesOnlyKnownProviderReasonWithoutRawRemoteMessage() {
         status=503;body="""
           {"code":"SERVICE_UNAVAILABLE","message":"private secret","details":[{"field":"amap","reason":"AMAP_IP_NOT_ALLOWED","message":"remote secret"}]}
@@ -72,6 +93,29 @@ class HttpStorePoiClientTest {
                 assertThat(d.message()).doesNotContain("secret");
             });
         });
+    }
+    @Test void nonDailyFailuresReturnSafeReasonsForSearchAndReverseCoding() {
+        String tenant = UUID.randomUUID().toString();
+        var examples = java.util.Map.of("AMAP_10026", "AMAP_ACCOUNT_BLOCKED", "AMAP_10041", "AMAP_SERVICE_EXPIRED",
+                "AMAP_40000", "AMAP_BALANCE_EXHAUSTED", "AMAP_10001", "AMAP_ACCESS_DENIED",
+                "AMAP_DISABLED", "AMAP_DISABLED", "AMAP_BUDGET_LIMIT", "AMAP_BUDGET_LIMIT",
+                "AMAP_CONNECTION_FAILED", "AMAP_CONNECTION_FAILED", "AMAP_FOREIGN_SECRET", "AMAP_UNAVAILABLE");
+        for (var example : examples.entrySet()) {
+            status = 503;
+            body = """
+                {"code":"SERVICE_UNAVAILABLE","details":[{"field":"amap","reason":"%s","message":"secret"}]}
+                """.formatted(example.getKey());
+            assertUnavailable(example.getValue(), () -> client.search(tenant, "球馆", "330105"));
+            status = 200;
+            body = """
+                {"code":"OK","data":{"status":"FAILED","errorCode":"%s"}}
+                """.formatted(example.getKey());
+            assertUnavailable(example.getValue(), () -> client.resolve(tenant,120.1,30.2,"GCJ02"));
+        }
+        body = """
+            {"code":"OK","data":{"status":"KEY_MISSING","errorCode":"AMAP_WEB_KEY_MISSING"}}
+            """;
+        assertUnavailable("AMAP_WEB_KEY_MISSING", () -> client.resolve(tenant,120.1,30.2,"WGS84"));
     }
     @Test void unknownUpstreamFailureNeverLeaksRawDiagnostics() {
         status=500;body="private upstream secret";

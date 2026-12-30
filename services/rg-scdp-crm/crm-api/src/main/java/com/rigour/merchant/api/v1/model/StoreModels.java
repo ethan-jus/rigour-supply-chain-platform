@@ -10,7 +10,12 @@ public final class StoreModels {
     public record Area(String code, String name, String level, String parentCode, String regionCode) {}
     public record Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
             Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole,
-            boolean pendingLocationReviewEnabled) {
+            boolean pendingLocationReviewEnabled, boolean similarStoresEnabled) {
+        public Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
+                Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole,
+                boolean pendingLocationReviewEnabled) {
+            this(areaVersion,scopeLabel,national,areas,permissions,employeeId,emptyScopeReason,contactMultiRole,pendingLocationReviewEnabled,false);
+        }
         public Context(String areaVersion, String scopeLabel, boolean national, List<Area> areas,
                 Set<String> permissions, String employeeId, String emptyScopeReason, boolean contactMultiRole) {
             this(areaVersion,scopeLabel,national,areas,permissions,employeeId,emptyScopeReason,contactMultiRole,false);
@@ -29,7 +34,7 @@ public final class StoreModels {
             String activityStatus, String potentialLevel, Instant lastVisitAt, Instant lastOrderAt,
             String phase, Instant deadlineAt, Instant cooldownUntil, String claimBlockedReason,
             long revision, String currentOwnershipId, String holdReason, Instant holdUntil, Long validVisitCount, String businessStatus, String businessStatusReason, Instant firstCooperatedAt, Instant lastSubmittedVisitAt, String lastSubmittedVisitStatus, long totalVisitCount, Instant latestVisitAt,
-            String masterRevision, String summaryRevision, String ownershipRevision, long policyVersion) {}
+            String masterRevision, String summaryRevision, String ownershipRevision, long policyVersion, String creationSource) {}
     public record StoreProfile(String storeId,String masterRevision,String summaryRevision,String currentOwnershipId,
             String ownershipRevision,long policyVersion,String view,Instant asOf,String adminAreaVersion,
             String regionCode,Instant ownershipStartedAt,String departmentIdAtStart,
@@ -38,7 +43,7 @@ public final class StoreModels {
             java.util.Map<String,String> fieldStatus,boolean wecomJump) {}
     public record StoreSources(String storeId,String status) {}
     public record StoreMatch(String id,String name,String address,String areaCode,String provinceName,String cityName,
-            String countyName,String recordStatus,String businessStatus,String poolType) {}
+            String countyName,String recordStatus,String businessStatus,String poolType,String creationSource) {}
     public record Page(long total, List<Row> items, String nextCursor) {}
     public record FollowupEvidence(String storeId, String name, String city, String ownerCode,
             String ownerName, String reason, Instant lastVisitAt, Instant lastOrderAt, String orderId) {}
@@ -98,30 +103,58 @@ public final class StoreModels {
             this(requestId,name,address,areaCode,longitude,latitude,publicPhone,null,"GCJ02");
         }
     }
-    public record IntakeLocation(String status,String formattedAddress,String adcode,Double amapLongitude,Double amapLatitude) {}
+    public record IntakeLocation(String status,String formattedAddress,String adcode,Double amapLongitude,
+                                 Double amapLatitude, String provider) {
+        public IntakeLocation(String status, String formattedAddress, String adcode, Double amapLongitude, Double amapLatitude) {
+            this(status, formattedAddress, adcode, amapLongitude, amapLatitude, "AMAP");
+        }
+    }
     public record IntakeQuery(String keyword, String areaCode, Double longitude, Double latitude, String coordinateSystem, Integer radiusMeters) {}
     public record PrivateOwnership(String ownerCode, String ownerName, Instant deadlineAt, String holdReason) {}
-    public record IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters, PrivateOwnership ownership) {
+    /** poi.provider 是本次命中地图，creationSource 是有权查看的原门店建档来源。 */
+    public record IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters, PrivateOwnership ownership, String creationSource) {
+        public IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters, PrivateOwnership ownership) {
+            this(poi,state,storeId,distanceMeters,ownership,null);
+        }
         public IntakeCandidate(Poi poi, String state, String storeId, Double distanceMeters) {
             this(poi,state,storeId,distanceMeters,null);
         }
     }
     /** Public business identity only. A detail id is returned only for a permitted public or personal archive. */
-    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt) {
+    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt, String creationSource) {
+        public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership,Instant releasedAt) {
+            this(name,address,areaCode,state,storeId,poiId,ownership,releasedAt,null);
+        }
         public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership) {
             this(name,address,areaCode,state,storeId,poiId,ownership,null);
         }
     }
     public record IntakeResult(List<IntakeCandidate> items, String coordinateSystem) {}
-    public record AmapAdmission(String requestId, String poiId) {}
+    public record AmapAdmission(String requestId, String poiId, String provider) {
+        public AmapAdmission { if (provider == null) provider = "AMAP"; }
+        public AmapAdmission(String requestId, String poiId) { this(requestId,poiId,"AMAP"); }
+    }
+    /** 仅收服务端签发的原始候选，不接受客户端提供的门店资料或来源。 */
+    public record MapAdmission(String requestId, String ticket) {}
     public record Admission(String storeId, String name) {}
     public record BusinessStatusChange(String requestId,long revision,String status,String reason,boolean management) {}
     public record BusinessStatusUpdate(String status,String reason) {}
     public record Resubmit(long revision, LeadCommand proposal) {}
     public record StorefrontReviewRequest(String requestId, long revision) {}
     public record Location(String areaCode, BigDecimal longitude, BigDecimal latitude, String coordinateSystem) {}
+    /** 候选位置统一为 GCJ-02。地图身份由 provider 和 id 共同确定，ticket 仅在授权搜索时签发。 */
     public record Poi(String id, String name, String address, String publicPhone, String typeCode,
-            String areaCode, BigDecimal longitude, BigDecimal latitude) {}
+            String areaCode, BigDecimal longitude, BigDecimal latitude, String provider,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String ticket) {
+        public Poi(String id, String name, String address, String publicPhone, String typeCode,
+                   String areaCode, BigDecimal longitude, BigDecimal latitude, String provider) {
+            this(id, name, address, publicPhone, typeCode, areaCode, longitude, latitude, provider, null);
+        }
+        public Poi(String id, String name, String address, String publicPhone, String typeCode,
+                   String areaCode, BigDecimal longitude, BigDecimal latitude) {
+            this(id, name, address, publicPhone, typeCode, areaCode, longitude, latitude, "AMAP");
+        }
+    }
     public record Update(long revision, String requestId, String name, String address, String publicPhone,
             String storeTypeCode, String reason, Location location, String amapPoiId, BusinessStatusUpdate businessStatus) {
         public Update(long revision, String requestId, String name, String address, String publicPhone, String storeTypeCode, String reason, Location location, String amapPoiId) {

@@ -85,7 +85,7 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
     }
 
     private GeocodeResult resolveCoordinates(BigDecimal longitude, BigDecimal latitude, boolean gcj02) {
-        if (!StringUtils.hasText(properties.getWebKey())) {
+        if (properties.isWebServiceEnabled() && !StringUtils.hasText(properties.getWebKey())) {
             return GeocodeResult.keyMissing();
         }
         Wgs84Gcj02Converter.Coordinates amap;
@@ -102,7 +102,8 @@ public class AmapReverseGeocoder implements ReverseGeocoder {
         try {
             return addresses.get(point, 256, ignored -> Duration.ofMinutes(5), key -> resolveUncached(amap, key));
         } catch (AmapPoiException unavailable) {
-            return GeocodeResult.failed(unavailable.reason());
+            return "AMAP_WEB_KEY_MISSING".equals(unavailable.reason())
+                    ? GeocodeResult.keyMissing() : GeocodeResult.failed(unavailable.reason());
         }
     }
 

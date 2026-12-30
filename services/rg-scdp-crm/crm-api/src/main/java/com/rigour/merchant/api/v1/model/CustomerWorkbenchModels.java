@@ -12,7 +12,11 @@ public final class CustomerWorkbenchModels {
             Long contacts, Long wecom, Long mine, Long cooperated, Long publicPool,
             Long dueSoon, Long dormant, Long contactPending, String orderCoverage, Instant observedAt) {}
     public record Item(String id, String name, String address, String relation, Instant lastOrderAt,
-                       long orderCount) {}
+                       long orderCount, String creationSource) {
+        public Item(String id, String name, String address, String relation, Instant lastOrderAt, long orderCount) {
+            this(id,name,address,relation,lastOrderAt,orderCount,"UNKNOWN");
+        }
+    }
     public record Page(long total, List<Item> items, String nextCursor) {}
     public record ContactStore(String id,String name,String role,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)

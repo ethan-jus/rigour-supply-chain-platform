@@ -18,6 +18,7 @@ public interface StorePoolStore {
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy currentPolicy(String tenant);
     List<com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy> policyHistory(String tenant);
     com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Policy publishPolicy(StoreScope scope, com.rigour.merchant.api.v1.model.StorePoolPolicyModels.Publish command);
+    List<SearchMatch> similarStores(StoreScope scope, String areaCode, List<String> names);
     List<StoreMatch> lookup(StoreScope scope,String keyword,String areaCode);
     List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page, boolean recent);
     default List<SearchMatch> companySearch(StoreScope scope, String keyword, String areaCode, int page) {
@@ -29,7 +30,10 @@ public interface StorePoolStore {
     String duplicateStoreForSubmitter(StoreScope scope,String leadId);
     String visibleDuplicateOwnerCode(StoreScope scope, String leadId);
     Lead lead(StoreScope scope, String id);
-    Admission admit(StoreScope scope,AmapAdmission command,Poi poi,String typeCode, LeadMapCheck map);
+    default java.util.Optional<Admission> findAdmittedByRequest(StoreScope scope, AmapAdmission command) {
+        return java.util.Optional.empty();
+    }
+    Admission admitCandidate(StoreScope scope,AmapAdmission command,Poi poi,String typeCode);
     Lead resubmit(StoreScope scope,String id,Resubmit command, StorefrontPhoto photo, boolean removePhoto, StorefrontRecognition.Result sign, LeadMapCheck map);
     Lead requestStorefrontReview(StoreScope scope, String id, StorefrontReviewRequest command);
     void businessStatus(StoreScope scope,String id,BusinessStatusChange command);

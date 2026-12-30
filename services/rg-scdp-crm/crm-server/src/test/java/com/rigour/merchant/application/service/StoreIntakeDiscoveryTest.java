@@ -23,6 +23,21 @@ class StoreIntakeDiscoveryTest {
         when(store.intakeCandidates(any(),any())).thenAnswer(i->i.<List<Poi>>getArgument(1).stream().map(p->new IntakeCandidate(p,"NEW",null,null)).toList());
     }
     Poi poi(String area) {return new Poi("B01","台球馆","地址",null,"080113",area,new BigDecimal("116.4"),new BigDecimal("39.9"));}
+    @Test void sameDistrictSimilarNamesUseOneKeywordAndOnlyFallbackForNoRelevantPrimaryResult() {
+        var other=new Poi("A1","星球超市","星球台球俱乐部旁",null,null,"110101",BigDecimal.ONE,BigDecimal.ONE);
+        var match=new Poi("T1","星球俱乐部","一路8号",null,null,"110101",BigDecimal.ONE,BigDecimal.ONE,"TIANDITU");
+        when(pois.discover("t","星球","110101",null,null,null)).thenReturn(List.of(other),List.of(match));
+        when(pois.afterMiss("t","星球","110101",null,null,null)).thenReturn(List.of(match));
+        doAnswer(i->i.<List<Poi>>getArgument(1).stream()
+                .map(p->new IntakeCandidate(p,"PUBLIC","12",null)).toList()).when(store).intakeCandidates(any(),any());
+        for(int i=0;i<2;i++) assertThat(service.similarMap("星球台球俱乐部","110101").items())
+                .extracting(c->c.poi().id()).containsExactly("T1");
+        verify(pois,times(2)).discover("t","星球","110101",null,null,null);
+        verify(pois).afterMiss("t","星球","110101",null,null,null);
+        assertThat(service.similarMap("台球","110101").items()).isEmpty();
+        assertThatThrownBy(()->service.similarMap("星球","110102")).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        verifyNoMoreInteractions(pois);
+    }
     @Test void convertsDeviceGpsAndFiltersUnauthorizedAreaBeforeMatching() {
         when(pois.convertGps("t",116.0,39.0)).thenReturn(new NearbyModels.Coordinates(116.4,39.9,"GCJ02"));
         when(pois.around("t","",116.4,39.9,3000)).thenReturn(List.of(poi("110101"),poi("110102")));
@@ -82,6 +97,21 @@ class StoreIntakeDiscoveryTest {
         verifyNoMoreInteractions(pois);
         assertThat(StoreSearchTerm.of("28台球").matches("贰拾捌桌球", "街1号")).isTrue();
         assertThat(StoreSearchTerm.of("28台球").matches("128台球","街1号")).isFalse();
+        assertThat(StoreSearchTerm.of("星·光台球").matches("星·光24h自助台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("49台球").matches("49万达台球馆", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("147台球").matches("147百汇台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("49台球").matches("49一号台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("49台球").matches("49 24h自助台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("49台球").matches("4924h自助台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("49台球").matches("14924h台球", "测试路1号")).isFalse();
+        assertThat(StoreSearchTerm.of("49台球").matches("一百四十九台球", "测试路1号")).isFalse();
+        assertThat(StoreSearchTerm.of("四十九台球").matches("49自助台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("147台球").matches("一百四十七台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("一百四十七台球").matches("147台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("小铁台球（万达店）").matches("小铁24h自助台球（万达店）", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("小铁台球（万达店）").matches("小铁24h自助台球（恒隆店）", "测试路1号")).isFalse();
+        assertThat(StoreSearchTerm.of("ABC台球").matches("ＡＢＣ台球", "测试路1号")).isTrue();
+        assertThat(StoreSearchTerm.of("ABC台球").matches("AB C台球", "测试路1号")).isTrue();
     }
     @Test void nearbyUsesCurrentRadiusAndAreaAndCollapsesDuplicatePoiIds() {
         when(references.access("crm:lead:create")).thenReturn(new StoreAccessView("t","u","crm:lead:create",1,"e","E","销售","d",

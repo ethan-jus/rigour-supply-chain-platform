@@ -1,6 +1,7 @@
 package com.rigour.sales.api;
 
 import com.rigour.sales.api.v1.SalesWorkApi;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.UnfinishedVisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceMonthView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckInCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckOutCommand;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 
 /** 阶段 2 外勤事实写入和本人工作日查询 API。 */
@@ -75,6 +77,11 @@ public final class SalesWorkAttendanceController {
     public ApiResponse<WorkDayView> resumeWork(@PathVariable("workDayId") UUID workDayId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand command) {
         return ApiResponse.success(service.resumeWork(workDayId, command));
+    }
+
+    @GetMapping(SalesWorkApi.UNFINISHED_VISITS_PATH)
+    public ApiResponse<List<UnfinishedVisitView>> unfinishedVisits(@PathVariable("workDayId") UUID workDayId) {
+        return ApiResponse.success(service.unfinishedVisits(workDayId));
     }
 
     @PostMapping(path = SalesWorkApi.CHECK_OUT_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

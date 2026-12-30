@@ -302,11 +302,24 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
 
     @Override
     public int interruptVisit(UUID tenant, UUID profile, UUID visit, Instant at) {
-        return jdbc.update("""
+        int updated = jdbc.update("""
                 UPDATE sales_visit SET status='PENDING_REVIEW', final_reason_code='PERMISSION_LOST',
                        checked_out_at=?, version=version+1,updated_at=?
                  WHERE tenant_id=? AND sales_profile_id=? AND id=? AND status='CHECKED_IN'
                 """,timestamp(at),timestamp(at),bin(tenant),bin(profile),bin(visit));
+        if (updated == 1) {
+            jdbc.update("""
+                    UPDATE sales_recording_analysis SET status='CANCELLED',lease_id=NULL,lease_until=NULL,updated_at=?
+                     WHERE tenant_id=? AND visit_id=? AND status IN ('PENDING','PROCESSING','FAILED')
+                    """, timestamp(at), bin(tenant), bin(visit));
+            jdbc.update("""
+                    UPDATE sales_visit_plan p JOIN sales_visit v ON v.tenant_id=p.tenant_id AND v.visit_plan_id=p.id
+                       SET p.status='PLANNED',p.version=p.version+1,p.updated_at=?
+                     WHERE v.tenant_id=? AND v.id=? AND p.status IN ('IN_PROGRESS','COMPLETED')
+                    """, timestamp(at), bin(tenant), bin(visit));
+            jdbc.update("UPDATE sales_visit SET visit_plan_id=NULL WHERE tenant_id=? AND id=?", bin(tenant), bin(visit));
+        }
+        return updated;
     }
 
     @Override

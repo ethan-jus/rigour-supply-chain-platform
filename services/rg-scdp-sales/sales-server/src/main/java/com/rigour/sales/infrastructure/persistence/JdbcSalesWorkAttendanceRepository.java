@@ -1,5 +1,6 @@
 package com.rigour.sales.infrastructure.persistence;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.UnfinishedVisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.TrackHeartbeat;
 import com.rigour.sales.application.port.out.SalesWorkAttendanceRepository;
 
@@ -96,6 +97,28 @@ public class JdbcSalesWorkAttendanceRepository implements SalesWorkAttendanceRep
                         bin(salesProfileId),
                         businessDate);
         return rows.stream().findFirst();
+    }
+
+    @Override
+    public List<UnfinishedVisitView> findUnfinishedVisits(UUID tenantId, UUID salesProfileId, UUID workDayId) {
+        // 自动离店会写 submitted_at，只有 result_submitted_at 表示销售已提交拜访结果。
+        return jdbc.query("""
+                SELECT v.id, v.crm_visit_id, v.crm_store_id, v.store_id, t.store_name,
+                       v.checked_in_at, v.checked_out_at, v.status, v.result_submitted_at
+                  FROM sales_visit v
+                  LEFT JOIN sales_visit_target_snapshot t ON t.tenant_id=v.tenant_id AND t.visit_id=v.id
+                 WHERE v.tenant_id=? AND v.sales_profile_id=? AND v.work_day_id=?
+                   AND (v.status='CHECKED_IN' OR (v.status='CHECKED_OUT' AND v.result_submitted_at IS NULL
+                        AND v.finalized_at IS NULL AND v.final_reason_code IS NULL))
+                 ORDER BY CASE WHEN v.status='CHECKED_IN' THEN 0 ELSE 1 END, v.checked_in_at, v.id
+                """, (rs, row) -> {
+            String storeId = rs.getString("crm_store_id");
+            if (storeId == null) storeId = java.util.Objects.toString(uuid(rs, "store_id"), null);
+            return new UnfinishedVisitView(uuid(rs, "id"), rs.getString("crm_visit_id"), storeId,
+                    rs.getString("store_name"), instant(rs.getTimestamp("checked_in_at")),
+                    instant(rs.getTimestamp("checked_out_at")), rs.getString("status"),
+                    rs.getTimestamp("result_submitted_at") != null);
+        }, bin(tenantId), bin(salesProfileId), bin(workDayId));
     }
 
     @Override

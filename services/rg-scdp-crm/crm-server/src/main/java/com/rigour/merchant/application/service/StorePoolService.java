@@ -21,7 +21,14 @@ public class StorePoolService {
     private final StorePoiClient pois;
     private final StoreLifecycleService lifecycle;
     private final StorefrontRecognition storefronts;
+    private final StoreCandidateTickets tickets;
     public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store, StorePoiClient pois, StoreLifecycleService lifecycle, StorefrontRecognition storefronts) {
+        this(references,employees,store,pois,lifecycle,storefronts,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public StorePoolService(StoreReferenceClient references, CrmEmployeeClient employees, StorePoolStore store,
+            StorePoiClient pois, StoreLifecycleService lifecycle, StorefrontRecognition storefronts, StoreCandidateTickets tickets) {
+        this.tickets=tickets;
         this.storefronts=storefronts;
         this.references=references;this.employees=employees;this.store=store;this.pois=pois;this.lifecycle=lifecycle;
     }
@@ -265,12 +272,32 @@ public class StorePoolService {
     public Context intakeContext(){
         var c = scope("crm:lead:create").context();
         return new Context(c.areaVersion(),c.scopeLabel(),c.national(),c.areas(),c.permissions(),
-                c.employeeId(),c.emptyScopeReason(),c.contactMultiRole(),true);
+                c.employeeId(),c.emptyScopeReason(),c.contactMultiRole(),true,true);
     }
     private void searchArea(StoreScope scope,String code) {
         var node=scope.nodes().get(code);
         if(node==null||scope.context().areas().stream().noneMatch(a->code.equals(a.code())))throw new AuthorizationDeniedException("store-area");
     }
+    public List<SearchMatch> similarStores(String name,String areaCode) {
+        required(name,200,"门店名称");
+        var access=scope("crm:lead:create");
+        maintenanceArea(access,areaCode);
+        var term=SimilarStoreName.of(name);
+        if (term.original().isBlank()) return List.of();
+        return store.similarStores(access,areaCode,term.sqlTerms()).stream()
+                .filter(r -> areaCode.equals(r.areaCode()) && "PUBLIC".equals(r.state()) && term.rank(r.name())!=Integer.MAX_VALUE)
+                .sorted(Comparator.comparingInt(r -> term.rank(r.name()))).limit(20).toList();
+    }
+
+    public IntakeResult similarMap(String name,String areaCode) {
+        required(name,200,"门店名称");
+        var access=scope("crm:lead:create");
+        maintenanceArea(access,areaCode);
+        var term=SimilarStoreName.of(name);
+        if (!term.distinctive()) return new IntakeResult(List.of(),"GCJ02");
+        return mapResults(access,term.keyword(),areaCode,null,null,null,false,true,term);
+    }
+
     public List<StoreMatch> lookup(String keyword,String areaCode) {
         required(keyword,100,"门店名称");var access=scope("crm:lead:create");searchArea(access,areaCode);
         return store.lookup(access,keyword.strip(),areaCode);
@@ -280,7 +307,15 @@ public class StorePoolService {
         return store.lookup(access,keyword.strip(),areaCode);
     }
     public List<Poi> intakeCandidates(String keyword,String areaCode) {
-        required(keyword,100,"门店名称");var access=scope("crm:lead:create");searchArea(access,areaCode);
+        return intakeCandidates(keyword,areaCode,false);
+    }
+    public List<Poi> intakeCandidates(String keyword,String areaCode,boolean allowBackup) {
+        required(keyword,100,"门店名称");
+        if (allowBackup) {
+            var result=discover(new IntakeQuery(keyword,areaCode,null,null,null,null),false,true);
+            return result.items().stream().filter(c->c.poi().ticket()!=null).map(IntakeCandidate::poi).toList();
+        }
+        var access=scope("crm:lead:create");searchArea(access,areaCode);
         return pois.search(access.access().tenantId(),keyword.strip(),areaCode).stream()
                 .filter(p->usablePoi(access,p)&&access.ancestry(p.areaCode()).stream().anyMatch(a->areaCode.equals(a.code())))
                 .limit(20).toList();
@@ -325,9 +360,13 @@ public class StorePoolService {
         return lead;
     }
     public IntakeLocation intakeLocation(double longitude,double latitude,String system) {
+        return intakeLocation(longitude,latitude,system,false);
+    }
+    public IntakeLocation intakeLocation(double longitude,double latitude,String system,boolean allowBackup) {
         var access=scope("crm:lead:create");
         if(!Double.isFinite(longitude)||!Double.isFinite(latitude)||Math.abs(longitude)>180||Math.abs(latitude)>90||(longitude==0 && latitude==0)||!Set.of("WGS84","GCJ02").contains(Objects.toString(system,"")))throw new RequestValidationException("位置无效");
-        var point=pois.resolve(access.access().tenantId(),longitude,latitude,system);
+        var point=allowBackup ? pois.discoverLocation(access.access().tenantId(),longitude,latitude,system)
+                : pois.resolve(access.access().tenantId(),longitude,latitude,system);
         if(point==null||!"RESOLVED".equals(point.status())||point.amapLongitude()==null||point.amapLatitude()==null)throw new com.rigour.shared.core.exception.BusinessException(
                 com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE,"地址解析暂不可用，请重试",List.of());
         maintenanceArea(access,point.adcode());return point;
@@ -343,7 +382,7 @@ public class StorePoolService {
         var names=new HashMap<String,String>();
         return (recent ? store.companySearch(access,term.strip(),areaCode,page,true) : store.companySearch(access, term.strip(), areaCode, page)).stream().map(m -> new SearchMatch(
                 m.name(),m.address(),m.areaCode(),m.state(),m.storeId(),m.poiId(),
-                resolveOwnership(access.access().tenantId(),m.ownership(),names),m.releasedAt())).toList();
+                resolveOwnership(access.access().tenantId(),m.ownership(),names),m.releasedAt(),m.creationSource())).toList();
     }
 
     private PrivateOwnership resolveOwnership(String tenant,PrivateOwnership ownership,Map<String,String> names) {
@@ -360,14 +399,15 @@ public class StorePoolService {
     }
 
     public IntakeResult discover(IntakeQuery q) { return discover(q,false); }
-    public IntakeResult discover(IntakeQuery q,boolean ownership) {
+    public IntakeResult discover(IntakeQuery q,boolean ownership) { return discover(q,ownership,false); }
+    public IntakeResult discover(IntakeQuery q,boolean ownership,boolean allowBackup) {
         var access=scope("crm:lead:create");String keyword=Objects.toString(q.keyword(),"").strip();
         if(keyword.length()>200)throw new RequestValidationException("门店关键词不能超过200字");
         boolean located=q.longitude()!=null||q.latitude()!=null;
         String area=Objects.toString(q.areaCode(),"").strip();
         if (!area.isEmpty()) searchArea(access,area);
         int radius=q.radiusMeters()==null?3000:q.radiusMeters();
-        double lng=0,lat=0;List<Poi> found;
+        double lng=0,lat=0;
         if(located) {
             if(q.longitude()==null||q.latitude()==null||!Double.isFinite(q.longitude())||!Double.isFinite(q.latitude())
                     ||Math.abs(q.longitude())>180||Math.abs(q.latitude())>90||(q.longitude()==0 && q.latitude()==0)
@@ -378,62 +418,133 @@ public class StorePoolService {
             if("WGS84".equals(q.coordinateSystem())) {
                 var origin=nearbyOrigin(access,new NearbyModels.Query(lng,lat,"WGS84",null));lng=origin.gcjLongitude();lat=origin.gcjLatitude();
             }
-            found=pois.around(access.access().tenantId(),keyword,lng,lat,radius);
         } else {
             if (area.isEmpty() || q.radiusMeters()!=null || !Objects.toString(q.coordinateSystem(),"").isBlank())
                 throw new RequestValidationException("按地区搜索须选择地区，周边搜索须提供定位");
             required(keyword,200,"门店名称");
-            found=pois.search(access.access().tenantId(),keyword,area);
         }
-        final double centerLng=lng,centerLat=lat;
+        return mapResults(access,keyword,area,located ? lng : null,located ? lat : null,
+                located ? radius : null,ownership,allowBackup,null);
+    }
+
+    private IntakeResult mapResults(StoreScope access,String keyword,String area,Double centerLng,Double centerLat,
+                                    Integer radius,boolean ownership,boolean allowBackup,SimilarStoreName similar) {
+        boolean located=centerLng!=null;
+        String tenant=access.access().tenantId();
+        var found=allowBackup ? pois.discover(tenant,keyword,area,centerLng,centerLat,radius)
+                : located ? pois.around(tenant,keyword,centerLng,centerLat,radius) : pois.search(tenant,keyword,area);
         var search=StoreSearchTerm.of(keyword);
+        var candidates=filtered(access,found,area,centerLng,centerLat,radius,allowBackup,search,similar);
+        // 集成服务已处理高德报错或空列表。只有高德返回非空且全部不符合条件时才单独补查天地图。
+        if (allowBackup && !keyword.isBlank() && candidates.isEmpty() && !found.isEmpty()
+                && found.stream().allMatch(p -> p!=null && "AMAP".equals(p.provider()))) {
+            var backup=pois.afterMiss(tenant,keyword,area,centerLng,centerLat,radius);
+            candidates=filtered(access,backup,area,centerLng,centerLat,radius,true,search,similar);
+        }
+        var names=new HashMap<String,String>();
+        var matches=store.intakeCandidates(access,candidates);
+        return new IntakeResult(matches.stream().map(c -> {
+            boolean direct=allowBackup && "NEW".equals(c.state());
+            return new IntakeCandidate(direct ? tickets.issue(access,canonical(c.poi())) : c.poi(),
+                direct ? "NEW" : !ownership && "HELD".equals(c.state()) ? "UNAVAILABLE" : c.state(),c.storeId(),
+                located ? distance(centerLng,centerLat,c.poi().longitude().doubleValue(),c.poi().latitude().doubleValue()) : null,
+                ownership ? resolveOwnership(access.access().tenantId(),c.ownership(),names) : null,
+                c.storeId() == null ? null : c.creationSource());
+        }).toList(),"GCJ02");
+    }
+    private static List<Poi> filtered(StoreScope access,List<Poi> found,String area,Double lng,Double lat,Integer radius,
+                                      boolean direct,StoreSearchTerm search,SimilarStoreName similar) {
         var candidates=new ArrayList<Poi>();
         var seen=new HashSet<String>();
         for (Poi p:found) {
             if (!usablePoi(access,p) || p.id()==null || p.id().isBlank() || p.name()==null || p.name().isBlank()
-                    || p.address()==null || p.address().isBlank() || !search.matches(p.name(),p.address())) continue;
-            if (!area.isEmpty() && access.ancestry(p.areaCode()).stream().noneMatch(a->area.equals(a.code()))) continue;
+                    || p.address()==null || p.address().isBlank()) continue;
+            if (similar!=null) {
+                if (!area.equals(p.areaCode()) || similar.rank(p.name())==Integer.MAX_VALUE) continue;
+            } else {
+                if (!search.matches(p.name(),p.address())) continue;
+                if (!area.isEmpty() && access.ancestry(p.areaCode()).stream().noneMatch(a->area.equals(a.code()))) continue;
+            }
             // 上游周边候选可能命中相邻缓存网格，必须按本次实际中心再次检查半径。
-            if (located && distance(centerLng,centerLat,p.longitude().doubleValue(),p.latitude().doubleValue())>radius) continue;
-            if (seen.add(p.id())) candidates.add(p);
+            if (lng!=null && distance(lng,lat,p.longitude().doubleValue(),p.latitude().doubleValue())>radius) continue;
+            if (direct && !eligible(access,p)) continue;
+            if (seen.add(p.provider()+":"+p.id())) candidates.add(p);
             if (candidates.size()==20) break;
         }
-        var names=new HashMap<String,String>();
-        return new IntakeResult(store.intakeCandidates(access,candidates).stream().map(c -> new IntakeCandidate(c.poi(),
-                !ownership && "HELD".equals(c.state()) ? "UNAVAILABLE" : c.state(),c.storeId(),
-                located ? distance(centerLng,centerLat,c.poi().longitude().doubleValue(),c.poi().latitude().doubleValue()) : null,
-                ownership ? resolveOwnership(access.access().tenantId(),c.ownership(),names) : null)).toList(),"GCJ02");
+        if (similar!=null) candidates.sort(Comparator.comparingInt(p -> similar.rank(p.name())));
+        return candidates;
     }
+
     static double distance(double lng,double lat,double toLng,double toLat) {
         double a=Math.sin(Math.toRadians(lat-toLat)/2),b=Math.sin(Math.toRadians(lng-toLng)/2);
         return 12742017.6*Math.asin(Math.min(1,Math.sqrt(a*a+Math.cos(Math.toRadians(lat))*Math.cos(Math.toRadians(toLat))*b*b)));
     }
+    private static boolean eligible(StoreScope access,Poi poi) {
+        boolean validId = "AMAP".equals(poi.provider()) ? poi.id().matches("[A-Za-z0-9]{1,64}")
+                : "TIANDITU".equals(poi.provider()) && poi.id().matches("[A-Za-z0-9_-]{1,128}");
+        if (!validId || poi.name().length()>200 || poi.address().length()>500) return false;
+        var node=access.nodes().get(poi.areaCode());
+        return node!=null && ("COUNTY".equals(node.level()) || "PREFECTURE".equals(node.level())
+                && access.catalog().nodes().stream().noneMatch(n->poi.areaCode().equals(n.parentCode())));
+    }
+    private static Poi canonical(Poi p) {
+        String phone=p.publicPhone();
+        if (phone!=null && (phone.isBlank() || phone.length()>50)) phone=null;
+        String type=p.typeCode();
+        if (!"AMAP".equals(p.provider()) || type!=null && type.length()>128) type=null;
+        return new Poi(p.id(),p.name().strip(),p.address().strip(),phone,type,p.areaCode(),
+                p.longitude(),p.latitude(),p.provider());
+    }
+
+    public Admission admitMap(MapAdmission c) {
+        request(c.requestId());
+        var access=scope("crm:lead:create");
+        var receipt=tickets.verify(access,c.ticket());
+        var poi=receipt.poi();
+        maintenanceArea(access,poi.areaCode());
+        var command=new AmapAdmission(c.requestId(),poi.id(),poi.provider());
+        var previous=store.findAdmittedByRequest(access,command);
+        if (previous.isPresent()) return previous.get();
+        tickets.requireFresh(receipt);
+        if (!usablePoi(access,poi) || !eligible(access,poi)) throw new RequestValidationException("门店信息已变更，请重新搜索");
+        return admitVerified(access,command,poi);
+    }
+
+    private Admission admitVerified(StoreScope access, AmapAdmission command, Poi poi) {
+        String type=null;
+        if ("AMAP".equals(poi.provider()) && poi.typeCode()!=null) {
+            var codes=references.storeTypeCodes(access.access().tenantId());
+            type=Arrays.stream(poi.typeCode().split("[;|]")).map(String::strip)
+                    .map(code->"POI_"+code).filter(codes::contains).findFirst().orElse(null);
+        }
+        // 仅保存能够确切映射的分类。天地图分类不属于高德行业字典。
+        return store.admitCandidate(access,command,poi,type);
+    }
+
     public Admission admit(AmapAdmission c) {
         request(c.requestId());
+        if (!"AMAP".equals(c.provider())) throw new RequestValidationException("请通过地图搜索结果加入公海");
         if(c.poiId()==null||!c.poiId().matches("[A-Za-z0-9]{1,64}"))throw new RequestValidationException("POI 编码无效");
         var access=scope("crm:lead:create");
+        var replayed = store.findAdmittedByRequest(access, c);
+        if (replayed.isPresent()) return replayed.get();
         // Only the provider detail is authoritative; the client submits no writable POI fields.
         var poi=pois.detail(access.access().tenantId(),c.poiId());
         if(poi==null||!c.poiId().equals(poi.id())||!usablePoi(access,poi))throw new RequestValidationException("POI 无法核验或不在新增权限地区内");
         maintenanceArea(access,poi.areaCode());required(poi.name(),200,"门店名称");required(poi.address(),500,"门店地址");
-        var codes=references.storeTypeCodes(access.access().tenantId());
-        String type=poi.typeCode()==null?null:Arrays.stream(poi.typeCode().split("[;|]"))
-                .map(String::strip).map(c1->"POI_"+c1).filter(codes::contains).findFirst().orElse(null);
-        if(type==null)throw new RequestValidationException("高德分类暂不能映射门店字典，请手动提报核验");
-        if(poi.publicPhone()!=null&&poi.publicPhone().length()>50)throw new RequestValidationException("高德电话需整理，请手动提报核验");
-        var proposal = new LeadCommand(c.requestId(),poi.name(),poi.address(),poi.areaCode(),poi.longitude(),poi.latitude(),
-                poi.publicPhone(),type,"GCJ02",poi.id());
-        return store.admit(access,c,poi,type,checkMap(access,proposal));
+        // 老版本只上传高德 ID。服务端已按 ID 确认门店，无需追加一次可能被分页截断的关键词搜索。
+        if (!"AMAP".equals(poi.provider()) || !eligible(access,poi)) throw new RequestValidationException("门店信息已变更，请重新搜索");
+        return admitVerified(access,c,canonical(poi));
     }
     private StoreScope validateLead(LeadCommand c) {
         request(c.requestId());
         if (c.amapPoiId()!=null && !c.amapPoiId().matches("[A-Za-z0-9]{1,64}")) throw new RequestValidationException("高德门店编码无效");
         required(c.name(),200,"门店名称");required(c.address(),500,"门店地址");
         if(c.longitude()==null||c.latitude()==null||c.longitude().abs().doubleValue()>180||c.latitude().abs().doubleValue()>90
+                ||(c.longitude().signum()==0 && c.latitude().signum()==0)
                 ||!Set.of("GCJ02","WGS84").contains(Objects.toString(c.coordinateSystem(),"")))
             throw new RequestValidationException("请定位门店并选择正确的坐标系");
-        if (c.locationPending() && (c.amapPoiId() != null || !"GCJ02".equals(c.coordinateSystem())
-                || c.longitude().signum() == 0 && c.latitude().signum() == 0)) {
+        if (c.locationPending() && (c.amapPoiId() != null || !"GCJ02".equals(c.coordinateSystem()))) {
             throw new RequestValidationException("待核验提报须提供有效地图坐标，不能绑定未核验的地图门店");
         }
         if(c.publicPhone()!=null&&c.publicPhone().length()>50)throw new RequestValidationException("公开电话过长");
@@ -448,26 +559,38 @@ public class StorePoolService {
     private LeadMapCheck checkMap(StoreScope scope, LeadCommand c) {
         String tenant = scope.access().tenantId();
         var path = scope.ancestry(c.areaCode()).reversed().stream().map(n -> n.name()).toList();
+        String targetName = LeadMapCheck.normalized(c.name());
         try {
-            // 长尾同名搜索不能逐页消耗额度。首批数据不完整时，绝不把第一个匹配当作唯一结果。
+            // 仅查首页，不逐页消耗高德额度；只要上游结果被截断（包括恰好满 20 条），就不能作为唯一性充分证据，必须转人工核验。
             var batch = pois.searchPage(tenant,c.name().strip(),c.areaCode(),1);
+            if (batch == null || batch.items() == null)
+                return new LeadMapCheck(null,"地图查重未完成，待人工核验",true);
             var items = batch.items();
-            if (items.size()>20 || batch.total()!=items.size() || items.stream().anyMatch(p ->
-                    p==null || p.id()==null || !p.id().matches("[A-Za-z0-9]{1,64}")
-                            || p.name()==null || p.name().isBlank() || p.areaCode()==null || p.areaCode().isBlank()
-                            || p.longitude()==null || p.latitude()==null)
-                    || items.stream().map(Poi::id).distinct().count()!=items.size())
-                return new LeadMapCheck(null,"高德未返回完整的店名搜索结果，暂无法完成核验",true);
+            boolean truncated = batch.total() != items.size();
+            boolean malformed = items.size() > 20
+                    || truncated
+                    || items.stream().anyMatch(p ->
+                            p == null || p.id() == null || !p.id().matches("[A-Za-z0-9]{1,64}")
+                                    || p.name() == null || p.name().isBlank()
+                                    || (targetName.equals(LeadMapCheck.normalized(p.name()))
+                                            && (p.areaCode() == null || p.areaCode().isBlank()
+                                                    || p.longitude() == null || p.latitude() == null)))
+                    || items.stream().map(Poi::id).distinct().count() != items.size();
+            if (malformed)
+                return new LeadMapCheck(null,"高德未返回完整的店名搜索结果，暂无法自动确认唯一性，转人工核验",true);
             return LeadMapCheck.evaluate(c,items,path);
         } catch (com.rigour.shared.core.exception.BusinessException unavailable) {
             if (unavailable.getErrorCode() != com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE) throw unavailable;
-            return new LeadMapCheck(null,"高德服务暂不可用，待核验",true);
+            return new LeadMapCheck(null,"地图查重暂不可用，已转人工审核",true);
         }
     }
 
     private LeadMapCheck proposalCheck(StoreScope scope,LeadCommand c,String leadId,StorefrontRecognition.Result sign) {
-        // 只提前排除无需地图核验的请求。最终必须在原有事务中校验请求、图片、重复门店与退回状态。
-        if (c.locationPending() || sign==null || sign.decision()==null ||
+        // 旧版可能没有待核验标志。未选地图门店的手工资料也直接交人工审核，不按输入的店名外查。
+        if (c.locationPending() || c.amapPoiId()==null)
+            return new LeadMapCheck(null,"手动新增门店",true);
+        // 仅兼容旧版选取高德 POI 后通过提报接口补证的单据，保留原有严格校验。
+        if (sign==null || sign.decision()==null ||
                 (sign.decision()!=StorefrontRecognition.Decision.MATCH && sign.decision()!=StorefrontRecognition.Decision.UNREADABLE)
                 || store.mapCheckRedundant(scope,c,leadId))
             return new LeadMapCheck(null,"待人工核验",true);

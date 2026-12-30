@@ -56,41 +56,55 @@ class StoreIntakeServiceTest {
         verify(store,never()).claim(any(),any(),any());
         verifyNoInteractions(pois);
     }
-    @Test void providerDetailIsVerifiedAndItsCanonicalFieldsAreUsed() {
+    @Test void legacyAdmissionVerifiesIdOnceAndNeverRequiresASecondSearchOrReview() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
         when(pois.detail("T",poi.id())).thenReturn(poi);
-        when(pois.searchPage("T",poi.name(),poi.areaCode(),1)).thenReturn(new StorePoiClient.PoiPage(List.of(poi),1));
-        when(store.admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> poi.equals(map.match())))).thenReturn(new Admission("123",poi.name()));
+        when(store.admitCandidate(any(),eq(c),eq(poi),eq("POI_080113"))).thenReturn(new Admission("123",poi.name()));
         assertThat(service.admit(c)).isEqualTo(new Admission("123",poi.name()));
-        verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> poi.equals(map.match())));
+        verify(pois).detail("T",poi.id());
+        verifyNoMoreInteractions(pois);
+        verify(store).admitCandidate(any(),eq(c),eq(poi),eq("POI_080113"));
         verify(store,never()).claim(any(),any(),any());
         verify(store,never()).submit(any(),any(),any(),any(),any());
     }
-    @Test void incompleteFirstPageRequiresReviewWithoutSpendingAnotherMapRequest() {
-        var c = new AmapAdmission(UUID.randomUUID().toString(),poi.id());
-        when(pois.detail("T",poi.id())).thenReturn(poi);
-        when(pois.searchPage("T",poi.name(),poi.areaCode(),1)).thenReturn(new StorePoiClient.PoiPage(List.of(poi),2));
-        service.admit(c);
-        verify(pois).detail("T",poi.id());
-        verify(pois).searchPage("T",poi.name(),poi.areaCode(),1);
-        verifyNoMoreInteractions(pois);
-        verify(store).admit(any(),eq(c),eq(poi),eq("POI_080113"),argThat(map -> map.match()==null && map.conflict()));
+    @Test void legacyAdmissionNeedsVerifiedProviderDetailAndRejectsCrossProviderIds() {
+        var c=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
+        when(pois.detail("T",poi.id())).thenReturn(new Poi(poi.id(),poi.name(),poi.address(),null,null,
+                poi.areaCode(),poi.longitude(),poi.latitude(),"TIANDITU")).thenThrow(
+                new com.rigour.shared.core.exception.BusinessException(com.rigour.shared.core.api.ErrorCode.SERVICE_UNAVAILABLE));
+        assertThatThrownBy(()->service.admit(c)).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.admit(c)).isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);
+        verify(store,never()).admitCandidate(any(),any(),any(),any());
     }
-    @Test void manualProposalUsesTheWrittenNameAndDistrictWithoutReadingThePhoneLocation() throws java.io.IOException {
+    @Test void incompleteNameSearchStillCannotAutoApproveALegacyEditableForm() throws java.io.IOException {
+        var intake=new StorePoolService(references,null,store,pois,null,
+                (name,photo)->new StorefrontRecognition.Result(StorefrontRecognition.Decision.MATCH,"一致"));
+        var photo=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2,2,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",photo);
+        var page=new ArrayList<Poi>();page.add(poi);
+        for(int i=1;i<20;i++)page.add(new Poi("X"+i,"其他门店"+i,"其他路"+i+"号",null,"080113",null,null,null));
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),poi.name(),poi.address(),poi.areaCode(),
+                poi.longitude(),poi.latitude(),null,"POI_080113","GCJ02",poi.id());
+        when(pois.searchPage("T",poi.name(),poi.areaCode(),1)).thenReturn(
+                new StorePoiClient.PoiPage(List.of(poi),2),new StorePoiClient.PoiPage(page,21));
+        when(store.submit(any(),eq(proposal),any(),any(),any())).thenReturn(mock(Lead.class));
+        for(int i=0;i<2;i++)intake.submit(proposal,photo.toByteArray());
+        verify(store,times(2)).submit(any(),eq(proposal),any(),any(),argThat(map->map.conflict() && map.match()==null));
+        verify(pois,times(2)).searchPage("T",poi.name(),poi.areaCode(),1);
+        verifyNoMoreInteractions(pois);
+    }
+    @Test void manualProposalNeverSearchesProvidersEvenWhenTheSignMatchesAndOldClientLacksFlag() throws java.io.IOException {
         var sign = mock(StorefrontRecognition.class);
         when(sign.recognize(anyString(),any())).thenReturn(new StorefrontRecognition.Result(StorefrontRecognition.Decision.MATCH,"一致"));
         var intake = new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class),sign);
         var proposal = new LeadCommand(UUID.randomUUID().toString(),"瑞盖成都分公司","博汇大厦1509",poi.areaCode(),
                 BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","WGS84");
-        var office = new Poi("B009",proposal.name(),proposal.address(),null,null,proposal.areaCode(),poi.longitude(),poi.latitude());
-        when(pois.searchPage("T",proposal.name(),proposal.areaCode(),1)).thenReturn(new StorePoiClient.PoiPage(List.of(office),1));
         when(store.submit(any(),eq(proposal),any(),any(),any())).thenReturn(mock(Lead.class));
         var photo = new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2,2,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",photo);
         intake.submit(proposal,photo.toByteArray());
-        verify(store).submit(any(),eq(proposal),any(),any(),argThat(map -> office.equals(map.match())));
-        verify(pois).searchPage("T",proposal.name(),proposal.areaCode(),1);
-        verifyNoMoreInteractions(pois);
+        verify(store).submit(any(),eq(proposal),any(),any(),argThat(map -> map.match()==null && map.conflict()));
+        verifyNoInteractions(pois);
     }
     @Test void unresolvedOriginalLeadReplayAndMismatchedSignNeedNoExternalNameSearch() {
         var intake = new StorePoolService(references,mock(CrmEmployeeClient.class),store,pois,mock(StoreLifecycleService.class),
@@ -107,6 +121,21 @@ class StoreIntakeServiceTest {
         verify(store,times(2)).resubmit(any(),eq("123"),eq(resubmit),isNull(),eq(false),any(),argThat(map -> map.conflict() && map.match()==null));
         verifyNoInteractions(pois);
     }
+    @Test void replayedAdmissionShortCircuitsExternalProviderLookup() {
+        var c = new AmapAdmission(UUID.randomUUID().toString(), poi.id());
+        var existing = new Admission("123", poi.name());
+        when(store.findAdmittedByRequest(any(), eq(c))).thenReturn(Optional.of(existing));
+        assertThat(service.admit(c)).isEqualTo(existing);
+        verifyNoInteractions(pois);
+        verify(store, never()).admitCandidate(any(), any(), any(), any());
+    }
+    @Test void replayedAdmissionRejectsRevokedAreaWithoutCallingProvider() {
+        var c = new AmapAdmission(UUID.randomUUID().toString(), poi.id());
+        when(store.findAdmittedByRequest(any(), eq(c))).thenThrow(new AuthorizationDeniedException("admit-replay-area"));
+        assertThatThrownBy(() -> service.admit(c)).isInstanceOf(AuthorizationDeniedException.class);
+        verifyNoInteractions(pois);
+        verify(store, never()).admitCandidate(any(), any(), any(), any());
+    }
     @Test void providerFailureOrMissingFieldsCannotBeAdmitted() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),"B001");
         when(pois.detail("T","B001")).thenReturn(null);
@@ -115,7 +144,7 @@ class StoreIntakeServiceTest {
         assertThatThrownBy(()->service.admit(c)).isInstanceOf(RequestValidationException.class).hasMessageContaining("地址");
         when(pois.detail("T","B001")).thenThrow(new IllegalStateException("provider unavailable"));
         assertThatThrownBy(()->service.admit(c)).isInstanceOf(IllegalStateException.class);
-        verifyNoInteractions(store);
+        verify(store,never()).admitCandidate(any(),any(),any(),any());
     }
     @Test void mismatchedPoiOrUnauthorizedCountyCannotBeAdmitted() {
         var c=new AmapAdmission(UUID.randomUUID().toString(),"B001");
@@ -123,14 +152,16 @@ class StoreIntakeServiceTest {
         assertThatThrownBy(()->service.admit(c)).isInstanceOf(RequestValidationException.class);
         when(pois.detail("T","B001")).thenReturn(new Poi("B001",poi.name(),poi.address(),null,"080113","620102",poi.longitude(),poi.latitude()));
         assertThatThrownBy(()->service.admit(c)).isInstanceOf(RequestValidationException.class);
-        verifyNoInteractions(store);
+        verify(store,never()).admitCandidate(any(),any(),any(),any());
     }
-    @Test void unmappedOrDisabledClassificationRequiresManualReview() {
-        when(pois.detail("T","B001")).thenReturn(poi);
+    @Test void unmappedClassificationAndOversizedPublicPhoneDoNotBlockAVerifiedMapStore() {
+        var c=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
+        when(pois.detail("T",poi.id())).thenReturn(new Poi(poi.id(),poi.name(),poi.address(),"8".repeat(51),
+                poi.typeCode(),poi.areaCode(),poi.longitude(),poi.latitude()));
         when(references.storeTypeCodes("T")).thenReturn(Set.of());
-        assertThatThrownBy(()->service.admit(new AmapAdmission(UUID.randomUUID().toString(),"B001")))
-                .isInstanceOf(RequestValidationException.class).hasMessageContaining("分类");
-        verifyNoInteractions(store);
+        service.admit(c);
+        verify(store).admitCandidate(any(),eq(c),eq(poi),isNull());
+        verify(store,never()).submit(any(),any(),any(),any(),any());
     }
     @Test void citySearchExcludesOtherCitiesAndInvalidPositions() {
         when(pois.search("T","球馆","330100")).thenReturn(List.of(poi,

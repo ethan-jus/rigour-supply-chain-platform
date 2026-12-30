@@ -39,6 +39,20 @@ public final class GpsCoordinates {
                 scale(BigDecimal.valueOf(lat + deltaLat)));
     }
 
+    /** 仅供外部检索中心点和反查地址使用。近似还原地理坐标，不覆盖设备原始采样。 */
+    public static Coordinates estimateGeographic(BigDecimal gcjLongitude, BigDecimal gcjLatitude) {
+        var estimated = new Coordinates(gcjLongitude, gcjLatitude);
+        for (int i = 0; i < 5; i++) {
+            var actual = toGcj02(estimated.longitude(), estimated.latitude());
+            var dx = gcjLongitude.subtract(actual.longitude());
+            var dy = gcjLatitude.subtract(actual.latitude());
+            if (Math.max(dx.abs().doubleValue(), dy.abs().doubleValue()) <= 0.000001d)
+                return new Coordinates(scale(estimated.longitude()), scale(estimated.latitude()));
+            estimated = new Coordinates(estimated.longitude().add(dx), estimated.latitude().add(dy));
+        }
+        throw new IllegalArgumentException("无法可靠换算检索中心点");
+    }
+
     private static boolean outsideMainlandChina(double longitude, double latitude) {
         return longitude < 72.004d || longitude > 137.8347d
                 || latitude < 0.8293d || latitude > 55.8271d;

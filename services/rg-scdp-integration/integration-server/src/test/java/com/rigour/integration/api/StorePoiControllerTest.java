@@ -28,6 +28,23 @@ class StorePoiControllerTest {
         assertThatThrownBy(()->controller.detail("B001")).isInstanceOf(AuthorizationDeniedException.class);
         verifyNoInteractions(client);
     }
+    @Test void mapBackupRequiresItsOwnServiceScopeAndValidParameters() throws Exception {
+        var lookup=mock(com.rigour.integration.application.service.StoreLookupService.class);
+        var maps=new StoreLookupController(lookup);
+        String permission="integration:store-lookup:read";
+        actor("TENANT",Set.of(permission));
+        assertThatThrownBy(()->maps.search("台球","330105",null,null,null,false)).isInstanceOf(AuthorizationDeniedException.class);
+        actor("SERVICE",Set.of("integration:amap:read"));
+        assertThatThrownBy(()->maps.search("台球","330105",null,null,null,false)).isInstanceOf(AuthorizationDeniedException.class);
+        actor("SERVICE",Set.of(permission));
+        assertThatThrownBy(()->maps.search("台球","330105",java.math.BigDecimal.ONE,null,3000,false))
+                .isInstanceOf(com.rigour.shared.core.exception.RequestValidationException.class);
+        verifyNoInteractions(lookup);
+        maps.search(" 台球 ","330105",null,null,null,false);
+        verify(lookup).search("台球","330105",null,null,null);
+        maps.search(" 台球 ","330105",null,null,null,true);
+        verify(lookup).afterMiss("台球","330105",null,null,null);
+    }
     @Test void permittedServiceUsesDistrictRestrictedSearch()throws Exception {
         actor("SERVICE",Set.of("integration:amap:read"));
         when(client.searchText("台球","330105",1,20)).thenReturn(new AmapPoiClient.NearbyPoiPage(List.of(),1,20,0));

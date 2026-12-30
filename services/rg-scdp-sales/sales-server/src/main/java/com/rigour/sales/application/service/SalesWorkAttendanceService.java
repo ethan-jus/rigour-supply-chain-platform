@@ -1,6 +1,7 @@
 package com.rigour.sales.application.service;
 
 import com.rigour.tenant.iam.api.v1.model.WorkbenchInstallation;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.UnfinishedVisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceMonthDayView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.AttendanceMonthView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckInCommand;
@@ -35,6 +36,7 @@ import com.rigour.shared.audit.AuditSink;
 import com.rigour.shared.context.AuthorizationContext;
 import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
+import com.rigour.shared.core.api.ApiErrorDetail;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
 import com.rigour.shared.outbox.OutboxMessage;
@@ -394,10 +396,13 @@ public class SalesWorkAttendanceService {
         if (visitRepository
                 .findActiveVisit(caller.tenantId(), identity.profile().id())
                 .isPresent()) {
-            throw new BusinessException(
-                    ErrorCode.SALES_WORK_DAY_INVALID_STATE, "请先结束进行中的拜访再签退工作日", List.of());
+            throw unfinishedVisitsConflict("请先结束进行中的拜访再签退工作日");
         }
         ensureCurrentWorkDay(workDay, policy, receivedAt);
+        // 签退本身只要求工作日写权限。持有销售档案锁时重新核对，不依赖客户端是否预查。
+        if (!repository.findUnfinishedVisits(caller.tenantId(), identity.profile().id(), workDay.id()).isEmpty()) {
+            throw unfinishedVisitsConflict("还有已离店但未提交结果的拜访，请先补交或取消后再签退工作日");
+        }
         int verifiedMinutes = totalWorkMinutes(caller.tenantId(), workDay, receivedAt);
         UUID punchId = UUID.randomUUID();
         validatePunchPhoto(photo, policy.checkOutPhotoRequired(), command.clientOccurredAt(), receivedAt, workDay.businessDate(), policy);
@@ -554,6 +559,19 @@ public class SalesWorkAttendanceService {
                 policy.locationEnabled(),policy.locationIntervalMinutes(),policy.locationSampleIntervalSeconds(),
                 policy.locationUploadIntervalSeconds(),policy.minimumLocationAccuracyMeters(),
                 policy.offlineUploadDeadlineMinutes(),policy.allowResume(),day,policy.checkInPhotoRequired(),policy.checkOutPhotoRequired());
+    }
+
+    public List<UnfinishedVisitView> unfinishedVisits(UUID workDayId) {
+        var caller = requireCaller("sales:visit:own:read");
+        var profileId = contextService.resolveIdentity(caller, clock.instant()).profile().id();
+        repository.findWorkDay(caller.tenantId(), profileId, workDayId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
+        return repository.findUnfinishedVisits(caller.tenantId(), profileId, workDayId);
+    }
+
+    private static BusinessException unfinishedVisitsConflict(String message) {
+        return new BusinessException(ErrorCode.SALES_WORK_DAY_INVALID_STATE, message,
+                List.of(new ApiErrorDetail("workDayId", "UNFINISHED_VISITS", message)));
     }
 
     public WorkDayView workDay(LocalDate date) {

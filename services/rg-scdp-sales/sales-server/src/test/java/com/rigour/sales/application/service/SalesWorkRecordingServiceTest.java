@@ -538,6 +538,88 @@ class SalesWorkRecordingServiceTest {
         verify(recordingRepository,never()).insertDiscard(any(),any(),any(),any(),anyLong(),any(),any(),any(),any());
     }
 
+    @Test
+    void automaticDepartureBackdatedCheckoutAcceptsTailClipStartedBeforeDeparture() {
+        Instant checkedInAt = now.minusSeconds(600);
+        Instant backdatedCheckout = now.minusSeconds(240);
+        Instant checkoutReceivedAt = now.minusSeconds(30);
+        when(visitRepository.findVisit(tenantId, profileId, visitId)).thenReturn(Optional.of(
+                new VisitSnapshot(visitId, UUID.randomUUID(), profileId, "CRM_STORE",
+                        null, null, "CHECKED_OUT",
+                        checkedInAt, backdatedCheckout, UUID.randomUUID(), checkedInAt,
+                        null, null, null, null, null, null, backdatedCheckout, null, null)));
+        when(visitRepository.findCheckpoints(tenantId, visitId)).thenReturn(java.util.List.of(
+                new SalesWorkVisitRepository.VisitCheckpointSnapshot(UUID.randomUUID(), "CHECK_OUT",
+                        "auto-1", backdatedCheckout, checkoutReceivedAt,
+                        java.math.BigDecimal.ONE, java.math.BigDecimal.ONE, java.math.BigDecimal.TEN,
+                        java.math.BigDecimal.TEN, "RECEIVED")));
+        byte[] bytes = new byte[]{4, 5, 6};
+        when(mediaVerifier.verify("audio/aac", bytes)).thenReturn(Verification.verified(250_000L, "audio/aac", "auto-tail"));
+        var result = service.uploadClip(visitId, new MockMultipartFile("file", "tail.aac", "audio/aac", bytes),
+                "auto-tail", null, backdatedCheckout.minusSeconds(30), now.minusSeconds(5), "APP_RECORDER");
+        assertThat(result.uploadStatus()).isEqualTo("RECEIVED");
+        assertThat(result.durationMs()).isEqualTo(250_000L);
+
+        // 实际离店后 30 秒才新开录的音频不得进入尾段宽限窗口，必须拒绝。
+        assertThatThrownBy(() -> service.uploadClip(visitId, new MockMultipartFile("file", "late.aac", "audio/aac", bytes),
+                "auto-late", null, backdatedCheckout.plusSeconds(30), backdatedCheckout.plusSeconds(235), "APP_RECORDER"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SALES_RECORDING_INVALID);
+                    assertThat(e.getMessage()).contains("超出本次拜访范围");
+                });
+    }
+
+    @Test
+    void automaticDepartureChecksStartOfShortClipsEvenWithinTheFirstMinute() {
+        Instant start = now.minusSeconds(600), end = now.minusSeconds(180);
+        when(visitRepository.findVisit(tenantId, profileId, visitId)).thenReturn(Optional.of(
+                new VisitSnapshot(visitId, UUID.randomUUID(), profileId, "CRM_STORE", null, null, "CHECKED_OUT",
+                        start, end, UUID.randomUUID(), start, null, null, null, null, null, null, null, null, null)));
+        when(visitRepository.findCheckpoints(tenantId, visitId)).thenReturn(java.util.List.of(
+                new SalesWorkVisitRepository.VisitCheckpointSnapshot(UUID.randomUUID(), "CHECK_OUT",
+                        "visit-auto-check-out:auto-2", end, end.plusSeconds(100),
+                        java.math.BigDecimal.ONE, java.math.BigDecimal.ONE, java.math.BigDecimal.TEN,
+                        java.math.BigDecimal.TEN, "RECEIVED")));
+        byte[] bytes = new byte[]{4, 5, 7};
+        for (long offset : new long[]{6, 30}) {
+            assertThatThrownBy(() -> service.uploadClip(visitId, new MockMultipartFile("file", "late.aac", "audio/aac", bytes),
+                    "auto-short-" + offset, null, end.plusSeconds(offset), end.plusSeconds(offset+20), "APP_RECORDER"))
+                    .isInstanceOfSatisfying(BusinessException.class, e -> {
+                        assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SALES_RECORDING_INVALID);
+                        assertThat(e.getMessage()).contains("录音开始时间");
+                    });
+        }
+        verify(fileStorage, never()).put(any(), any());
+        when(mediaVerifier.verify("audio/aac", bytes)).thenReturn(Verification.verified(20_000L,"audio/aac","edge"));
+        var accepted=service.uploadClip(visitId,new MockMultipartFile("file","edge.aac","audio/aac",bytes),
+                "auto-clock-edge",null,end.plusSeconds(5),end.plusSeconds(25),"APP_RECORDER");
+        assertThat(accepted.durationMs()).isEqualTo(20_000L);
+        verify(fileStorage).put(any(),any());
+    }
+
+    @Test
+    void manualCheckoutDoesNotExtendRecordingWindowAfterCheckout() {
+        Instant checkedInAt = now.minusSeconds(600);
+        Instant manualCheckout = now.minusSeconds(120);
+        when(visitRepository.findVisit(tenantId, profileId, visitId)).thenReturn(Optional.of(
+                new VisitSnapshot(visitId, UUID.randomUUID(), profileId, "CRM_STORE",
+                        null, null, "CHECKED_OUT",
+                        checkedInAt, manualCheckout, UUID.randomUUID(), checkedInAt,
+                        null, null, null, null, null, null, manualCheckout, null, null)));
+        when(visitRepository.findCheckpoints(tenantId, visitId)).thenReturn(java.util.List.of(
+                new SalesWorkVisitRepository.VisitCheckpointSnapshot(UUID.randomUUID(), "CHECK_OUT",
+                        "manual-1", manualCheckout, manualCheckout,
+                        java.math.BigDecimal.ONE, java.math.BigDecimal.ONE, java.math.BigDecimal.TEN,
+                        java.math.BigDecimal.TEN, "RECEIVED")));
+        byte[] bytes = new byte[]{7, 8, 9};
+        assertThatThrownBy(() -> service.uploadClip(visitId, new MockMultipartFile("file", "manual-late.aac", "audio/aac", bytes),
+                "manual-late", null, manualCheckout.minusSeconds(10), manualCheckout.plusSeconds(90), "APP_RECORDER"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.SALES_RECORDING_INVALID);
+                    assertThat(e.getMessage()).contains("超出本次拜访范围");
+                });
+    }
+
     private static String sha256(byte[] bytes) {
         try {
             return java.util.HexFormat.of().formatHex(

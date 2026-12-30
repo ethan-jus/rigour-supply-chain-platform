@@ -1,5 +1,6 @@
 package com.rigour.sales.api.v1;
 
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.UnfinishedVisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckInCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckOutCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.CheckOutVisitCommand;
@@ -28,6 +29,7 @@ import com.rigour.shared.core.api.ApiResponse;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.List;
 import java.util.UUID;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.MediaType;
@@ -53,6 +55,7 @@ public interface SalesWorkApi {
     String LOCATION_BATCH_PATH = BASE_PATH + "/work-days/{workDayId}/location-points:batch";
     String INTERRUPTION_PATH = BASE_PATH + "/work-days/{workDayId}/interruptions";
     String RESUME_WORK_PATH = BASE_PATH + "/work-days/{workDayId}/resume";
+    String UNFINISHED_VISITS_PATH = BASE_PATH + "/work-days/{workDayId}/unfinished-visits";
     String CHECK_OUT_PATH = BASE_PATH + "/work-days/{workDayId}/check-out";
     String WORK_DAY_PATH = BASE_PATH + "/me/work-days/{date}";
     String WORK_DAY_MONTH_PATH = BASE_PATH + "/me/work-days/month";
@@ -99,6 +102,9 @@ public interface SalesWorkApi {
     @PostMapping(RESUME_WORK_PATH)
     ApiResponse<WorkDayView> resumeWork(@PathVariable("workDayId") UUID workDayId,
             @RequestBody com.rigour.sales.api.v1.model.SalesWorkApiModels.ResumeWorkCommand command);
+
+    @GetMapping(UNFINISHED_VISITS_PATH)
+    ApiResponse<List<UnfinishedVisitView>> unfinishedVisits(@PathVariable("workDayId") UUID workDayId);
 
     @PostMapping(path = CHECK_OUT_PATH, consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     ApiResponse<WorkDayView> checkOutWithPhoto(

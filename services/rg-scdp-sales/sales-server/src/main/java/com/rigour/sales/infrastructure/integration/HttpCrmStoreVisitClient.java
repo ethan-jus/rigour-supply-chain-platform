@@ -25,10 +25,16 @@ public class HttpCrmStoreVisitClient implements CrmStoreVisitClient {
             ErrorCode code=switch(status){case 400 -> ErrorCode.BAD_REQUEST;case 403 -> ErrorCode.FORBIDDEN;case 404 -> ErrorCode.NOT_FOUND;case 409 -> ErrorCode.CONFLICT;default -> ErrorCode.SERVICE_UNAVAILABLE;};
             if(status==409){
                 try{var body=new tools.jackson.databind.ObjectMapper().readTree(response.getBody());
-                    if(ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS.getCode().equals(body.path("code").asText()))code=ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS;
-                    if(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED.getCode().equals(body.path("code").asText()))code=ErrorCode.CRM_STORE_OWNERSHIP_CHANGED;
-                    if(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT.getCode().equals(body.path("code").asText()))code=ErrorCode.LOCATION_ACCURACY_INSUFFICIENT;
-                }catch(RuntimeException ignored){/* Unknown upstream bodies use the safe status message. */}
+                    String bodyCode=body.path("code").asText();
+                    if(ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS.getCode().equals(bodyCode))code=ErrorCode.CRM_STORE_VISIT_OUTSIDE_RADIUS;
+                    else if(ErrorCode.CRM_STORE_OWNERSHIP_CHANGED.getCode().equals(bodyCode))code=ErrorCode.CRM_STORE_OWNERSHIP_CHANGED;
+                    else if(ErrorCode.LOCATION_ACCURACY_INSUFFICIENT.getCode().equals(bodyCode))code=ErrorCode.LOCATION_ACCURACY_INSUFFICIENT;
+                    else if(ErrorCode.CONFLICT.getCode().equals(bodyCode)) {
+                        String detail=body.path("message").asText();
+                        if(!detail.isBlank() && detail.length()<=200 && !detail.contains("\n")) throw new StateConflictException(detail);
+                    }
+                }catch(StateConflictException conflict){throw conflict;}
+                catch(RuntimeException ignored){/* Unknown upstream bodies use the safe status message. */}
             }
             throw new BusinessException(code);
         }).build();this.signer=signer;this.base=base.replaceAll("/+$","");

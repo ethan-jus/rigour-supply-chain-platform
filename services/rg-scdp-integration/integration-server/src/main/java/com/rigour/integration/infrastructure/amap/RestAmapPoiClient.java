@@ -71,9 +71,6 @@ public class RestAmapPoiClient implements AmapPoiClient {
     @Override
     public NearbyPoiPage searchAround(String keyword, BigDecimal longitude, BigDecimal latitude,
                                       int radiusMeters, int page, int pageSize) {
-        if (!StringUtils.hasText(properties.getWebKey())) {
-            throw new AmapPoiException("高德 Web 服务 key 未配置");
-        }
         CacheKey cacheKey = cacheKey(keyword, longitude, latitude, radiusMeters, page, pageSize);
         return nearby.get(cacheKey, properties.getNearbyCacheMaxEntries(), ignored -> properties.getNearbyCacheTtl(),
                 key -> fetchAround(key, keyword, longitude, latitude, radiusMeters, page, pageSize));
@@ -114,20 +111,17 @@ public class RestAmapPoiClient implements AmapPoiClient {
             throw AmapQuota.httpFailure(exception, objectMapper);
         } catch (RestClientException exception) {
             log.warn("高德附近门店连接失败 endpoint=/place/around reason={}", exception.getClass().getSimpleName());
-            throw new AmapPoiException("高德附近门店连接失败");
+            throw new AmapPoiException("AMAP_CONNECTION_FAILED", "高德附近门店连接失败");
         } catch (AmapPoiException exception) {
             throw exception;
         } catch (RuntimeException exception) {
             log.warn("高德附近门店响应解析失败 endpoint=/place/around reason={}", exception.getClass().getSimpleName());
-            throw new AmapPoiException("高德附近门店响应解析失败");
+            throw new AmapPoiException("AMAP_RESPONSE_INVALID", "高德附近门店响应解析失败");
         }
     }
 
     @Override
     public NearbyPoiPage searchText(String keyword, String city, int page, int pageSize) {
-        if (!StringUtils.hasText(properties.getWebKey())) {
-            throw new AmapPoiException("高德 Web 服务 key 未配置");
-        }
         if (!StringUtils.hasText(keyword) || !StringUtils.hasText(city)) {
             throw new AmapPoiException("高德门店关键词或城市不能为空");
         }
@@ -166,19 +160,18 @@ public class RestAmapPoiClient implements AmapPoiClient {
         } catch (RestClientException exception) {
             log.warn("高德城市门店连接失败 endpoint=/place/text reason={}",
                     exception.getClass().getSimpleName());
-            throw new AmapPoiException("高德城市门店连接失败");
+            throw new AmapPoiException("AMAP_CONNECTION_FAILED", "高德城市门店连接失败");
         } catch (AmapPoiException exception) {
             throw exception;
         } catch (RuntimeException exception) {
             log.warn("高德城市门店响应解析失败 endpoint=/place/text reason={}",
                     exception.getClass().getSimpleName());
-            throw new AmapPoiException("高德城市门店响应解析失败");
+            throw new AmapPoiException("AMAP_RESPONSE_INVALID", "高德城市门店响应解析失败");
         }
     }
 
     @Override
     public NearbyPoi detail(String poiId) {
-        if (!StringUtils.hasText(properties.getWebKey())) throw new AmapPoiException("高德 Web 服务 key 未配置");
         // 详情是建档、编辑的核验依据，只合并在途请求，后续核验始终重新查询。
         return details.get(poiId, 0, ignored -> Duration.ZERO, key -> fetchDetail(key, poiId));
     }
@@ -197,9 +190,11 @@ public class RestAmapPoiClient implements AmapPoiClient {
             throw AmapQuota.httpFailure(error, objectMapper);
         } catch (AmapPoiException error) {
             throw error;
+        } catch (RestClientException error) {
+            throw new AmapPoiException("AMAP_CONNECTION_FAILED", "高德门店详情连接失败");
         } catch (RuntimeException error) {
             log.warn("高德门店详情查询失败 endpoint=/place/detail reason={}",error.getClass().getSimpleName());
-            throw new AmapPoiException("高德门店详情查询暂不可用");
+            throw new AmapPoiException("AMAP_RESPONSE_INVALID", "高德门店详情查询暂不可用");
         }
     }
 

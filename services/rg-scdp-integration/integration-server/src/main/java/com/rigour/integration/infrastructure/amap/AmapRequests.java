@@ -26,6 +26,7 @@ final class AmapRequests<K, V> {
     private final Clock clock;
     private AmapQuota quota;
     private boolean cacheEnabled;
+    private String inactiveReason;
 
     AmapRequests(String endpoint, AmapProperties properties, MeterRegistry meters, Clock clock) {
         this.endpoint = endpoint;
@@ -40,7 +41,22 @@ final class AmapRequests<K, V> {
         boolean enabled;
         synchronized (this) {
             String credential = properties.getWebKey();
-            if (credential == null || credential.isBlank()) throw new AmapPoiException("高德 Web 服务 key 未配置");
+            String inactive = !properties.isWebServiceEnabled() ? "AMAP_DISABLED"
+                    : credential == null || credential.isBlank() ? "AMAP_WEB_KEY_MISSING" : null;
+            if (inactive != null) {
+                if (!inactive.equals(inactiveReason)) {
+                    org.slf4j.LoggerFactory.getLogger(AmapRequests.class).warn(
+                            "高德未外发 endpoint={} source=config reason={}", endpoint, inactive);
+                    inactiveReason = inactive;
+                    cache.clear();
+                    cacheEnabled = false;
+                }
+                if (meters != null) meters.counter("rigour.amap.requests", "endpoint", endpoint, "event",
+                        "AMAP_DISABLED".equals(inactive) ? "disabled" : "key_missing").increment();
+                throw new AmapPoiException(inactive, "AMAP_DISABLED".equals(inactive)
+                        ? "地图查询已暂停" : "高德 Web 服务 key 未配置");
+            }
+            inactiveReason = null;
             if (quota == null || !quota.matches(credential)) {
                 quota = new AmapQuota(credential, endpoint, properties, meters, clock);
                 cache.clear();
@@ -102,7 +118,7 @@ final class AmapRequests<K, V> {
             synchronized (this) {
                 // 普通故障只在同一租户、同一请求上短时防重。限额由接口统一恢复，不能负缓存跨过零点。
                 if (account == quota && error instanceof AmapPoiException ex
-                        && !AmapQuota.DAILY.equals(ex.reason()) && !AmapQuota.RATE.equals(ex.reason())) {
+                        && !AmapQuota.managedFailure(ex.reason())) {
                     int capacity = limit > 0 ? limit : 256;
                     remember(key, capacity, new Entry<>(null, ex.reason(), ex.getMessage(), clock.millis() + 3000));
                 }

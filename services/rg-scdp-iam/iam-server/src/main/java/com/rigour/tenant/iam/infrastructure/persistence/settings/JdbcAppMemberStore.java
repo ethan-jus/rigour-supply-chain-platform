@@ -754,6 +754,18 @@ public class JdbcAppMemberStore implements AppMemberStore {
                             tenant(a),
                             app(),
                             bin(id));
+                    jdbc.update(
+                            "UPDATE iam_auth_session SET"
+                                    + " status='REVOKED',revoked_at=UTC_TIMESTAMP(6),revoke_reason='PASSWORD_RESET',version=version+1"
+                                    + " WHERE tenant_id=? AND principal_id=? AND principal_scope='TENANT' AND status='ACTIVE'",
+                            tenant(a),
+                            bin(id));
+                    jdbc.update(
+                            "UPDATE iam_refresh_token r JOIN iam_auth_session s ON s.id=r.session_id SET"
+                                    + " r.revoked_at=COALESCE(r.revoked_at,UTC_TIMESTAMP(6)),r.revoke_reason='PASSWORD_RESET'"
+                                    + " WHERE s.tenant_id=? AND s.principal_id=? AND s.principal_scope='TENANT' AND r.revoked_at IS NULL",
+                            tenant(a),
+                            bin(id));
                     settings.requireManagementEntry(a);
                     settings.bump(a);
                     settings.audit(a, "MEMBER_PASSWORD_RESET", id.toString(), "重置统一登录凭证并使旧会话失效");

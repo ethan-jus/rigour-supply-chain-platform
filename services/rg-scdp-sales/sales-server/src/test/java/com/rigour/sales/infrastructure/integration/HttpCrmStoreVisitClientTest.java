@@ -71,5 +71,9 @@ class HttpCrmStoreVisitClientTest {
         assertThatThrownBy(()->client.validateFieldwork("100","300",draft)).isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class).hasMessage("门店资料已更新，请刷新后确认");
         status=400;body="{\"code\":\"UNKNOWN\",\"message\":\"private upstream diagnostic\"}";
         assertThatThrownBy(()->client.validateFieldwork("100","300",draft)).hasMessageNotContaining("private");
+        status=409;body="{\"code\":\"CONFLICT\",\"message\":\"门店已停业，无法发起拜访\"}";
+        assertThatThrownBy(()->client.checkIn("100",new CheckIn("request-123456789","200",null,null,"GCJ02",null)))
+                .isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class)
+                .hasMessage("门店已停业，无法发起拜访");
     }
 }

@@ -120,6 +120,12 @@ public final class SalesWorkApiModels {
         }
     }
 
+    /** captureId 为 Sales 采集编号。CRM 拜访、门店编号按字符串返回，旧版非 CRM 拜访无 visitId。 */
+    public record UnfinishedVisitView(
+            UUID captureId, String visitId, String storeId, String storeName,
+            Instant checkedInAt, Instant checkedOutAt, String status, boolean resultSubmitted) {
+    }
+
     public record WorkDayView(
             UUID id, UUID employeeId, UUID salesProfileId, LocalDate businessDate,
             String timezoneId, UUID fieldPolicyVersionId, String status,

@@ -17,25 +17,46 @@ public class StorePoolController {
     public StorePoolController(StorePoolService service){this.service=service;}
     @GetMapping("/intake/context")
     public ApiResponse<Context> intakeContext(){return ApiResponse.success(service.intakeContext());}
+    @GetMapping("/intake/similar")
+    public ResponseEntity<ApiResponse<List<SearchMatch>>> similar(@RequestParam String name, @RequestParam String areaCode) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(service.similarStores(name,areaCode)));
+    }
+    @GetMapping("/intake/similar-map")
+    public ResponseEntity<ApiResponse<IntakeResult>> similarMap(@RequestParam String name, @RequestParam String areaCode) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(service.similarMap(name,areaCode)));
+    }
     @GetMapping("/intake/lookup")
     public ApiResponse<List<StoreMatch>> lookup(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.lookup(keyword,areaCode));}
     @GetMapping("/leads/lookup")
     public ApiResponse<List<StoreMatch>> reviewLookup(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.reviewLookup(keyword,areaCode));}
     @GetMapping("/intake/poi-candidates")
-    public ApiResponse<List<Poi>> intakeCandidates(@RequestParam String keyword,@RequestParam String areaCode){return ApiResponse.success(service.intakeCandidates(keyword,areaCode));}
+    public ResponseEntity<ApiResponse<List<Poi>>> intakeCandidates(@RequestParam String keyword,@RequestParam String areaCode,
+            @RequestParam(defaultValue="false") boolean allowBackup) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(service.intakeCandidates(keyword,areaCode,allowBackup)));
+    }
     @GetMapping("/intake/location")
-    public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem));}
+    public ApiResponse<IntakeLocation> intakeLocation(@RequestParam double longitude,@RequestParam double latitude,@RequestParam String coordinateSystem,
+            @RequestParam(defaultValue="false") boolean allowBackup){return ApiResponse.success(service.intakeLocation(longitude,latitude,coordinateSystem,allowBackup));}
     @GetMapping("/intake/company-search")
     public ApiResponse<List<SearchMatch>> companySearch(@RequestParam(defaultValue="") String keyword, @RequestParam(defaultValue="false") boolean recent, @RequestParam(defaultValue="") String areaCode,
             @RequestParam(defaultValue="1") int page, @RequestParam(defaultValue="PUBLIC") String view) {
         return ApiResponse.success(service.companySearch(keyword, areaCode, page, view, recent));
     }
     @GetMapping("/intake/discover")
-    public ApiResponse<IntakeResult> discover(@ModelAttribute IntakeQuery query,@RequestParam(defaultValue="false") boolean ownership){return ApiResponse.success(service.discover(query,ownership));}
+    public ResponseEntity<ApiResponse<IntakeResult>> discover(@ModelAttribute IntakeQuery query,
+            @RequestParam(defaultValue="false") boolean ownership, @RequestParam(defaultValue="false") boolean allowBackup) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(ApiResponse.success(service.discover(query,ownership,allowBackup)));
+    }
     @GetMapping("/intake/types")
     public ApiResponse<List<com.rigour.settings.api.v1.model.DictItemView>> intakeTypes(){return ApiResponse.success(service.intakeTypes());}
     @GetMapping("/leads/{id}")
     public ApiResponse<Lead> lead(@PathVariable String id){return ApiResponse.success(service.lead(id));}
+    @PostMapping("/intake/map")
+    public ApiResponse<Admission> admitMap(@RequestBody MapAdmission command){return ApiResponse.success(service.admitMap(command));}
     @PostMapping("/intake/amap")
     public ApiResponse<Admission> admit(@RequestBody AmapAdmission command){return ApiResponse.success(service.admit(command));}
     @PutMapping("/leads/{id}")

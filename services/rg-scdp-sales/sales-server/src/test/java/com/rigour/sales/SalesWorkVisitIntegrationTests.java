@@ -259,6 +259,7 @@ class SalesWorkVisitIntegrationTests {
         assertThat(closed.checkedOutAt()).isNotNull();
         assertThat(closed.resultSubmittedAt()).isNull();
         assertThat(visitService.interruptVisit(visit.id(),reason).checkedOutAt()).isEqualTo(closed.checkedOutAt());
+        assertThat(attendanceService.unfinishedVisits(day.id())).isEmpty();
         var stop=attendanceService.managementTrack(profileId,day.businessDate()).visits().getFirst();
         assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN");
         assertThat(stop.checkedOutAt()).isNotNull();
@@ -717,6 +718,32 @@ class SalesWorkVisitIntegrationTests {
     }
 
     @Test
+    void shortNativeAudioStartedAfterAutomaticDepartureDoesNotAddVerifiedTime() {
+        jdbc.update("UPDATE sales_visit_policy_version SET capture_rules_json=?, recording_enabled=1, minimum_recording_seconds=0 WHERE id=?",
+                "{\"automaticCheckout\":true,\"maximumLocationAccuracyMeters\":100,\"requireLocationOnOpen\":false,\"automaticRecording\":true,\"allowPhotoImport\":false,\"allowRecordingImport\":false}", bin(visitPolicyVersionId));
+        var day=attendanceService.checkIn(new CheckInCommand("audio-day","client",Instant.now(),location("120.1","30.2"),null,"ONLINE"));
+        var visit=visitService.createVisit(new CreateVisitCommand("audio-in",day.id(),null,"MY_STORE",storeId,null,
+                location("120.1","30.2"),Instant.now(),"audio-in-event"));
+        var departure=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS).minusSeconds(240);
+        jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(departure.minusSeconds(300)),bin(visit.id()));
+        var command=new CheckOutVisitCommand("audio-out",departure,
+                new LocationEvidence(new BigDecimal("120.12"),new BigDecimal("30.2"),new BigDecimal("20"),"APP_NATIVE"),"audio-out");
+        assertThat(visitService.autoCheckOutVisit(visit.id(),command).status()).isEqualTo("CHECKED_OUT");
+        var audio=new MockMultipartFile("file","post.aac","audio/aac",RecordingMediaSamples.silentAdts(312));
+        assertThatThrownBy(()->recordingService.uploadClip(visit.id(),audio,"post-departure-20s",null,
+                departure.plusSeconds(30),departure.plusSeconds(50),"APP_RECORDER"))
+                .hasMessageContaining("录音开始时间超出本次拜访范围");
+        var clips=recordingService.recordings(visit.id());
+        assertThat(clips.clipCount()).isZero();
+        assertThat(clips.verifiedTotalDurationMs()).isZero();
+        recordingService.uploadClip(visit.id(),audio,"existing-tail",null,
+                departure.minusSeconds(10),departure.plusSeconds(10),"APP_RECORDER");
+        var withTail=recordingService.recordings(visit.id());
+        assertThat(withTail.clipCount()).isEqualTo(1);
+        assertThat(withTail.verifiedTotalDurationMs()).isEqualTo(19_968L);
+    }
+
+    @Test
     void visitFlowCoversMyStorePoiRadiusAndPoiProjection() {
         WorkDayView workDay = attendanceService.checkIn(new CheckInCommand("visit-check-in-day-1",
                 "client-1", Instant.now(), location("120.1000000", "30.2000000"), null, "ONLINE"));
@@ -759,6 +786,12 @@ class SalesWorkVisitIntegrationTests {
 
         visitService.submitVisitResult(myStore.id(),
                 new VisitResultCommand("CONTACTED", "王店长", "13800000001", "LOW", "完成首次拜访"));
+        assertThat(attendanceService.unfinishedVisits(workDay.id())).singleElement().satisfies(row -> {
+            assertThat(row.status()).isEqualTo("CHECKED_IN");
+            assertThat(row.resultSubmitted()).isTrue();
+            assertThat(row.visitId()).isNull();
+            assertThat(row.storeId()).isEqualTo(storeId.toString());
+        });
         visitService.checkOutVisit(myStore.id(),
                 new CheckOutVisitCommand("visit-check-out-my-store-1", Instant.now(),
                         location("120.1000000", "30.2000000"), "device-visit-check-out-1"));
@@ -1471,6 +1504,8 @@ class SalesWorkVisitIntegrationTests {
         var visit=visitService.visit(captureId);
         assertThat(captureStore.link(tenantId,captureId).visitId()).isEqualTo("200");
         org.mockito.Mockito.when(crmVisit.context("100","200")).thenReturn(new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context("200","100","300","TEST1",visit.id().toString(),crmPolicyId.toString(),Instant.now(),"测试店","测试地址",BigDecimal.ONE,BigDecimal.ONE,"GCJ02",BigDecimal.ZERO,1,"IN_PROGRESS"));
+        // The second photo is taken during the visit, but its upload arrives after checkout.
+        Instant secondPhotoTakenAt=Instant.now();
         var noPhone=visitService.submitVisitResult(visit.id(),preparedFieldwork(captureId,"100","200",null));
         assertThat(noPhone.kpPhone()).isNull();
         assertThat(noPhone.resultSubmittedAt()).isNotNull();
@@ -1479,7 +1514,7 @@ class SalesWorkVisitIntegrationTests {
         var pending=latestCrmEvidence(captureId);
         assertThat(pending.verifiedPhotoCount()).isEqualTo(1);assertThat(pending.submittedAt()).isNotNull();
         assertThat(managementService.reviewQueue(day.businessDate(),day.businessDate(),1,20).total()).isZero();
-        evidenceService.uploadStorefrontPhoto(visit.id(),new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.BLUE)),"crm-photo-test","APP_CAMERA",Instant.now(),new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
+        evidenceService.uploadStorefrontPhoto(visit.id(),new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.BLUE)),"crm-photo-test","APP_CAMERA",secondPhotoTakenAt,new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
         var effective=latestCrmEvidence(captureId);
         assertThat(effective.verifiedPhotoCount()).isEqualTo(2);assertThat(effective.revision()).isGreaterThan(pending.revision());
         assertThat(effective.checkedInAt()).isEqualTo(pending.checkedInAt());
@@ -1615,6 +1650,71 @@ class SalesWorkVisitIntegrationTests {
         return capture;
     }
 
+    @Test
+    void workDayCheckoutWaitsForMissingResultsButNotForReviewOrRecording() {
+        var rules = new com.rigour.sales.api.v1.model.SalesVisitPolicyModels.CaptureRules(
+                false, 100, true, false, false, true, 500, false, 50, false);
+        jdbc.update("""
+                UPDATE sales_visit_policy_version SET recording_enabled=1, minimum_recording_seconds=300,
+                    capture_rules_json=? WHERE tenant_id=? AND id=?
+                """, new tools.jackson.databind.ObjectMapper().writeValueAsString(rules), bin(tenantId), bin(visitPolicyVersionId));
+        var capture = createLifecycleCapture("unfinished-day");
+        var day = visitService.visit(capture).workDayId();
+        var checkout = new CheckOutCommand("unfinished-checkout", Instant.now(), location("120.1", "30.2"), null, "ONLINE");
+        assertThatThrownBy(() -> attendanceService.unfinishedVisits(UUID.randomUUID()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.SALES_WORK_DAY_NOT_FOUND));
+        assertThat(attendanceService.unfinishedVisits(day)).singleElement().satisfies(row -> {
+            assertThat(row.captureId()).isEqualTo(capture);
+            assertThat(row.visitId()).isEqualTo("200");
+            assertThat(row.storeId()).isEqualTo("100");
+            assertThat(row.storeName()).isEqualTo("跟进测试店");
+            assertThat(row.status()).isEqualTo("CHECKED_IN");
+            assertThat(row.checkedInAt()).isNotNull();
+            assertThat(row.checkedOutAt()).isNull();
+            assertThat(row.resultSubmitted()).isFalse();
+        });
+        assertUnfinishedCheckout(day, checkout);
+
+        var result = preparedFieldwork(capture, "100", "200", null);
+        var departureTime = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        var departed = visitService.autoCheckOutVisit(capture, new CheckOutVisitCommand("unfinished-auto", departureTime,
+                new LocationEvidence(new BigDecimal("120.12"), new BigDecimal("30.2"), BigDecimal.TEN, "APP_NATIVE"),
+                "unfinished-auto-event"));
+        assertThat(attendanceService.unfinishedVisits(day)).singleElement().satisfies(row -> {
+            assertThat(row.status()).isEqualTo("CHECKED_OUT");
+            assertThat(row.checkedOutAt()).isEqualTo(departed.checkedOutAt());
+            assertThat(row.resultSubmitted()).isFalse();
+        });
+        setAnalysisCaller(tenantId, userId, Set.of("sales:work-day:write"));
+        assertThatThrownBy(() -> attendanceService.unfinishedVisits(day))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        assertUnfinishedCheckout(day, checkout);
+        setCaller();
+        assertThat(visitService.completeVisit(capture, new CompleteVisitCommand(result, null)).resultSubmittedAt())
+                .isNotNull();
+        assertThat(attendanceService.unfinishedVisits(day)).isEmpty();
+
+        // Reuse the declined request after completion. A successful replay must return the original receipt.
+        setAnalysisCaller(tenantId, userId, Set.of("sales:work-day:write"));
+        var finished = attendanceService.checkOut(day, checkout);
+        assertThat(finished.status()).isEqualTo("FINISHED");
+        assertThat(attendanceService.checkOut(day, checkout).checkedOutAt()).isEqualTo(finished.checkedOutAt());
+        assertThat(count("SELECT COUNT(*) FROM sales_punch_event WHERE tenant_id=? AND work_day_id=? AND event_type='CHECK_OUT'",
+                tenantId, day)).isOne();
+    }
+
+    private void assertUnfinishedCheckout(UUID day, CheckOutCommand command) {
+        assertThatThrownBy(() -> attendanceService.checkOut(day, command))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                    assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.SALES_WORK_DAY_INVALID_STATE);
+                    assertThat(ex.getDetails()).singleElement().satisfies(detail -> {
+                        assertThat(detail.field()).isEqualTo("workDayId");
+                        assertThat(detail.reason()).isEqualTo("UNFINISHED_VISITS");
+                    });
+                });
+    }
+
     @Test void cancelWithoutFormIsIdempotentAndReleasesTheActiveVisit() {
         var capture=createLifecycleCapture("cancel-day");
         var audioEnd = Instant.now();
@@ -1626,6 +1726,7 @@ class SalesWorkVisitIntegrationTests {
                 new LocationEvidence(new BigDecimal("120.1"),new BigDecimal("30.2100"),BigDecimal.TEN,"APP_NATIVE"),Instant.now());
         var cancelled=visitService.cancelVisit(capture,command);
         assertThat(cancelled.status()).isEqualTo("CANCELLED");assertThat(cancelled.resultSubmittedAt()).isNull();
+        assertThat(attendanceService.unfinishedVisits(cancelled.workDayId())).isEmpty();
         assertThat(analysisRows.list(tenantId, capture)).extracting(row -> row.status()).containsExactly("CANCELLED");
         assertThat(recordingService.recordings(capture).clipCount()).isOne();
         var summary=visitService.activitySummary(java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1));
@@ -1724,7 +1825,9 @@ class SalesWorkVisitIntegrationTests {
         jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(capture));
         jdbc.update("UPDATE sales_location_session SET started_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(day.locationSessionId()));
         jdbc.update("UPDATE sales_visit_policy_version SET capture_rules_json=? WHERE id=?", "{\"automaticCheckout\":true,\"automaticCheckoutRadiusMeters\":500,\"maximumLocationAccuracyMeters\":100,\"requireLocationOnOpen\":false,\"automaticRecording\":false,\"allowPhotoImport\":false,\"allowRecordingImport\":false}",bin(visitPolicyVersionId));
+        // Automatic departure requires three distinct native fixes over at least 45 seconds.
         var command=new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationBatchCommand("automatic-offline-points",List.of(
+                new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand("away-0",new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,now.minusSeconds(70),"APP_IOS_LOCATION"),
                 new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand("away-1",new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,now.minusSeconds(40),"APP_IOS_LOCATION"),
                 new com.rigour.sales.api.v1.model.SalesWorkApiModels.LocationPointCommand("away-2",new BigDecimal("120.12"),new BigDecimal("30.2"),BigDecimal.TEN,now.minusSeconds(20),"APP_IOS_LOCATION")),day.locationSessionId());
         attendanceService.uploadLocationPoints(day.id(),command);

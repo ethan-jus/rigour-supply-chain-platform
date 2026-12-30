@@ -229,6 +229,38 @@ class JdbcStorePoolStoreTest {
     Query workQuery(String view,String pool,String status,String phase,String protection){
         return new Query(view,null,null,null,null,null,null,null,null,null,null,20,null,pool,status,phase,protection);
     }
+    @Test void similarProposalOnlyShowsAuthorizedPublicStoresFromTheSelectedCounty() throws Exception {
+        var refs=mock(StoreReferenceClient.class);
+        var maps=mock(StorePoiClient.class);
+        var permissions=Set.of("crm:lead:create","crm:pool:public-read");
+        when(refs.access("crm:lead:create")).thenReturn(new StoreAccessView(tenant,"account-2","crm:lead:create",1,
+                "2","E2","测试员工","10",permissions,List.of(self("330100")),false,List.of()));
+        when(refs.divisions()).thenReturn(CATALOG);
+        var service=new StorePoolService(refs,null,store,maps,null,null);
+        create("330105","星球");
+        create("330105","星球俱乐部");
+        create("330105","星球台球");
+        create("330105","星球台球俱乐部");
+        create("330105","星球超市");
+        create("330105","火星球台球");
+        create("330106","星球台球俱乐部（邻区店）");
+        var held=create("330105","星球台球（已认领店）");
+        claim(held,national("crm:pool:claim","3"));
+        var mvc=MockMvcBuilders.standaloneSetup(new StorePoolController(service)).build();
+        var response=mvc.perform(get("/api/v1/crm/stores/intake/similar")
+                .param("name"," 星球台球俱乐部 ").param("areaCode","330105"))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertThat(response.getHeader("Cache-Control")).contains("no-store");
+        var mapper=new ObjectMapper();
+        var rows=mapper.treeToValue(mapper.readTree(response.getContentAsByteArray()).get("data"),SearchMatch[].class);
+        assertThat(rows).extracting(SearchMatch::name).containsExactlyInAnyOrder("星球","星球台球","星球俱乐部","星球台球俱乐部");
+        assertThat(rows[0].name()).isEqualTo("星球台球俱乐部");
+        assertThat(rows).allMatch(row->"PUBLIC".equals(row.state()) && row.storeId()!=null);
+        assertThat(store.similarStores(national("crm:lead:create","2"),"330105",List.of("星球"))).isEmpty();
+        assertThatThrownBy(()->service.similarStores("星球","330100")).isInstanceOf(com.rigour.shared.core.exception.RequestValidationException.class);
+        assertThatThrownBy(()->service.similarMap("星球","330203")).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        org.mockito.Mockito.verifyNoInteractions(maps);
+    }
     @Test void companyDirectoryLookupAndPendingLeadsUseScopedBrandMatchesBeforePagination() {
         var reader=hangzhou("crm:pool:public-read","2");
         var creator=hangzhou("crm:lead:create","2");
@@ -293,7 +325,9 @@ class JdbcStorePoolStoreTest {
         assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().storeId()).isEqualTo(id);
         assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().state()).isEqualTo("PUBLIC");
         var mixed=store.intakeCandidates(readable,List.of(poi,new Poi("B02","不重复","不同地址",null,"080113","330105",new BigDecimal("120.1"),new BigDecimal("30.1")),new Poi("B03",poi.name(),"改地址",null,"080113",poi.areaCode(),poi.longitude(),poi.latitude())));
-        assertThat(mixed).extracting(IntakeCandidate::state).containsExactly("PUBLIC","NEW","REVIEW");
+        assertThat(mixed).extracting(IntakeCandidate::state).containsExactly("PUBLIC","NEW","NEW");
+        assertThat(mixed.get(0).creationSource()).isEqualTo("MANUAL");
+        assertThat(mixed.get(2).storeId()).isNull();
         claim(id,national("crm:pool:claim","2"));
         assertThat(store.intakeCandidates(readable,List.of(poi)).getFirst().state()).isEqualTo("MINE");
         var hidden=store.intakeCandidates(national("crm:lead:create","3"),List.of(poi)).getFirst();
@@ -301,7 +335,7 @@ class JdbcStorePoolStoreTest {
         assertThat(hidden.ownership().deadlineAt().getEpochSecond()).isEqualTo(store.detail(readable,id).deadlineAt().getEpochSecond());
         assertThat(store.intakeCandidates(readable,List.of(new Poi("B02","不重复","不同地址",null,"080113","330105",new BigDecimal("120.1"),new BigDecimal("30.1")))).getFirst().state()).isEqualTo("NEW");
     }
-    @Test void intakeBatchDeduplicatesBothExactKeysAndKeepsMultiAreaSuspectedMatches() {
+    @Test void intakeBatchDeduplicatesExactMatchesWithoutSendingOtherBranchesForReview() {
         var poi=poi("BDUAL","双键门店","独立地址");
         String id=admit(poi).storeId();
         var base=national("crm:lead:create","2").access();
@@ -309,7 +343,7 @@ class JdbcStorePoolStoreTest {
         create("330106","西湖疑似店");
         var suspected=new Poi("BOTHER","西湖疑似店","新地址",null,"080113","330106",new BigDecimal("120.1"),new BigDecimal("30.1"));
         var rows=store.intakeCandidates(scope,List.of(poi,suspected));
-        assertThat(rows).extracting(IntakeCandidate::state).containsExactly("PUBLIC","REVIEW");
+        assertThat(rows).extracting(IntakeCandidate::state).containsExactly("PUBLIC","NEW");
         assertThat(rows.getFirst().storeId()).isEqualTo(id);
         assertThat(store.intakeCandidates(scope,List.of())).isEmpty();
         create("330105","另一精确店");
@@ -318,7 +352,7 @@ class JdbcStorePoolStoreTest {
         assertThat(conflict.state()).isEqualTo("UNAVAILABLE");
         assertThat(conflict.storeId()).isNull();
         var sharedAddress=new Poi("BDISTINCT","别名新店",poi.address(),null,poi.typeCode(),poi.areaCode(),poi.longitude(),poi.latitude());
-        assertThat(store.intakeCandidates(scope,List.of(sharedAddress)).getFirst().state()).isEqualTo("REVIEW");
+        assertThat(store.intakeCandidates(scope,List.of(sharedAddress)).getFirst().state()).isEqualTo("NEW");
         jdbc.update("UPDATE crm_store_identity SET status_code='INACTIVE' WHERE tenant_id=? AND store_id=?",tenant,id);
         var retired=store.intakeCandidates(scope,List.of(poi)).getFirst();
         assertThat(retired.state()).isEqualTo("UNAVAILABLE");
@@ -697,17 +731,99 @@ class JdbcStorePoolStoreTest {
         return new Poi(id,name,address,"0571-00000000","080113","330105",new BigDecimal("120.15"),new BigDecimal("30.28"));
     }
     Admission admit(Poi poi) {
-        return inTx(()->store.admit(national("crm:lead:create","1"),new AmapAdmission(UUID.randomUUID().toString(),poi.id()),poi,"POI_080113",new LeadMapCheck(poi,"高德匹配",false)));
+        return inTx(()->store.admitCandidate(national("crm:lead:create","1"),new AmapAdmission(UUID.randomUUID().toString(),poi.id()),poi,"POI_080113"));
     }
     void changeStatus(String id,StoreScope scope,String status,boolean management) {
         long revision=store.detail(scope,id).revision();
         inTx(()->{store.businessStatus(scope,id,new BusinessStatusChange(UUID.randomUUID().toString(),revision,status,"隔离测试现场核实",management));return null;});
     }
+    @Test void signedCandidatesGoStraightToPublicAndKeepTheirSourceAfterClaimWithoutExtraProviderRequests() throws Exception {
+        var references=mock(StoreReferenceClient.class);
+        var maps=mock(StorePoiClient.class);
+        var scope=national("crm:lead:create","1");
+        when(references.access("crm:lead:create")).thenReturn(scope.access());
+        when(references.divisions()).thenReturn(CATALOG);
+        when(references.storeTypeCodes(tenant)).thenReturn(Set.of("POI_080113"));
+        var trust=new com.rigour.shared.context.ContextTrustProperties();
+        trust.setKeysBase64(Map.of("v1",Base64.getEncoder().encodeToString(new byte[32])));
+        var tickets=new com.rigour.merchant.application.service.StoreCandidateTickets(new ObjectMapper(),java.time.Clock.systemUTC(),trust);
+        var service=new StorePoolService(references,null,store,maps,null,null,tickets);
+        var a=poi("SAME01","东西台球","文一路17号");
+        var t=new Poi(a.id(),a.name(),"文一路26号",null,"180203",a.areaCode(),a.longitude(),a.latitude(),"TIANDITU");
+        when(maps.discover(tenant,"东西台球","330105",null,null,null)).thenReturn(List.of(a),List.of(t));
+        String prior=null;
+        var mvc=MockMvcBuilders.standaloneSetup(new StorePoolController(service)).build();
+        var mapper=new ObjectMapper();
+        String base="/api/v1/crm/stores/intake";
+        for (var source : List.of("AMAP","TIANDITU")) {
+            boolean app="AMAP".equals(source);
+            var response=mvc.perform(get(base+(app?"/discover":"/poi-candidates"))
+                    .param("keyword","东西台球").param("areaCode","330105")
+                    .param("ownership","true").param("allowBackup","true"))
+                    .andExpect(status().isOk()).andReturn().getResponse();
+            assertThat(response.getHeader("Cache-Control")).contains("no-store");
+            var data=mapper.readTree(response.getContentAsByteArray()).get("data");
+            var hits=app ? data.get("items") : data;
+            assertThat(hits.size()).isOne();
+            if(app) assertThat(hits.get(0).get("state").asString()).isEqualTo("NEW");
+            var hit=mapper.treeToValue(app ? hits.get(0).get("poi") : hits.get(0),Poi.class);
+            assertThat(hit.ticket()).isNotBlank();
+            assertThat(hit.provider()).isEqualTo(source);
+            if (prior!=null) {
+                String used=prior;
+                assertThatThrownBy(()->inTx(()->service.admitMap(new MapAdmission(used,hit.ticket()))))
+                        .isInstanceOf(StateConflictException.class);
+            }
+            var command=new MapAdmission(UUID.randomUUID().toString(),hit.ticket());
+            prior=command.requestId();
+            var admitted=inTx(()->{
+                try {
+                    var responseBody=mvc.perform(post(base+"/map").contentType("application/json")
+                                    .content(mapper.writeValueAsBytes(command)))
+                            .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+                    return mapper.treeToValue(mapper.readTree(responseBody).get("data"),Admission.class);
+                } catch (Exception error) { throw new AssertionError(error); }
+            });
+            assertThat(inTx(()->service.admitMap(command))).isEqualTo(admitted);
+            var publicScope=national("crm:pool:public-read","2");
+            var row=store.detail(publicScope,admitted.storeId());
+            assertThat(row.poolType()).isEqualTo("PUBLIC");
+            assertThat(row.creationSource()).isEqualTo(source);
+            assertThat(row.primaryPoi()).isEqualTo("AMAP".equals(source) ? a.id() : null);
+            assertThat(row.storeTypeCode()).isEqualTo("AMAP".equals(source) ? "POI_080113" : null);
+            assertThat(store.companySearch(publicScope,a.name(),"330105",1)).anyMatch(m->
+                    admitted.storeId().equals(m.storeId()) && m.creationSource().equals(source));
+            assertThat(store.intakeCandidates(publicScope,List.of(hit)).getFirst().storeId()).isEqualTo(admitted.storeId());
+            claim(admitted.storeId(),national("crm:pool:claim","2"));
+            var mine=store.detail(national("crm:pool:private-read","2"),admitted.storeId());
+            assertThat(mine.poolType()).isEqualTo("PRIVATE");
+            assertThat(mine.creationSource()).isEqualTo(source);
+            assertThatThrownBy(()->inTx(()->service.admitMap(new MapAdmission(UUID.randomUUID().toString(),hit.ticket()))))
+                    .isInstanceOf(StateConflictException.class);
+        }
+        var duplicate=new Poi("OTHER",a.name(),a.address(),null,null,a.areaCode(),a.longitude(),a.latitude(),"TIANDITU");
+        var same=store.intakeCandidates(national("crm:pool:private-read","2"),List.of(duplicate)).getFirst();
+        var prefixed=new Poi("OTHER2",a.name(),"浙江省杭州市拱墅区"+a.address(),null,null,a.areaCode(),a.longitude(),a.latitude(),"TIANDITU");
+        var candidates=store.intakeCandidates(national("crm:pool:private-read","2"),Collections.nCopies(20,prefixed));
+        assertThat(candidates).hasSize(20).allMatch(m->same.storeId().equals(m.storeId())
+                && "AMAP".equals(m.creationSource()) && "TIANDITU".equals(m.poi().provider()));
+        var hidden=store.intakeCandidates(national("crm:pool:private-read","3"),List.of(prefixed)).getFirst();
+        assertThat(hidden.storeId()).isNull();
+        assertThat(hidden.creationSource()).isNull();
+        assertThatThrownBy(()->inTx(()->store.admitCandidate(scope,new AmapAdmission(UUID.randomUUID().toString(),"OTHER2","TIANDITU"),prefixed,null)))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("原档案");
+        assertThat(same.state()).isEqualTo("MINE");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=?",Integer.class,tenant)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isEqualTo(2);
+        org.mockito.Mockito.verify(maps,org.mockito.Mockito.times(2)).discover(tenant,"东西台球","330105",null,null,null);
+        org.mockito.Mockito.verifyNoMoreInteractions(maps);
+    }
+
     @Test void amapAdmissionPersistsCanonicalFieldsWithoutClaimAndIsIdempotent() {
         var scope=national("crm:lead:create",null);var poi=poi("BINTAKE01","高德核实门店","湖墅南路100号");
         var command=new AmapAdmission(UUID.randomUUID().toString(),poi.id());
-        var result=inTx(()->store.admit(scope,command,poi,"POI_080113",new LeadMapCheck(poi,"高德匹配",false)));
-        assertThat(inTx(()->store.admit(scope,command,poi,"POI_080113",new LeadMapCheck(poi,"高德匹配",false)))).isEqualTo(result);
+        var result=inTx(()->store.admitCandidate(scope,command,poi,"POI_080113"));
+        assertThat(inTx(()->store.admitCandidate(scope,command,poi,"POI_080113"))).isEqualTo(result);
         var row=store.detail(national("crm:store:library-read","1"),result.storeId());
         assertThat(row.name()).isEqualTo(poi.name());assertThat(row.address()).isEqualTo(poi.address());
         assertThat(row.primaryPoi()).isEqualTo(poi.id());assertThat(row.storeTypeCode()).isEqualTo("POI_080113");
@@ -906,7 +1022,7 @@ class JdbcStorePoolStoreTest {
         var mvc = MockMvcBuilders.standaloneSetup(new StoreLeadPhotoController(service,mapper),new StorePoolController(service)).build();
         var file = new MockMultipartFile("file","sign","application/octet-stream",bytes);
         String base = "/api/v1/crm/stores/leads";
-        var c = new LeadCommand(UUID.randomUUID().toString(),name,"登云路19号","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02");
+        var c = new LeadCommand(UUID.randomUUID().toString(),name,"登云路19号","330105",BigDecimal.ONE,BigDecimal.ONE,null,"POI_080113","GCJ02","B001");
         var confirmed = mapper.readTree(mvc.perform(multipart(base+"/with-photo").file(file).param("command",mapper.writeValueAsString(c)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
         assertThat(confirmed.get("status").asString()).isEqualTo("APPROVED");
@@ -915,14 +1031,9 @@ class JdbcStorePoolStoreTest {
         var rejected = mapper.readTree(mvc.perform(multipart(base+"/with-photo").file(file).param("command",mapper.writeValueAsString(different)))
                 .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).get("data");
         String id = rejected.get("id").asString();
-        if (ocr.recognize(different.name(),StorefrontPhoto.fromUpload(bytes)).decision()==Decision.MISMATCH) {
-            assertThat(rejected.get("status").asString()).isEqualTo("PENDING_REVIEW");
-        } else {
-            assertThat(rejected.get("storefrontReviewAvailable").asBoolean()).isTrue();
-            var appeal = new StorefrontReviewRequest(UUID.randomUUID().toString(),rejected.get("revision").asLong());
-            mvc.perform(post(base+"/"+id+"/storefront-review").contentType("application/json")
-                    .content(mapper.writeValueAsBytes(appeal))).andExpect(status().isOk());
-        }
+        assertThat(rejected.get("status").asString()).isEqualTo("PENDING_REVIEW");
+        org.mockito.Mockito.verify(provider).searchPage(tenant,c.name(),c.areaCode(),1);
+        org.mockito.Mockito.verifyNoMoreInteractions(provider);
         assertThat(store.leads(reviewer,true,1,20,null,null).items()).extracting(Lead::id).containsExactly(id);
         assertThat(store.storefrontPhoto(reviewer,id).bytes()).isEqualTo(bytes);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_master WHERE tenant_id=?",Integer.class,tenant)).isOne();
@@ -958,8 +1069,8 @@ class JdbcStorePoolStoreTest {
         String id=data.get("id").asString();
         assertThat(service.submit(c,png).id()).isEqualTo(id);
         assertThatThrownBy(()->service.submit(c)).isInstanceOf(StateConflictException.class);
-        org.mockito.Mockito.verify(offline).searchPage(tenant,c.name(),c.areaCode(),1);
-        org.mockito.Mockito.verifyNoMoreInteractions(offline);
+        assertThat(data.get("status").asString()).isEqualTo("PENDING_REVIEW");
+        org.mockito.Mockito.verifyNoInteractions(offline);
         assertThat(store.leads(reviewer,true,1,10,null,null).items().getFirst().hasStorefrontPhoto()).isTrue();
         var response=mvc.perform(get(base+"/"+id+"/storefront-photo")
                         .param("review","true")).andReturn().getResponse();
@@ -1167,7 +1278,9 @@ class JdbcStorePoolStoreTest {
         var approved=inTx(()->store.review(reviewer,lead.id(),review));
         assertThat(inTx(()->store.review(reviewer,lead.id(),review))).isEqualTo(approved);
         assertThatThrownBy(()->inTx(()->store.review(reviewer,lead.id(),new Review(review.requestId(),review.revision(),false,review.reason())))).isInstanceOf(StateConflictException.class);
-        String id=approved.resultStoreId();claim(id,hangzhou("crm:pool:claim","2"));
+        String id=approved.resultStoreId();
+        assertThat(store.detail(national("crm:store:library-read","1"),id).creationSource()).isEqualTo("MANUAL");
+        claim(id,hangzhou("crm:pool:claim","2"));
         var owner=hangzhou("crm:store:status-write","2");
         var close=new BusinessStatusChange(UUID.randomUUID().toString(),store.detail(owner,id).revision(),"CLOSED","确认撤店",false);
         inTx(()->{store.businessStatus(owner,id,close);return null;});
@@ -1196,10 +1309,42 @@ class JdbcStorePoolStoreTest {
         var reviewer=national("crm:lead:review","1");
         assertThat(store.lookup(reviewer,"同名查询","330100")).extracting(StoreMatch::id).containsExactlyInAnyOrder(own,other,publicId);
     }
-    @Test void suspectedMatchNeedsExplicitReviewButDistinctAddressesCanBeApproved() {
+    @Test void pendingManualReportNeverBlocksVerifiedMapStoreOrOverridesItsCreationSource() {
+        var author=national("crm:lead:create","2");
+        var reviewer=national("crm:lead:review","1");
+        var read=national("crm:pool:public-read","3");
+        var poi=new Poi("TDT_53","新门店","星河路36号",null,null,"330105",
+                new BigDecimal("120.100000"),new BigDecimal("30.200000"),"TIANDITU");
+        var proposal=new LeadCommand(UUID.randomUUID().toString(),poi.name(),poi.address(),poi.areaCode(),
+                poi.longitude(),poi.latitude(),null,"POI_080113","GCJ02",null,true);
+        var lead=inTx(()->store.submit(author,proposal,SIGN_PHOTO,
+                new Result(Decision.UNAVAILABLE,"识别暂不可用"),new LeadMapCheck(null,"人工审核",true)));
+        assertThat(lead.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(lead.resultStoreId()).isNull();
+        var direct=inTx(()->store.admitCandidate(author,
+                new AmapAdmission(UUID.randomUUID().toString(),poi.id(),poi.provider()),poi,null));
+        assertThat(store.detail(read,direct.storeId()).poolType()).isEqualTo("PUBLIC");
+        assertThatThrownBy(()->inTx(()->store.review(reviewer,lead.id(),
+                new Review(UUID.randomUUID().toString(),lead.revision(),true,"不能再次建档",null,true))))
+                .isInstanceOf(StateConflictException.class);
+        var linked=inTx(()->store.review(reviewer,lead.id(),
+                new Review(UUID.randomUUID().toString(),lead.revision(),true,"确认为同一门店",direct.storeId(),false)));
+        assertThat(linked.resultStoreId()).isEqualTo(direct.storeId());
+        assertThat(store.detail(read,direct.storeId()).creationSource()).isEqualTo("TIANDITU");
+        assertThat(store.list(read,query("PUBLIC",null)).total()).isOne();
+    }
+
+    @Test void verifiedMapStoresWithDistinctDoorNumbersNeedNoManualLead() {
+        var one=admit(poi("BSUSPECT01","连锁台球俱乐部","商场1-2号"));
+        var two=admit(poi("BSUSPECT02","连锁台球俱乐部","商场12号"));
+        assertThat(two.storeId()).isNotEqualTo(one.storeId());
+        assertThat(store.list(national("crm:pool:public-read","1"),query("PUBLIC",null)).total()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM crm_store_lead WHERE tenant_id=?",Integer.class,tenant)).isZero();
+    }
+
+    @Test void suspectedManualMatchNeedsExplicitReviewButDistinctAddressesCanBeApproved() {
         admit(poi("BSUSPECT01","连锁台球俱乐部","商场1-2号"));
         var other=poi("BSUSPECT02","连锁台球俱乐部","商场12号");
-        assertThatThrownBy(()->admit(other)).isInstanceOf(StateConflictException.class).hasMessageContaining("疑似");
         var scope=national("crm:lead:review","1");
         var proposal=new LeadCommand(UUID.randomUUID().toString(),other.name(),other.address(),other.areaCode(),other.longitude(),other.latitude(),null,"POI_080113","GCJ02");
         var lead=inTx(()->submitRecognized(national("crm:lead:create","2"),proposal));
@@ -1353,6 +1498,20 @@ class JdbcStorePoolStoreTest {
         assertThat(inTx(()->cached.list(hangzhou("crm:pool:private-read","3"),query("MINE",null),Set.of())).total()).isZero();
     }
 
+    @Test void humanSubmissionRetainsRequiredPhotoWhenLocalOcrIsBusy() {
+        var scope=hangzhou("crm:lead:create","2");
+        var c=new LeadCommand(UUID.randomUUID().toString(),"门头待核实","测试路128号","330105",
+                new BigDecimal("120.2"),new BigDecimal("30.1"),null,"POI_080113","GCJ02",null,true);
+        var unavailable=Result.unavailable("本地识别繁忙");
+        assertThatThrownBy(()->inTx(()->store.submit(scope,c,null,unavailable,LeadMapCheck.missing())))
+                .isInstanceOf(RequestValidationException.class);
+        var pending=inTx(()->store.submit(scope,c,SIGN_PHOTO,unavailable,LeadMapCheck.missing()));
+        assertThat(pending.status()).isEqualTo("PENDING_REVIEW");
+        assertThat(pending.resultStoreId()).isNull();
+        assertThat(pending.hasStorefrontPhoto()).isTrue();
+        assertThat(pending.reviewReason()).contains("复核门头");
+    }
+
     @Test void unresolvedLocationsStayInHumanReviewEvenWithMatchingPhotoAndName() {
         var author=hangzhou("crm:lead:create","2");
         var c = new LeadCommand(UUID.randomUUID().toString(),"新开球房","测试路288号","330105",
@@ -1378,5 +1537,18 @@ class JdbcStorePoolStoreTest {
         assertThat(second.status()).isEqualTo("PENDING_REVIEW");
         assertThat(second.locationPending()).isTrue();
         assertThat(second.resultStoreId()).isNull();
+        var approval = new Review(UUID.randomUUID().toString(),second.revision(),true,"已核验门牌、门头和坐标");
+        var approved = inTx(()->store.review(national("crm:lead:review","1"),second.id(),approval));
+        String storeId = approved.resultStoreId();
+        assertThat(storeId).isNotBlank();
+        assertThat(inTx(()->store.review(national("crm:lead:review","1"),second.id(),approval)).resultStoreId()).isEqualTo(storeId);
+        var publicRow=store.detail(hangzhou("crm:pool:public-read","2"),storeId);
+        assertThat(publicRow.poolType()).isEqualTo("PUBLIC");
+        assertThat(publicRow.primaryPoi()).isNull();
+        assertThat(publicRow.creationSource()).isEqualTo("MANUAL");
+        assertThat(publicRow.coordinateSystem()).isEqualTo("GCJ02");
+        inTx(()->{store.claim(hangzhou("crm:pool:claim","2"),storeId,
+                new Claim(UUID.randomUUID().toString(),publicRow.revision())); return null;});
+        assertThat(store.detail(hangzhou("crm:pool:private-read","2"),storeId).ownerEmployeeId()).isEqualTo("2");
     }
 }

@@ -53,7 +53,7 @@ public record LeadMapCheck(Poi match, String reason, boolean conflict) {
         return street;
     }
 
-    static String normalized(String value) {
+    public static String normalized(String value) {
         return value == null ? "" : Normalizer.normalize(value, Normalizer.Form.NFKC)
                 .replaceAll("[\\s\\p{Z}]+","").toLowerCase(Locale.ROOT);
     }
