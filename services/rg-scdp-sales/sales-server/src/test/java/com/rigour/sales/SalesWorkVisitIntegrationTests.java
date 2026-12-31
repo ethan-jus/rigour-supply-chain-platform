@@ -1630,6 +1630,57 @@ class SalesWorkVisitIntegrationTests {
     }
 
 
+    @Test void scopedDeliveryIsolatesOutboxAndCheckpointsAndStopsAfterInterruption() throws Exception {
+        var capture=createLifecycleCapture("scoped-crm");
+        var calls=new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var server=com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/internal/v1/crm/store-facts/visits",exchange->{
+            calls.add(new String(exchange.getRequestBody().readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+            var body="{\"code\":\"OK\",\"data\":null}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type","application/json");
+            exchange.sendResponseHeaders(200,body.length);exchange.getResponseBody().write(body);exchange.close();
+        });
+        server.start();
+        try {
+            var keys=new com.rigour.shared.context.ContextTrustProperties();
+            keys.setKeysBase64(java.util.Map.of("v1",java.util.Base64.getEncoder().encodeToString(new byte[32])));
+            java.util.function.Function<String,com.rigour.sales.infrastructure.integration.CrmVisitDeliveryScheduler> create=
+                    scope->new com.rigour.sales.infrastructure.integration.CrmVisitDeliveryScheduler(jdbc,transactionManager,
+                            crmEvidenceOutbox,org.springframework.web.client.RestClient.builder(),
+                            new com.rigour.shared.context.TrustedContextSigner(keys),java.time.Clock.systemUTC(),
+                            "http://127.0.0.1:"+server.getAddress().getPort(),scope);
+            for(var bad:List.of("",":",tenantId+":",tenantId+":ALL","ALL:",tenantId+":1-1-1-1-1",tenantId+":"+profileId+":extra"))
+                assertThatThrownBy(()->create.apply(bad)).isInstanceOf(IllegalArgumentException.class);
+            var otherUser=create.apply(tenantId+":"+UUID.randomUUID());
+            var otherTenant=create.apply(UUID.randomUUID()+":"+profileId);
+            var own=create.apply(tenantId+":"+profileId);
+            // No message yet. A different scope may neither seed nor reserve this capture.
+            String events="SELECT COUNT(*) FROM sales_outbox_event WHERE tenant_id=? AND event_type='CrmVisitEvidenceChanged'";
+            assertThat(count(events,tenantId)).isZero();
+            otherUser.tick();otherTenant.tick();
+            assertThat(count(events,tenantId)).isZero();
+            own.tick();
+            assertThat(calls).singleElement().asString().contains(capture.toString());
+            String rewind="UPDATE sales_visit SET crm_last_enqueued_at=? WHERE tenant_id=? AND id=?";
+            jdbc.update(rewind,timestamp(Instant.now().minusSeconds(60)),bin(tenantId),bin(capture));
+            otherTenant.tick();otherUser.tick();
+            assertThat(count(events,tenantId)).isOne();
+            own.tick();
+            assertThat(calls).hasSize(2);
+            visitService.interruptVisit(capture,new com.rigour.sales.api.v1.model.SalesWorkApiModels.CancelVisitCommand("定位权限关闭"));
+            assertThat(count(events,tenantId)).isEqualTo(3);
+            otherUser.tick();otherTenant.tick();
+            assertThat(count(events+" AND publish_status='PENDING' AND next_retry_at IS NULL",tenantId)).isOne();
+            own.tick();
+            assertThat(calls).hasSize(3);
+            assertThat(calls.getLast()).contains("PERMISSION_LOST");
+            jdbc.update(rewind,timestamp(Instant.now().minusSeconds(60)),bin(tenantId),bin(capture));
+            own.tick();
+            assertThat(count(events,tenantId)).isEqualTo(3);
+            assertThat(count(events+" AND publish_status='PUBLISHED'",tenantId)).isEqualTo(3);
+        } finally {server.stop(0);}
+    }
+
     private VisitResultCommand preparedFieldwork(UUID capture,String store,String visit,String action) {
         var now=Instant.now();
         evidenceService.uploadStorefrontPhoto(capture,new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.GREEN)),"prepared-photo-"+capture,"APP_CAMERA",now,new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
