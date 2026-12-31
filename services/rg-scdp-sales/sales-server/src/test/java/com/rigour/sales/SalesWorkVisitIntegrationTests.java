@@ -1741,18 +1741,23 @@ class SalesWorkVisitIntegrationTests {
     private VisitResultCommand preparedFieldwork(UUID capture,String store,String visit,String action) {
         var now=Instant.now();
         evidenceService.uploadStorefrontPhoto(capture,new MockMultipartFile("file","store.jpg","image/jpeg",jpegBytes(Color.GREEN)),"prepared-photo-"+capture,"APP_CAMERA",now,new BigDecimal("120.1"),new BigDecimal("30.2"),BigDecimal.TEN);
-        var draft=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft(7,"OPEN",null,"TYPE","CONTACTED",List.of("4"),true,List.of(),null,null,action,action==null?null:java.time.LocalDate.now().plusDays(1));
+        LocalDate tomorrow = now.atZone(java.time.ZoneId.of("Asia/Shanghai")).toLocalDate().plusDays(1);
+        var draft=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Draft(7,"OPEN",null,"TYPE","CONTACTED",List.of("4"),true,List.of(),null,null,action,action==null?null:tomorrow);
         var labels=new java.util.HashMap<String,String>();labels.put("VISIT_CONTACT_OUTCOME:CONTACTED","已沟通");if(action!=null)labels.put("VISIT_NEXT_ACTION:"+action,"发送方案");
         var accepted=new com.rigour.merchant.api.v1.model.StoreVisitFieldworkModels.Accepted(draft,userId.toString(),"employee",labels,List.of());
         org.mockito.Mockito.doReturn(accepted).when(crmVisit).validateFieldwork(store,visit,draft);
         return new VisitResultCommand("CONTACTED",null,null,null,"现场沟通",draft);
     }
 
+    // The work date comes from check-in policy, independently of the JVM date or the follow-up calendar.
+    private LocalDate lifecycleBusinessDate;
+
     private UUID createLifecycleCapture(String request) { return createLifecycleCapture(request,null,"200"); }
 
     private UUID createLifecycleCapture(String request,UUID plan,String crmVisit) {
         var now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
-        var day=plan==null?attendanceService.checkIn(new CheckInCommand(request,"client",now,location("120.1","30.2"),null,"ONLINE")):attendanceService.workDay(java.time.LocalDate.now());
+        var day=plan==null?attendanceService.checkIn(new CheckInCommand(request,"client",now,location("120.1","30.2"),null,"ONLINE")):attendanceService.workDay(lifecycleBusinessDate);
+        lifecycleBusinessDate=day.businessDate();
         var capture=UUID.randomUUID();
         captureStore.create(tenantId,profileId,day.id(),capture,new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Context(crmVisit,"100","300","TEST1",capture.toString(),visitPolicyVersionId.toString(),now,"跟进测试店","地址",new BigDecimal("120.1"),new BigDecimal("30.2"),"GCJ02",BigDecimal.ZERO,1,"IN_PROGRESS",new com.rigour.merchant.api.v1.model.StoreVisitCaptureModels.Policy(visitPolicyVersionId.toString(),500)),location("120.1","30.2"),plan);
         return capture;
@@ -1944,7 +1949,7 @@ class SalesWorkVisitIntegrationTests {
 
     @Test void uploadedNativeLocationsCloseTheVisitWithoutItsPageAndReplayDoesNotDuplicateCheckout() {
         var capture=createLifecycleCapture("automatic-location-day");
-        var day=attendanceService.workDay(java.time.LocalDate.now());
+        var day=attendanceService.workDay(lifecycleBusinessDate);
         Instant now=Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         jdbc.update("UPDATE sales_visit SET checked_in_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(capture));
         jdbc.update("UPDATE sales_location_session SET started_at=? WHERE id=?",timestamp(now.minusSeconds(120)),bin(day.locationSessionId()));
@@ -1969,7 +1974,7 @@ class SalesWorkVisitIntegrationTests {
     @Autowired private com.rigour.sales.application.service.SalesWorkDayExpiryWorker expiry;
     @Test void expiredVisitWithoutCheckoutIsNotReturnedAsStillInProgress() {
         var capture=createLifecycleCapture("expired-track-day");
-        var day=attendanceService.workDay(java.time.LocalDate.now());
+        var day=attendanceService.workDay(lifecycleBusinessDate);
         var previous=day.businessDate().minusDays(2);
         jdbc.update("UPDATE sales_work_day SET business_date=?,checked_in_at=DATE_SUB(checked_in_at,INTERVAL 2 DAY) WHERE id=?",previous,bin(day.id()));
         jdbc.update("UPDATE sales_location_session SET started_at=DATE_SUB(started_at,INTERVAL 2 DAY) WHERE id=?",bin(day.locationSessionId()));
