@@ -34,7 +34,7 @@ class StoreWorkServiceTest {
         var captures=times.stream().map(t->new StoreHistoryFact(null,"c"+t.getEpochSecond(),"78","销售甲",
                 t,t,null,"CHECKED_OUT",1L,1L)).toList();
         var standalone=times.stream().map(t->new Visit("s"+t.getEpochSecond(),"12","56","78","EFFECTIVE",
-                t,t,t,"已到店",null,1L,1L,1L,1L,"INITIAL",null,null,null)).toList();
+                t,t,t,"已到店",null,1L,1L,1L,1L,"INITIAL",null,null,null,"EFFECTIVE")).toList();
         when(history.history("tenant","12")).thenReturn(captures);
         when(visits.standaloneHistory(scope,"12")).thenReturn(standalone);
         assertThat(service.visits("12","MINE")).extracting(Visit::visitedAt)
@@ -64,10 +64,11 @@ class StoreWorkServiceTest {
                 case "MANUAL" -> "EFFECTIVE";
                 default -> "SUBMITTED";
             };
-            var review=new Visit("34","12","56","78",status,at,null,null,null,reason,3L,1L,1L,1L,"INITIAL",capture,reason,null);
+            var review=new Visit("34","12","56","78",status,at,null,null,null,reason,3L,1L,1L,1L,"INITIAL",capture,reason,null,status);
             when(visits.historyReviews(scope,"12",java.util.List.of("34"))).thenReturn(java.util.List.of(review));
             var row=service.visits("12","MINE").getFirst();
             assertThat(row.status()).isEqualTo("MANUAL".equals(reason) ? "EFFECTIVE" : "PENDING_REVIEW");
+            assertThat(row.visitResult()).isEqualTo("MANUAL".equals(reason) ? "EFFECTIVE" : "INTERRUPTED");
             assertThat(row.reviewReason()).isEqualTo(reason);
             assertThat(service.visits("12","ALL").getFirst().status()).isEqualTo(status);
         }
@@ -84,7 +85,7 @@ class StoreWorkServiceTest {
         when(scope.access().tenantId()).thenReturn("tenant");
         var at=Instant.parse("2026-12-01T01:00:00Z");var capture=java.util.UUID.randomUUID().toString();
         var review=new com.rigour.merchant.api.v1.model.StoreWorkModels.Visit("34","12","56","78","EFFECTIVE",at,at,at,
-                "旧副本","MANUAL_APPROVAL",3L,1L,1L,1L,"INITIAL",capture,"MANUAL",null);
+                "旧副本","MANUAL_APPROVAL",3L,1L,1L,1L,"INITIAL",capture,"MANUAL",null,"EFFECTIVE");
         var fact=new com.rigour.merchant.api.v1.model.StoreHistoryFact("34",capture,"78","销售甲",at,at,"销售结果","CHECKED_OUT",5L,2L);
         when(history.history("tenant","12")).thenReturn(java.util.List.of(fact));
         when(visits.historyReviews(scope,"12",java.util.List.of("34"))).thenReturn(java.util.List.of(review));

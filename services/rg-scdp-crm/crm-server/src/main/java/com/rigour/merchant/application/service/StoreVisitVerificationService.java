@@ -19,7 +19,7 @@ public class StoreVisitVerificationService {
         // 查询使用 IAM 的当前权限快照。可看历史不等于可以代表本人提交申诉。
         if(!result.canAppeal() || (own && scope.access().permissions().contains(WRITE)))return result;
         return new Verification(result.visitId(),result.state(),result.reason(),result.revision(),
-                false,result.appeals(),result.pendingReview());
+                false,result.appeals(),result.pendingReview(),result.visitResult());
     }
     public Verification appeal(String id,String visit,AppealCommand c){
         if(c==null||c.reason()==null||c.reason().isBlank()||c.reason().length()>2000||c.requestId()==null||!c.requestId().matches("[A-Za-z0-9_-]{16,64}"))

@@ -44,7 +44,9 @@ public class StoreVisitQueryService {
         validateDates(from, to);
         if(page<1||page>100000||size<1||size>100
             ||keyword!=null&&keyword.length()>100||!Set.of("all","effective","first").contains(kind)
-            ||!Set.of("ALL","IN_PROGRESS","PENDING_SUBMIT","PENDING_REVIEW","SUBMITTED","PROCESSING","INSUFFICIENT","ERROR","APPEALED","EFFECTIVE","VISITED","COMMUNICATED","INVALID","VOID","CANCELLED").contains(status))
+            ||!Set.of("ALL","IN_PROGRESS","PENDING_SUBMIT","PENDING_REVIEW","SUBMITTED","PROCESSING","INSUFFICIENT",
+                    "ERROR","APPEALED","EFFECTIVE","VISITED","COMMUNICATED","INVALID","VOID","CANCELLED",
+                    "RESULT_VISITED","RESULT_COMMUNICATED","RESULT_INTERRUPTED").contains(status))
             throw new RequestValidationException("拜访查询条件无效");
         var scope=pools.scope(HISTORY);
         if(scope.access().employeeId()==null)throw new RequestValidationException("当前账号未关联员工");

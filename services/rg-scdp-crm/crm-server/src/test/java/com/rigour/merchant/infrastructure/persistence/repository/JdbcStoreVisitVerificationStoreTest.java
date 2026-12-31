@@ -32,6 +32,7 @@ class JdbcStoreVisitVerificationStoreTest {
                     """,interruption,interruption,f.f.tenant,f.visit.id());
             var result=state();
             assertThat(result.pendingReview()).isTrue();
+            assertThat(result.visitResult()).isEqualTo("INTERRUPTED");
             assertThat(result.state()).isEqualTo("INSUFFICIENT");
             assertThat(result.reason()).isEqualTo(interruption);
             assertThat(result.appeals()).isEmpty();
@@ -45,6 +46,7 @@ class JdbcStoreVisitVerificationStoreTest {
                     WHERE tenant_id=? AND id=?
                     """,f.f.tenant,f.visit.id());
             assertThat(state().pendingReview()).isFalse();
+            assertThat(state().visitResult()).isEqualTo("INTERRUPTED");
             assertThat(state().state()).isEqualTo("FAILED");
         }
     }
@@ -58,6 +60,22 @@ class JdbcStoreVisitVerificationStoreTest {
         assertThat(result.pendingReview()).isFalse();
         assertThat(result.canAppeal()).isTrue();
         assertThat(result.state()).isEqualTo("INSUFFICIENT");
+    }
+    @Test void recordingReasonNeverOverridesTheSubmittedResult() {
+        var db=f.f.jdbc;
+        db.update("""
+                UPDATE crm_visit SET status_code='SUBMITTED',verification_state='FAILED',
+                  checked_out_at=COALESCE(checked_out_at,submitted_at),review_source='AUTOMATIC',
+                  review_reason='RECORDING_TOO_SHORT',reported_contact_outcome='CONTACTED'
+                  WHERE tenant_id=? AND id=?
+                """,f.f.tenant,f.visit.id());
+        assertThat(state().visitResult()).isEqualTo("COMMUNICATED");
+        assertThat(state().state()).isEqualTo("FAILED");
+        assertThat(state().reason()).isEqualTo("RECORDING_TOO_SHORT");
+        db.update("UPDATE crm_visit SET reported_contact_outcome=NULL WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());
+        assertThat(state().visitResult()).isEqualTo("VISITED");
+        db.update("UPDATE crm_visit SET review_source='RISK',status_code='INVALID' WHERE tenant_id=? AND id=?",f.f.tenant,f.visit.id());
+        assertThat(state().visitResult()).isEqualTo("VOID");
     }
 
     @Test void offlineCheckoutUsesOriginalPolicyAndRechecksVoiceWithoutAnAppeal() {

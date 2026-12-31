@@ -142,7 +142,7 @@ final class StoreDetailRead {
     static List<Visit> visits(List<Visit> rows,String view){
         if(!limited(view))return rows;
         return rows.stream().map(v->new Visit(null,null,null,null,v.status(),day(v.visitedAt()),null,null,
-                null,null,(Long)null,null,null,null,null,null,null,null)).toList();
+                null,null,(Long)null,null,null,null,null,null,null,null,null)).toList();
     }
     private static Instant day(Instant at){
         var zone=ZoneId.of("Asia/Shanghai");

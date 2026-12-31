@@ -133,7 +133,8 @@ public class StoreWorkService {
             rows.add(new Visit(v==null?fact.captureRef():v.id(),store,v==null?null:v.ownershipId(),fact.employeeId(),state,
                     fact.arrived(),fact.submitted(),v==null?null:v.qualifiedAt(),fact.result(),v==null?null:v.reviewReason(),
                     v==null?0:v.revision(),fact.storeVisits(),en,v==null?null:v.ownershipVisitNo(),
-                    en==null?null:en==1?"INITIAL":"REVISIT",fact.captureRef(),v==null?null:v.reviewSource(),fact.employeeName()));
+                    en==null?null:en==1?"INITIAL":"REVISIT",fact.captureRef(),v==null?null:v.reviewSource(),fact.employeeName(),
+                    "PENDING_REVIEW".equals(state) ? "INTERRUPTED" : v==null ? state : v.visitResult()));
         }
         // Preserve pre-capture CRM visits for tenants that still have them.
         rows.addAll(visits.standaloneHistory(scope,store));

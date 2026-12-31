@@ -38,9 +38,9 @@ class StoreVisitVerificationServiceTest {
         var past = new Appeal("30","RESOLVED","现场确认","INSUFFICIENT","DWELL_TOO_SHORT",clock.instant(),
                 "INVALID","已核实",clock.instant(),false);
         for (var state : List.of("FAILED","INSUFFICIENT","PASSED")) {
-            var result = new Verification("20",state,"现场已核实",7,true,List.of(past),false);
+            var result = new Verification("20",state,"现场已核实",7,true,List.of(past),false,"COMMUNICATED");
             when(store.read(s,"1","20")).thenReturn(result);
-            assertThat(service.read("1","20")).isEqualTo(new Verification("20",state,"现场已核实",7,false,List.of(past),false));
+            assertThat(service.read("1","20")).isEqualTo(new Verification("20",state,"现场已核实",7,false,List.of(past),false,"COMMUNICATED"));
         }
         verify(pools,never()).scope(WRITE);
         verify(pools,never()).scopeForStore(anyString(),anyString());
@@ -52,10 +52,10 @@ class StoreVisitVerificationServiceTest {
         when(pools.scope(HISTORY)).thenReturn(s,other);
         when(pools.scopeForStore(HISTORY,"1")).thenReturn(other);
         when(store.belongsTo(s,"1","20")).thenReturn(true);
-        var interruption = new Verification("20","INSUFFICIENT","WORK_DAY_CUTOFF",4,false,List.of(),true);
+        var interruption = new Verification("20","INSUFFICIENT","WORK_DAY_CUTOFF",4,false,List.of(),true,"INTERRUPTED");
         when(store.read(s,"1","20")).thenReturn(interruption);
         assertThat(service.read("1","20")).isSameAs(interruption);
-        var visible = new Verification("20","FAILED","DWELL_TOO_SHORT",5,true,List.of(),false);
+        var visible = new Verification("20","FAILED","DWELL_TOO_SHORT",5,true,List.of(),false,"VISITED");
         when(store.read(other,"1","20")).thenReturn(visible);
         assertThat(service.read("1","20").canAppeal()).isFalse();
         verify(pools).scopeForStore(HISTORY,"1");
@@ -65,7 +65,7 @@ class StoreVisitVerificationServiceTest {
         var s = scope("2",Set.of(HISTORY,WRITE));
         when(pools.scope(HISTORY)).thenReturn(s);
         when(store.belongsTo(s,"1","20")).thenReturn(true);
-        var allowed = new Verification("20","PASSED","AUTO_EVIDENCE_COMPLETE",4,true,List.of(),false);
+        var allowed = new Verification("20","PASSED","AUTO_EVIDENCE_COMPLETE",4,true,List.of(),false,"EFFECTIVE");
         when(store.read(s,"1","20")).thenReturn(allowed);
         assertThat(service.read("1","20")).isSameAs(allowed);
         when(pools.scope(WRITE)).thenThrow(new AuthorizationDeniedException(WRITE));

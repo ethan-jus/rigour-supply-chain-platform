@@ -22,7 +22,8 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
     // not turn the CRM evidence state into a final assessment, or change management reports.
     private static final String STATE="CASE WHEN " + StoreVisitDisplaySql.PENDING_INTERRUPTION
             + " THEN 'PENDING_REVIEW' ELSE " + StoreVisitDisplaySql.STATE + " END";
-    private static final String FIELDS="v.id,v.store_id,v.capture_ref,v.store_snapshot,"+STATE+" display_status,v.visited_at,v.checked_out_at,v.review_reason";
+    private static final String FIELDS="v.id,v.store_id,v.capture_ref,v.store_snapshot,"+STATE+" display_status,"
+            +StoreVisitDisplaySql.RESULT+" visit_result,v.visited_at,v.checked_out_at,v.review_reason";
     private static String text(tools.jackson.databind.JsonNode node,String key){var value=node.get(key);return value==null||value.isNull()?"":value.asText();}
     private static Row row(ResultSet r,StoreScope scope)throws SQLException {
         var snapshot=new tools.jackson.databind.ObjectMapper().readTree(r.getString("store_snapshot"));
@@ -36,7 +37,7 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
         }
         var out=r.getTimestamp("checked_out_at");
         return new Row(r.getString("id"),r.getString("store_id"),r.getString("capture_ref"),text(snapshot,"name"),address,
-            r.getString("display_status"),r.getTimestamp("visited_at").toInstant(),out==null?null:out.toInstant(),r.getString("review_reason"));
+            r.getString("display_status"),r.getTimestamp("visited_at").toInstant(),out==null?null:out.toInstant(),r.getString("review_reason"),r.getString("visit_result"));
     }
     @Override public Summary summary(String tenantId, String employeeId, Instant from, Instant until) {
         return jdbc.queryForObject("""
@@ -55,7 +56,10 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
         String filter=period;
         if("effective".equals(kind))filter+=" AND v.status_code='EFFECTIVE'";
         if("first".equals(kind))filter+=" AND "+FIRST;
-        if(!"ALL".equals(status)){filter+=" AND ("+STATE+")=?";args.add(status);}
+        if(status.startsWith("RESULT_")) {
+            filter+=" AND ("+StoreVisitDisplaySql.RESULT+")=?";
+            args.add(status.substring("RESULT_".length()));
+        } else if(!"ALL".equals(status)){filter+=" AND ("+STATE+")=?";args.add(status);}
         if(keyword!=null&&!keyword.isBlank()) {
             filter+=" AND (LOCATE(?,JSON_UNQUOTE(JSON_EXTRACT(v.store_snapshot,'$.name')))>0 OR LOCATE(?,JSON_UNQUOTE(JSON_EXTRACT(v.store_snapshot,'$.address')))>0)";
             args.add(keyword.strip());args.add(keyword.strip());

@@ -171,6 +171,11 @@ class HomeSummaryHttpTest {
         var summary = new Summary(3, 1, 2);
         when(crm.ownVisitOverview(date, date)).thenReturn(new Overview(summary));
         when(crm.ownVisits(date, date, "all", "ALL", null, 1, 20)).thenReturn(new Page(List.of(), 4, summary, null));
+        var visit = new Row("21", "11", "capture", "示例店", "示例地址", "APPEALED",
+                java.time.Instant.parse("2026-12-15T03:00:00Z"), java.time.Instant.parse("2026-12-15T03:15:00Z"),
+                "RECORDING_TOO_SHORT", "COMMUNICATED");
+        when(crm.ownVisits(date, date, "all", "RESULT_COMMUNICATED", null, 1, 20))
+                .thenReturn(new Page(List.of(visit), 1, summary, null));
         var mvc = MockMvcBuilders.standaloneSetup(new SalesVisitWorkbenchController(visits),
                 new SalesWorkVisitPlanController(plans(repository))).build();
         var path = "/api/v1/sales/me/visit-workbench";
@@ -179,6 +184,11 @@ class HomeSummaryHttpTest {
                 .andExpect(jsonPath("$.data.items").doesNotExist()).andExpect(jsonPath("$.data.active").doesNotExist());
         mvc.perform(get(path).param("from", date.toString()).param("to", date.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(4));
+        mvc.perform(get(path).param("from", date.toString()).param("to", date.toString()).param("status","RESULT_COMMUNICATED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].visitResult").value("COMMUNICATED"))
+                .andExpect(jsonPath("$.data.items[0].status").value("APPEALED"))
+                .andExpect(jsonPath("$.data.items[0].reviewReason").value("RECORDING_TOO_SHORT"));
         mvc.perform(get(SalesWorkApi.VISIT_PLANS_PATH).param("date", date.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.items").isArray());
         verify(repository).findOwnPlans(tenant, profile, date);

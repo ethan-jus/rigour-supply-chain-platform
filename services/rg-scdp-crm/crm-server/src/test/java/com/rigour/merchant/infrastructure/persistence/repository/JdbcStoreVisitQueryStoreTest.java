@@ -135,6 +135,8 @@ class JdbcStoreVisitQueryStoreTest {
         fixture.jdbc.update("UPDATE crm_visit SET review_source='PERMISSION_LOST',submitted_at=NULL WHERE id=?",lost);
         var all = workbench.list(scope(),from,to,"all","ALL",null,1,20);
         assertThat(all.items()).extracting(r->r.status()).containsExactly("PENDING_REVIEW");
+        assertThat(workbench.list(scope(),from,to,"all","RESULT_INTERRUPTED",null,1,20).items())
+                .extracting(r->r.visitResult()).containsExactly("INTERRUPTED");
         assertThat(all.summary().totalVisitCount()).isOne();
         assertThat(all.summary().effectiveVisitCount()).isZero();
         assertThat(all.summary().firstVisitCount()).isZero();
@@ -145,6 +147,8 @@ class JdbcStoreVisitQueryStoreTest {
         long id=visit(store,"2","SUBMITTED",from.plusSeconds(10),true);
         fixture.jdbc.update("UPDATE crm_visit SET reported_contact_outcome='CONTACTED',review_source='AUTOMATIC',verification_state='PROCESSING',review_reason='VOICE_ANALYSIS_PENDING' WHERE id=?",id);
         assertThat(workbench.list(scope(),from,to,"all","PROCESSING",null,1,20).total()).isOne();
+        assertThat(workbench.list(scope(),from,to,"first","RESULT_COMMUNICATED",null,1,20).items())
+                .extracting(row->row.visitResult()).containsExactly("COMMUNICATED");
         fixture.jdbc.update("UPDATE crm_visit SET verification_state='FAILED',review_reason='RECORDING_TOO_SHORT' WHERE id=?",id);
         assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).total()).isOne();
         fixture.jdbc.update("""
@@ -153,6 +157,26 @@ class JdbcStoreVisitQueryStoreTest {
             """,id,fixture.tenant,store,id,UUID.randomUUID().toString());
         assertThat(workbench.list(scope(),from,to,"all","APPEALED",null,1,20).total()).isOne();
         assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).total()).isZero();
+        assertThat(workbench.list(scope(),from,to,"all","RESULT_COMMUNICATED",null,1,20).items())
+                .extracting(row->row.status()).containsExactly("APPEALED");
+    }
+    @Test void aTechnicalFailureDoesNotEraseAVisitOrMakeItEffective() {
+        String store=store();
+        long first=visit(store,"2","SUBMITTED",from.plusSeconds(10),true);
+        long second=visit(store,"2","SUBMITTED",from.plusSeconds(20),true);
+        long cancelled=visit(store,"2","INVALID",from.plusSeconds(30),true);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='AUTOMATIC',verification_state='INSUFFICIENT',review_reason='RECORDING_TOO_SHORT' WHERE id=?",first);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='AUTOMATIC',verification_state='ERROR',reported_contact_outcome='CONTACTED' WHERE id=?",second);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='CANCELLED' WHERE id=?",cancelled);
+        var all=workbench.list(scope(),from,to,"all","ALL",null,1,20);
+        assertThat(all.items()).extracting(row->row.visitResult()).containsExactly("CANCELLED","COMMUNICATED","VISITED");
+        assertThat(all.summary().totalVisitCount()).isEqualTo(2);
+        assertThat(all.summary().effectiveVisitCount()).isZero();
+        assertThat(all.summary().firstVisitCount()).isOne();
+        assertThat(workbench.list(scope(),from,to,"all","RESULT_VISITED",null,1,20).items())
+                .extracting(row->row.reviewReason()).containsExactly("RECORDING_TOO_SHORT");
+        assertThat(workbench.list(scope(),from,to,"all","RESULT_COMMUNICATED",null,1,20).items())
+                .extracting(row->row.status()).containsExactly("ERROR");
     }
     @Test void completedVisitsDisplayVisitedCommunicatedOrEffectiveWhileCountsStayObjective() {
         String store=store();
@@ -165,6 +189,7 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(workbench.list(scope(),from,to,"all","COMMUNICATED",null,1,20).items().getFirst().id()).isEqualTo(Long.toString(contacted));
         var all=workbench.list(scope(),from,to,"all","ALL",null,1,20);
         assertThat(all.items()).extracting(row->row.status()).containsExactly("EFFECTIVE","COMMUNICATED","VISITED");
+        assertThat(all.items()).extracting(row->row.visitResult()).containsExactly("EFFECTIVE","COMMUNICATED","VISITED");
         assertThat(all.summary().totalVisitCount()).isEqualTo(3);
         assertThat(all.summary().effectiveVisitCount()).isEqualTo(1);
         var team=new FieldworkSourceQuery(new org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate(fixture.jdbc));
