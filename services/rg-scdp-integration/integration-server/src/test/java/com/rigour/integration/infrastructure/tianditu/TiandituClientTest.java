@@ -65,6 +65,10 @@ class TiandituClientTest {
         rows.add(place(109,"南门烤鱼",""));
         rows.add(place(110,"南门仓社区北门","120200"));
         rows.add(place(111,"大学南门店","130100"));
+        rows.add(place(112,"南门仓社区地下停车场",""));
+        rows.add(place(113,"南门仓社区卫生服务站",""));
+        rows.add(place(114,"南门涮肉(停车场店)","110101"));
+        rows.add(place(115,"南门社区便利店",""));
         server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
                 .contains("\"keyWord\":\"南门\"","\"queryType\":12","156110000","\"count\":150","\"start\":0")
                 .doesNotContain("涮肉","mapBound","pointLonlat"))
@@ -72,7 +76,8 @@ class TiandituClientTest {
                     {"status":{"infocode":1000},"count":285658,"pois":[%s]}
                     """.formatted(String.join(",",rows)),MediaType.APPLICATION_JSON));
         var hits = client.search("南门","110000",null,null,null);
-        assertThat(hits).extracting(p->p.name()).containsExactly("南门理发","南门涮肉(天坛南门店)","南门烤鱼","宏源南门涮肉","大学南门店");
+        assertThat(hits).extracting(p->p.name()).containsExactly("南门理发","南门涮肉(天坛南门店)","南门烤鱼",
+                "南门涮肉(停车场店)","南门社区便利店","宏源南门涮肉","大学南门店");
         assertThat(hits).allMatch(p->p.tiandituTypeCode()==null && p.typeCode()==null);
         assertThat(meters.get("rigour.tianditu.requests").tag("event","sent").counter().count()).isEqualTo(1);
         server.verify();
@@ -164,6 +169,76 @@ class TiandituClientTest {
         var hits=client.search("南门涮肉","110000",origin.longitude(),origin.latitude(),3000);
         assertThat(hits).hasSize(21);
         assertThat(hits.getLast().areaCode()).isEqualTo("110105");
+        server.verify();
+    }
+    private final class SearchClock extends Clock {
+        Instant now=clock.instant();
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return Clock.fixed(now,zone); }
+        @Override public Instant instant() { return now; }
+        void advance(int seconds) { now=now.plusSeconds(seconds); }
+    }
+    @Test void isolatedSearchTimeoutLeavesNextRequestAvailableButRepeatedTimeoutsPauseSearch() {
+        var time=new SearchClock();
+        var api=new TiandituClient(builder.build(),new ObjectMapper(),meters,"test",true,2,5,time);
+        server.expect(req->{}).andRespond(withException(new java.net.SocketTimeoutException("private-url")));
+        server.expect(req->{}).andRespond(withSuccess(SAMPLE,MediaType.APPLICATION_JSON));
+        server.expect(req->{}).andRespond(withException(new java.net.SocketTimeoutException()));
+        server.expect(req->{}).andRespond(withException(new java.net.SocketTimeoutException()));
+        server.expect(req->{}).andRespond(withSuccess(SAMPLE,MediaType.APPLICATION_JSON));
+        assertThatThrownBy(()->api.search("南门","110000",null,null,null))
+                .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.CONNECTION))
+                .hasMessageNotContaining("private-url");
+        // 一次失败仍占用 QPS 和当日预算，不在接入层内自行重试。
+        assertThatThrownBy(()->api.search("南门","",lng,lat,1000))
+                .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.LIMIT));
+        time.advance(1);
+        assertThat(api.search("饭店","",lng,lat,1000)).hasSize(1);
+        for(int i=0;i<3;i++){
+            time.advance(1);
+            assertThatThrownBy(()->api.search("南门","110000",null,null,null))
+                    .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.CONNECTION));
+        }
+        assertThat(meters.get("rigour.tianditu.requests").tag("event","blocked").counter().count()).isEqualTo(1);
+        time.advance(10);
+        assertThat(api.search("南门涮肉","",lng,lat,3000)).hasSize(1);
+        time.advance(1);
+        assertThatThrownBy(()->api.search("饭店","",lng,lat,1000))
+                .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.LIMIT));
+        server.verify();
+    }
+    @Test void providerRateLimitStillBlocksImmediatelyForOneMinute() {
+        var time=new SearchClock();
+        var api=new TiandituClient(builder.build(),new ObjectMapper(),meters,"test",true,2,3,time);
+        server.expect(req->{}).andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
+        server.expect(req->{}).andRespond(withSuccess(SAMPLE,MediaType.APPLICATION_JSON));
+        for(int i=0;i<2;i++){
+            assertThatThrownBy(()->api.search("店","110000",null,null,null))
+                    .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.LIMIT));
+            time.advance(30);
+        }
+        assertThat(api.search("店","110000",null,null,null)).hasSize(1);
+        server.verify();
+    }
+    @Test void separatedTimeoutsDoNotTripSearchAndReverseStillHasItsOwnCooldown() {
+        var time=new SearchClock();
+        var api=new TiandituClient(builder.build(),new ObjectMapper(),meters,"test",true,2,4,time);
+        for(int i=0;i<3;i++) server.expect(req->{}).andRespond(withException(new java.net.SocketTimeoutException()));
+        server.expect(req->{}).andRespond(withSuccess("""
+                {"status":{"infocode":1000},"count":"1","pois":[%s]}
+                """.formatted(place(1,"南门仓社区地下停车场","")),MediaType.APPLICATION_JSON));
+        for(int i=0;i<2;i++) {
+            assertThatThrownBy(()->api.reverse(lng,lat,"GCJ02"))
+                    .isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.CONNECTION));
+            time.advance(1);
+        }
+        assertThat(meters.get("rigour.tianditu.requests").tag("endpoint","reverse").tag("event","blocked")
+                .counter().count()).isEqualTo(1);
+        assertThatThrownBy(()->api.search("南门","110000",null,null,null)).isInstanceOf(Unavailable.class);
+        time.advance(11);
+        assertThatThrownBy(()->api.search("南门","110000",null,null,null)).isInstanceOf(Unavailable.class);
+        time.advance(1);
+        assertThat(api.search("南门仓社区地下停车场","110000",null,null,null)).hasSize(1);
         server.verify();
     }
     @Test void accessDenialOpensCircuitAndNeverEchoesResponse() {

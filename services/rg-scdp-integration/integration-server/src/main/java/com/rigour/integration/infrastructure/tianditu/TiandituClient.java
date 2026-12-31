@@ -48,8 +48,9 @@ public class TiandituClient implements StoreMapBackup {
             "中餐馆", "西餐厅", "快餐店", "火锅店", "咖啡店", "便利店", "餐饮服务");
     // 仅处理单独的方位门短词，不改写店名，也不影响“南门涮肉”“东门店”等完整查询。
     private static final Pattern GATE_WORD = Pattern.compile("(?:[东西南北]|[东西][南北])门");
-    private static final Pattern ENTRANCE_OR_STOP = Pattern.compile(
-            "(?:[东西南北]门(?:[（(]?(?:入口|出口|人行门|车行门))?|公交(?:车)?站|地铁站|出入口|进站口|出站口)[）)]?$");
+    private static final Pattern GATE_LANDMARK_SUFFIX = Pattern.compile(
+            "(?:[东西南北]门(?:[（(]?(?:入口|出口|人行门|车行门))?|公交(?:车)?站|地铁站|出入口|进站口|出站口"
+                    + "|停车场|停车库|社区卫生服务(?:中心|站))[）)]?$");
     // 天地图的住宅、广场、景点、行政机构、道路、社区和楼门牌，分类仅用于排除非门店地标。
     private static final Set<String> LANDMARKS = Set.of(
             "120200", "180306", "180400", "190100", "190106", "190107", "230105", "230230", "260115", "260304");
@@ -156,7 +157,7 @@ public class TiandituClient implements StoreMapBackup {
                 // 天地图类型码不是高德行业字典编码，不可直接映射为 POI_<typeCode>。
                 String category = text(row, "typeCode");
                 if (gate && (!name.contains(term) || LANDMARKS.contains(category)
-                        || (!name.equals(term) && ENTRANCE_OR_STOP.matcher(name).find()))) continue;
+                        || (!name.equals(term) && GATE_LANDMARK_SUFFIX.matcher(name).find()))) continue;
                 result.add(new Poi(id, name, address, null, null, code,
                         gcj.longitude(), gcj.latitude(), "TIANDITU", null,
                         longitude != null && category.matches("[0-9]{6}") ? category : null));
@@ -246,7 +247,7 @@ public class TiandituClient implements StoreMapBackup {
             int status = search ? root.path("status").path("infocode").asInt(-1) : root.path("status").asInt(-1);
             if (status != (search ? 1000 : 0))
                 throw guard.failed(Failure.UNAVAILABLE, root.path("code").asInt(status));
-            guard.count("success");
+            guard.succeeded();
             return root;
         } catch (Unavailable error) {
             throw error;
@@ -263,7 +264,7 @@ public class TiandituClient implements StoreMapBackup {
     /** 关键词和周边共享单实例外发上限。不排队、不定时探测，下一次真实请求才会恢复。 */
     private final class Guard {
         final String operation;
-        long day = Long.MIN_VALUE, used, blockedUntil, next;
+        long day = Long.MIN_VALUE, used, blockedUntil, next, connectionFailureUntil;
         Failure reason = Failure.UNAVAILABLE;
         Guard(String operation) { this.operation = operation; }
         void count(String event) {
@@ -281,11 +282,21 @@ public class TiandituClient implements StoreMapBackup {
             next = now + Math.ceilDiv(1000, qps);
             count("sent");
         }
+        synchronized void succeeded() {
+            connectionFailureUntil = 0;
+            count("success");
+        }
         synchronized Unavailable failed(Failure failure, int code) {
             count("failure");
+            long now = clock.millis();
             long seconds = failure == Failure.ACCESS ? 900 : failure == Failure.LIMIT ? 60 : 10;
-            long until = clock.millis() + seconds * 1000;
-            if (until > blockedUntil) { blockedUntil = until; reason = failure; }
+            // 单次连接抖动只影响当前查店。10 秒内连续两次才暂停，不额外重试，不绕过预算或限速。
+            if (this == searches && failure == Failure.CONNECTION && now >= connectionFailureUntil && now >= blockedUntil) {
+                connectionFailureUntil = now + 10_000;
+                seconds = 0;
+            }
+            long until = now + seconds * 1000;
+            if (seconds > 0 && until > blockedUntil) { blockedUntil = until; reason = failure; }
             log.warn("天地图请求失败 requestId={} endpoint={} reason={} code={} cooldownSeconds={}",
                     RequestContext.getRequestId(), operation, failure, code, seconds);
             return new Unavailable(failure);
