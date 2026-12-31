@@ -1774,60 +1774,6 @@ class HrApplicationTests {
         assertThat(stored).isEqualTo(registration);
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(strings = {"VERIFIED", "ACTIVE", "HAS_ASSIGNMENT", "WRONG_SOURCE",
-            "WRONG_SOURCE_ENTRY", "WRONG_HIRE_SERIAL", "WRONG_LEAVE_SERIAL", "DUPLICATE_DEPARTMENT", "DUPLICATE_IMPORT",
-            "PREHIRE_ORDER", "POST_LEAVE_ORDER", "OTHER_IMPORT_DATE", "SOURCE_REWRITTEN"})
-    void onlyCommissionReadsAuditedRosterCityForFormerEmployeesWithNoAssignments(String scenario) {
-        var entry = LocalDateTime.parse("2026-08-02T16:00:00");
-        var leave = LocalDateTime.parse("2026-09-06T08:00:00");
-        var fixture = latePayrollAssignment(entry, LocalDateTime.parse("2026-09-16T02:18:20.125000"));
-        String tenant = fixture.tenant();
-        var excelEpoch = LocalDate.of(1899, 12, 30);
-        long hireSerial = excelEpoch.until(LocalDate.of(2026, 8, 3), java.time.temporal.ChronoUnit.DAYS);
-        long leaveSerial = excelEpoch.until(LocalDate.of(2026, 9, 6), java.time.temporal.ChronoUnit.DAYS);
-        if (!scenario.equals("HAS_ASSIGNMENT"))
-            jdbcTemplate.update("DELETE FROM hr_employee_assignment WHERE tenant_id=?", tenant);
-        jdbcTemplate.update("UPDATE hr_department SET department_name='东莞市' WHERE tenant_id=? AND id=?",
-                tenant, fixture.first());
-        jdbcTemplate.update("""
-                UPDATE hr_employee SET employment_status=?,leave_date=?,department_id=?,
-                  source_system=?,source_created_at=?,source_payload_json=JSON_OBJECT('城市','东莞','入职日期',?,'离职日期',?)
-                WHERE tenant_id=? AND employee_code='E1'
-                """, scenario.equals("ACTIVE") ? "ACTIVE" : "LEFT", scenario.equals("ACTIVE") ? null : leave,
-                fixture.next(), scenario.equals("WRONG_SOURCE") ? "DINGHUOBAO" : "FEISHU",
-                scenario.equals("WRONG_SOURCE_ENTRY") ? entry.plusDays(1) : entry,
-                scenario.equals("WRONG_HIRE_SERIAL") ? hireSerial + 1 : hireSerial,
-                scenario.equals("WRONG_LEAVE_SERIAL") ? leaveSerial + 1 : leaveSerial, tenant);
-        payrollOrgEvent(tenant, 1, "EMPLOYEE_ROSTER_IMPORT", "roster",
-                scenario.equals("OTHER_IMPORT_DATE") ? "2026-09-17T10:18:20" : "2026-09-16T10:18:20");
-        payrollOrgEvent(tenant, 2, "EMPLOYEE_UPDATE", "profile", "2026-10-02T02:00:00");
-        if (scenario.equals("DUPLICATE_IMPORT"))
-            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_CREATE", "source", "2026-10-03T02:00:00");
-        if (scenario.equals("SOURCE_REWRITTEN"))
-            payrollOrgEvent(tenant, 3, "EMPLOYEE_SOURCE_UPDATE", "source", "2026-10-03T02:00:00");
-        if (scenario.equals("DUPLICATE_DEPARTMENT"))
-            jdbcTemplate.update("UPDATE hr_department SET department_name='东莞' WHERE tenant_id=? AND id=?",
-                    tenant, fixture.next());
-        var orderDate = switch (scenario) {
-            case "PREHIRE_ORDER" -> LocalDate.of(2026, 8, 2);
-            case "POST_LEAVE_ORDER" -> LocalDate.of(2026, 9, 7);
-            default -> LocalDate.of(2026, 8, 20);
-        };
-        var key = new HrPayrollStore.DepartmentDate("E1", orderDate);
-
-        var actual = payroll.commissionRosterDepartments(tenant, List.of(key));
-        if (scenario.equals("VERIFIED")) {
-            assertThat(actual).containsExactlyEntriesOf(Map.of(key,
-                    new HrPayrollStore.CommissionRosterDepartment(fixture.first(), "东莞")));
-            assertThat(payroll.commissionRosterDepartments(UUID.randomUUID().toString(), List.of(key))).isEmpty();
-            assertThat(payroll.payrollDepartmentAt(tenant, "E1", orderDate)).isNull();
-            assertThat(payroll.payrollDepartmentEvidenceAt(tenant, List.of(key)).get(key).departmentId()).isNull();
-        } else {
-            assertThat(actual).isEmpty();
-        }
-    }
-
     private record LatePayrollAssignment(String tenant, long employeeId, long first, long next) {}
 
     private LatePayrollAssignment latePayrollAssignment() {

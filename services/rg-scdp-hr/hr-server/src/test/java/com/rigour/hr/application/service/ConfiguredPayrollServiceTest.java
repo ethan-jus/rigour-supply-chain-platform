@@ -682,6 +682,9 @@ class ConfiguredPayrollServiceTest {
                 new com.rigour.erp.api.v1.model.ErpPayrollCategoryView(10L, null, "方便面", 0)));
         service.setSettlementAttribution(new PayrollSettlementAttribution(source, payroll, month.toString()));
         var paid = settlement("tail", "B", "已冻结回款人", "COMPLETE");
+        var payerDate = new HrPayrollStore.DepartmentDate("B", paid.fullyPaidDate());
+        when(payroll.payrollDepartmentEvidenceAt("t", Set.of(payerDate)))
+                .thenReturn(Map.of(payerDate, new HrPayrollStore.DepartmentEvidence(1L, 1, false)));
         when(source.payrollSettlements("t", "B", month.atDay(1), month.atEndOfMonth()))
                 .thenReturn(List.of(paid));
         var amount = new BigDecimal("10000");

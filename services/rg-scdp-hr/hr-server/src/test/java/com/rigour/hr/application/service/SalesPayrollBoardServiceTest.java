@@ -227,6 +227,46 @@ class SalesPayrollBoardServiceTest {
         assertThat(projection.getLast().settled()).isEqualByComparingTo("1200");
     }
 
+    @Test
+    void unchangedReceiptDoesNotValidateAnUnconfirmedOriginalSellerStandard() {
+        var tenant = UUID.randomUUID();
+        var user = UUID.randomUUID();
+        var read = "hr:payroll:read";
+        TestAuthorizationContext.set(new CallerIdentity(
+                "TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of(read)));
+        var month = YearMonth.of(2026, 10);
+        var source = mock(HrPayrollSource.class);
+        var store = mock(HrPayrollStore.class);
+        var service = new SalesPayrollBoardService(store, source, mock(SupplyAuthorizationClient.class),
+                mock(SalesStatementPublications.class), mock(HrAttendanceStore.class),
+                new PayrollSettlementAttribution(source, store, ""));
+        var row = saved("B", "READY", "10000");
+        var line = mock(PayrollCommissionDetailView.class);
+        var trace = mock(PayrollCommissionTraceView.class);
+        var diagnostic = mock(PayrollCommissionDiagnosticView.class);
+        when(line.recipientRoleCode()).thenReturn("SALES");
+        when(line.trace()).thenReturn(trace);
+        when(trace.diagnostic()).thenReturn(diagnostic);
+        when(diagnostic.closingPayerCode()).thenReturn("B");
+        when(diagnostic.departmentSource()).thenReturn("PAID_DATE_ASSIGNMENT");
+        when(row.calculation().details()).thenReturn(List.of(line));
+        var closing = new OrderPayrollSettlementView("1", "SO-1", "A", "P-2", "RC-2", "B", "乙", "MANUAL",
+                month.atDay(4), month.atDay(3), new BigDecimal("10000"), BigDecimal.ZERO, "COMPLETE", List.of());
+        when(store.monthRecords(tenant.toString(), month.toString(), read)).thenReturn(List.of(row));
+        when(source.payrollSettlements(tenant.toString(), "B", month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(List.of(closing));
+        var old = service.team(month.toString()).employees().getFirst();
+        assertThat(old.issues()).containsExactly(PayrollPerformanceReportFacts.PREVIOUS_COMMISSION);
+        assertThat(old.commission()).isNull();
+        assertThat(old.net()).isNull();
+        assertThat(old.basis()).isEqualByComparingTo("10000");
+        when(row.statusCode()).thenReturn("CONFIRMED");
+        assertThat(PayrollPerformanceReportFacts.previousCommission(row)).isFalse();
+        when(row.statusCode()).thenReturn("READY");
+        when(diagnostic.departmentSource()).thenReturn("CLOSING_PAYER_ASSIGNMENT");
+        assertThat(service.team(month.toString()).employees().getFirst().commission()).isEqualByComparingTo("90");
+    }
+
     private static PayrollDetailView saved(String code, String status, String share) {
         var row = mock(PayrollDetailView.class);
         var calculation = mock(PayrollCalculationView.class);

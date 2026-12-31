@@ -72,8 +72,7 @@ public final class HrPayrollCommissionReviewService {
                     evidenceLines.put(collector, combined);
                 });
             }
-            var settledSales = sales.values().stream().flatMap(result -> result.lines().stream()).toList();
-            var evidence = commission.exportEvidence(tenant, month, evidenceLines, assignments, settledSales);
+            var evidence = commission.exportEvidence(tenant, month, evidenceLines, assignments, byPaymentOwner);
             for (var row : batch) {
                 String code = row.employeeCode();
                 var computed = commission.calculate(tenant, employees.get(code), month,

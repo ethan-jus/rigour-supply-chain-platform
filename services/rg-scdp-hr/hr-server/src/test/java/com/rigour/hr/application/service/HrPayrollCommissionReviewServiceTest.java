@@ -192,7 +192,7 @@ class HrPayrollCommissionReviewServiceTest {
         assertThat(new tools.jackson.databind.json.JsonMapper().valueToTree(attributed).has("orderIssues")).isFalse();
     }
 
-    @Test void verifiedCollectionIsPreservedWhenOriginalSellerStillNeedsReview() {
+    @Test void verifiedClosingPayerDoesNotRequireAnOriginalSeller() {
         var payroll = mock(HrPayrollStore.class);
         var source = mock(HrPayrollSource.class);
         var month = YearMonth.of(2026, 11);
@@ -210,10 +210,11 @@ class HrPayrollCommissionReviewServiceTest {
             assertThat(receipt.paymentOwnerCode()).isEqualTo("E2");
             assertThat(receipt.amount()).isEqualByComparingTo(amount);
         });
-        assertThat(commission.lines()).isEmpty();
-        assertThat(commission.orderIssues()).singleElement().satisfies(issue -> {
-            assertThat(issue.diagnostic().issueCode()).isEqualTo("ORIGINAL_SALE_UNVERIFIED");
-            assertThat(issue.diagnostic().closingPayerCode()).isEqualTo("E2");
+        assertThat(commission.lines()).singleElement().satisfies(line -> {
+            assertThat(line.employeeCode()).isNull();
+            assertThat(line.fullyPaidDate()).isEqualTo(month.atDay(18));
         });
+        assertThat(commission.orderIssues()).isEmpty();
+        assertThat(commission.issues()).isEmpty();
     }
 }

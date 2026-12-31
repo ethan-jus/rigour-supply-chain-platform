@@ -305,6 +305,7 @@ public final class HrPayrollPerformanceExportService {
             Map<String, String> cityNames) {
         var month = YearMonth.parse(row.month());
         var issues = new LinkedHashSet<String>();
+        if (PayrollPerformanceReportFacts.previousCommission(row)) issues.add(PayrollPerformanceReportFacts.PREVIOUS_COMMISSION);
         var buckets = new LinkedHashMap<String, Amounts>();
         for (String code : List.of("NOODLES", "ACCESSORIES", "CLOTH", "OTHER")) buckets.put(code, new Amounts());
         var cloth = new LinkedHashMap<String, BigDecimal>();

@@ -259,6 +259,8 @@ public class SalesPayrollBoardService {
         boolean locked = row != null && LOCKED.contains(row.statusCode());
         var orders = new LinkedHashMap<String, Order>();
         var issues = new LinkedHashSet<String>();
+        boolean previousCommission = settlement != null && PayrollPerformanceReportFacts.previousCommission(row);
+        if (previousCommission) issues.add(PayrollPerformanceReportFacts.PREVIOUS_COMMISSION);
         if (c != null && c.issues() != null) issues.addAll(c.issues());
         var perf = c == null ? null : c.performanceDetail();
         var basisKnown = true;
@@ -363,7 +365,7 @@ public class SalesPayrollBoardService {
                                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                         : null;
         var details =
-                c == null || c.details() == null
+                previousCommission || c == null || c.details() == null
                         ? List.<Commission>of()
                         : c.details().stream()
                                 .map(
@@ -396,15 +398,15 @@ public class SalesPayrollBoardService {
                 locked ? "SNAPSHOT" : settlement == null ? "ORDER" : "SETTLEMENT_PAYMENT",
                 basis,
                 List.copyOf(orders.values()),
-                c == null ? null : c.commission(),
-                c == null ? null : c.heldCommission(),
+                previousCommission || c == null ? null : c.commission(),
+                previousCommission || c == null ? null : c.heldCommission(),
                 c == null ? null : c.baseSalary(),
                 perf == null ? null : perf.processPay(),
                 c == null ? null : c.performance(),
                 c == null ? null : c.allowance(),
                 c == null ? null : c.deduction(),
-                c == null ? null : c.grossPay(),
-                c == null ? null : c.netPay(),
+                previousCommission || c == null ? null : c.grossPay(),
+                previousCommission || c == null ? null : c.netPay(),
                 paid,
                 c == null ? null : c.correctionAmount(),
                 List.copyOf(issues),

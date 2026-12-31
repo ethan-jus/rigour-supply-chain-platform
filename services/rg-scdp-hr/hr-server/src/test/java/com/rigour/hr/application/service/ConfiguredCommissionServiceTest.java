@@ -142,7 +142,7 @@ class ConfiguredCommissionServiceTest {
         assertThat(both.released()).isEqualByComparingTo("50");
         assertThat(both.details()).extracting(PayrollCommissionDetailView::recipientRoleCode)
                 .containsExactly("SALES", "CITY_MANAGER");
-        verify(store, never()).payrollDepartmentAt("t", "B", sold.fullyPaidDate());
+        verify(store).payrollDepartmentEvidenceAt("t", Set.of(new DepartmentDate("B", sold.fullyPaidDate())));
 
         when(store.releasedForCalculation("t", "B", month.toString())).thenReturn(Set.of(sold.lineId() + "|SALES"));
         var locked = service.calculate("t", manager, month, scheme, List.of(scheme), List.of(sold),
