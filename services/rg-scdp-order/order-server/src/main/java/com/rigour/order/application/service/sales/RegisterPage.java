@@ -15,6 +15,7 @@ public enum RegisterPage {
     public record ExportKey(long id, long orderId) {}
 
     public static final class Snapshot {
+        final RegisterDepartments.Tree departments = new RegisterDepartments.Tree();
         private java.util.List<ExportKey> keys;
         private final java.util.Map<String, java.util.Map<Long, Settlement>> settlements = new java.util.HashMap<>();
 
