@@ -166,9 +166,13 @@ class JdbcStoreReminderStoreTest {
         visit(other,T.minus(5,DAYS));
         f.jdbc.update("UPDATE crm_store_ownership SET hold_reason='SOURCE_UNAVAILABLE' WHERE tenant_id=? AND id=?",f.tenant,ownership(other));
         assertThat(summary(T).noOrder()).isZero();
-        order(other,Instant.parse("2025-12-31T15:59:59.999999Z"));
-        assertThat(summary(T).revisit()).isZero();
         order(other,Instant.parse("2025-12-31T16:00:00Z"));
+        assertThat(summary(T).revisit()).isZero(); // a later completed visit already exists
+        String prior=mine("接手已成交门店");
+        f.jdbc.update("UPDATE crm_store_ownership SET acquire_type='TRANSFER' WHERE tenant_id=? AND id=?",f.tenant,ownership(prior));
+        order(prior,Instant.parse("2025-12-31T15:59:59.999999Z"));
+        assertThat(summary(T).revisit()).isZero();
+        order(prior,Instant.parse("2025-12-31T16:00:00Z"));
         assertThat(summary(T).revisit()).isOne();
     }
     @Test void privateScopeSurvivesNationalGrantAndChangingOwnershipBlocksStaleWriteAndReplay(){
@@ -186,7 +190,7 @@ class JdbcStoreReminderStoreTest {
         assertThatThrownBy(()->save(mine,new RecordContact(cmd.requestId(),"42",cmd.kind(),cmd.baseAt(),"PHONE","确认")))
                 .isInstanceOf(StateConflictException.class);
         save(mine,cmd);
-        f.jdbc.update("UPDATE crm_store_ownership SET ended_at=? WHERE tenant_id=? AND id=?",Timestamp.from(T),f.tenant,item.ownershipId());
+        f.jdbc.update("UPDATE crm_store_ownership SET ended_at=?,end_reason='TRANSFER' WHERE tenant_id=? AND id=?",Timestamp.from(T),f.tenant,item.ownershipId());
         assertThat(page(HISTORY).items()).isEmpty();
         assertThatThrownBy(()->save(mine,cmd)).isInstanceOf(StateConflictException.class);
     }
