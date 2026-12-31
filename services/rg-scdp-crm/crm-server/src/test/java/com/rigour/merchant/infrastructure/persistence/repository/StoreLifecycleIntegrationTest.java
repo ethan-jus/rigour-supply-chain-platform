@@ -253,6 +253,60 @@ class StoreLifecycleIntegrationTest {
         assertThat(lifecycle.current(tenant,store).deadline()).isEqualTo(t.plusSeconds(86400));
         assertThat(source.orders(lifecycle.current(tenant,store),t.plusSeconds(4400)).orders()).isEmpty();
     }
+    @Test void linkedOrdersDriveListWithoutChangingOwnershipOrNativeProtection() {
+        String id=UUID.randomUUID().toString();
+        db.update("""
+                INSERT INTO crm_source_store_link(tenant_id,id,connector_id,source_system,binding_id,source_object_id,
+                  source_code,customer_id,customer_code,historical_codes,store_id,branch_key,run_id,match_source_id,
+                  evidence_version,effective_from,effective_to,status,revision,approved_by,approved_at,approval_reason)
+                VALUES(?,?,UUID_TO_BIN(UUID()),'DINGHUOBAO',UUID_TO_BIN(UUID()),'0017','D-18',12,'C-11',
+                  JSON_ARRAY(),?,'',UUID(),NULL,REPEAT('a',64),0,253402300799999,'ACTIVE',1,UUID(),NOW(),'测试')
+                """,tenant,id,store);
+        var before=lifecycle.current(tenant,store);
+        var snapshot=new JdbcLinkedOrderDates(db,lifecycle);
+        var reader=mock(SourceLinkStore.Orders.class);
+        var sync=new com.rigour.merchant.application.service.LinkedOrderRefresh(reader,snapshot,Clock.fixed(t,ZoneOffset.UTC));
+        var first=t.minusSeconds(100000);
+        var last=t.plusSeconds(100);
+        var link=new com.rigour.merchant.api.v1.model.SourceLink.OrderDates(id,store,first,last);
+        when(reader.orderDates(tenant)).thenReturn(
+                new com.rigour.merchant.api.v1.model.SourceLink.OrderSnapshot(tenant,List.of(link)));
+        assertThat(snapshot.tenants()).contains(tenant);
+        assertThat(transaction(()->sync.refresh(tenant))).isOne();
+        assertThat(transaction(()->sync.refresh(tenant))).isZero();
+        assertThat(lifecycle.current(tenant,store)).isEqualTo(before);
+        var admin=scope("crm:store:manage","1");
+        var detail=pool.detail(admin,store);
+        assertThat(detail.cooperationStatus()).isEqualTo("COOPERATED");
+        assertThat(detail.firstCooperatedAt()).isEqualTo(first);
+        assertThat(detail.lastOrderAt()).isEqualTo(last);
+        var list=new Query("COOPERATED",null,null,null,null,null,null,null,null,null,null,20);
+        assertThat(pool.list(scope("crm:pool:cooperated-read","1"),list,Set.of(),Map.of()).items())
+                .extracting(Row::id).containsExactly(store);
+        assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_store_order_fact WHERE tenant_id=?",Integer.class,tenant)).isZero();
+        // 本轮真实成交可以延长保护，归店历史与其共存。撤回历史后只保留本轮。
+        transaction(()->{source().acceptOrder(orderResult(1,"SUBMITTED",false),t.plusSeconds(4000));return null;});
+        var current=lifecycle.current(tenant,store);
+        assertThat(current.deadline()).isEqualTo(t.plusSeconds(3600+60*86400));
+        assertThat(pool.detail(admin,store).firstCooperatedAt()).isEqualTo(first);
+        var stale=snapshot.links(tenant);
+        db.update("UPDATE crm_source_store_link SET status='REVOKED' WHERE tenant_id=? AND id=?",tenant,id);
+        assertThatThrownBy(()->transaction(()->{
+            snapshot.apply(tenant,List.of(new LinkedOrderDates.Change(store,stale,new LinkedOrderDates.Range(null,null))),t);
+            return null;
+        })).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(()->sync.refresh(tenant)).isInstanceOf(IllegalStateException.class);
+        when(reader.orderDates(tenant)).thenReturn(
+                new com.rigour.merchant.api.v1.model.SourceLink.OrderSnapshot(tenant,List.of()));
+        assertThat(transaction(()->sync.refresh(tenant))).isOne();
+        assertThat(lifecycle.current(tenant,store)).isEqualTo(current);
+        assertThat(pool.detail(admin,store).firstCooperatedAt()).isEqualTo(t.plusSeconds(3600));
+        transaction(()->{source().acceptOrder(orderResult(2,"CANCELLED",false),t.plusSeconds(4100));return null;});
+        assertThat(pool.detail(admin,store).cooperationStatus()).isEqualTo("NEVER");
+        assertThat(pool.detail(admin,store).lastOrderAt()).isNull();
+        assertThat(pool.list(scope("crm:pool:cooperated-read","1"),list,Set.of(),Map.of()).items()).isEmpty();
+    }
+
     @Test void priorOwnerResultUpdatesPublicHistoryWithoutRestoringOwnership(){
         refresh(t.plusSeconds(86400),facts(t,false));
         transaction(()->{source().acceptOrder(orderResult(1,"SUBMITTED",false),t.plusSeconds(86500));return null;});

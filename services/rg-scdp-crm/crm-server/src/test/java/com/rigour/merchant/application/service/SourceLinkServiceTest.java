@@ -59,7 +59,7 @@ class SourceLinkServiceTest {
         assertThat(directory.sources(scope,"10").status()).isEqualTo("CONFIRMED_EMPTY");
         verifyNoInteractions(orders);
         when(links.sources(tenant.toString(),"11",List.of())).thenReturn(
-                List.of(new Entry("订货宝","ABC","OLD",List.of(),"","ACTIVE",0,5000,1L)));
+                List.of(new Entry("订货宝","ABC","OLD",List.of(),"","ACTIVE",0,5000,1L,"12567")));
         assertThat(directory.sources(scope,"11").status()).isEqualTo("CONNECTED");
         verify(orders).linked("11",null);
         verifyNoMoreInteractions(orders);

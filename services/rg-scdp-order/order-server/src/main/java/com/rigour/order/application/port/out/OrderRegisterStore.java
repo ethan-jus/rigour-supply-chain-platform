@@ -76,7 +76,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, Set<String> departmentEmployeeCodes, Map<String, Long> departmentRegionIds, String paymentOwnerEmployeeCode,
-            Instant settledFrom, Instant settledTo, String settlementMethodCode) {
+            Instant settledFrom, Instant settledTo, String settlementMethodCode, Long storeId) {
         public OrderCriteria(
             String orderNo,
             Long customerId,
@@ -97,7 +97,7 @@ public interface OrderRegisterStore {
             String sortBy,
             String sortDirection,
             String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo, Set<String> departmentEmployeeCodes) {
-            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentStatusCode, hasUnpaid, invoiceStatusCode, dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, departmentEmployeeCodes, Map.of(), null, null, null, null);
+            this(orderNo, customerId, customerName, customerCode, regionCode, ownerEmployeeCode, departmentIds, orderDateFrom, orderDateTo, orderStatusCode, paymentStatusCode, hasUnpaid, invoiceStatusCode, dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, departmentEmployeeCodes, Map.of(), null, null, null, null, null);
         }
     }
 

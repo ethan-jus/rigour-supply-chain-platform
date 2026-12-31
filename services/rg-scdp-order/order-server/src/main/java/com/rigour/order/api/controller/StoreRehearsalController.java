@@ -12,6 +12,11 @@ public class StoreRehearsalController {
     private final StoreRehearsalService service;
     public StoreRehearsalController(StoreRehearsalService service) { this.service = service; }
 
+    @GetMapping(SourceLink.LINKED_DATES)
+    public ResponseEntity<SourceLink.OrderSnapshot> orderDates() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.orderDates());
+    }
+
     @GetMapping(SourceLink.HISTORY)
     public ResponseEntity<List<SourceLink.History>> history(
             @RequestParam(required=false) String region, @RequestParam(required=false) String storeId,

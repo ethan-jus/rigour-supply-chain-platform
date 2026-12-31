@@ -43,7 +43,7 @@ class OrderRegisterControllerTest {
         when(access.mode()).thenReturn("ACTIVE");
         try (var ignored = SupplyAuthorizationContext.open(null, AuthorizationContext.requireCurrent(), access)) {
             assertThatThrownBy(() -> controller.exportOrders(null, null, null, null, null, null, null,
-                            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
+                            null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null))
                     .isInstanceOf(AuthorizationDeniedException.class);
             verifyNoInteractions(service);
         }
@@ -56,9 +56,9 @@ class OrderRegisterControllerTest {
                 java.time.Instant.parse("2026-11-30T16:00:00Z"), "退货结清", "RETURN"));
         when(row.orderStatusCode()).thenReturn("SUBMITTED");
         when(row.paymentOwnerNames()).thenReturn(List.of("李四", "王五"));
-        when(service.orders(eq(0),eq(200),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(), any(), any(), any(), any()))
+        when(service.orders(eq(0),eq(200),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(),any(), any(), any(), any(), any(), any()))
                 .thenReturn(new com.rigour.order.api.v1.model.OrderRegisterModels.OrderRegisterPage<>(1,0,200,List.of(row),java.util.Map.of(),null));
-        var response = controller.exportOrders(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null, null, null, null);
+        var response = controller.exportOrders(null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null, null, null, null, null, null);
         assertThat(new String(response.getBody(),StandardCharsets.UTF_8)).contains("结清时间,结清方式,业绩所属月份", "2026-12-01 00:00:00,租户退货,2026-12").contains("租户履约中").contains("回款人").contains("李四、王五").doesNotContain("SUBMITTED");
     }
 

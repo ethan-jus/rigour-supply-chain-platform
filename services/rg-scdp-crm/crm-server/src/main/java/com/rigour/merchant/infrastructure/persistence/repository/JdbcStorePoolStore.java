@@ -98,9 +98,22 @@ public class JdbcStorePoolStore implements StorePoolStore {
         if(value!=null&&!value.isBlank()){sql.append(" AND ").append(field).append("=?");args.add(value);}
     }
     private static Query all() {return new Query("ALL",null,null,null,null,null,null,null,null,null,null,20);}
+    // 历史导入没有写 creation_source。只认首次建档事件中的高德文件批次，不根据当前 POI 猜测。
+    private static final String ORIGIN = """
+            CASE WHEN s.creation_source='UNKNOWN' AND EXISTS (
+                SELECT 1 FROM crm_store_event e
+                WHERE e.tenant_id=s.tenant_id AND e.store_id=s.id AND e.object_id=s.id
+                  AND e.object_type='STORE' AND e.event_type='FILE_IMPORTED' AND e.event_seq=1
+                  AND e.actor_user_id=s.created_by
+                  AND (JSON_UNQUOTE(JSON_EXTRACT(e.after_data,'$.sourceBatch')) REGEXP '^AMAP_(FILE|RECHECK)_[0-9a-f]+$'
+                    OR (JSON_LENGTH(e.after_data,'$.sourceBatches')=1
+                        AND JSON_UNQUOTE(JSON_EXTRACT(e.after_data,'$.sourceBatches[0]')) REGEXP '^AMAP_(FILE|RECHECK)_[0-9a-f]+$'))
+            ) THEN 'AMAP' ELSE s.creation_source END
+            """;
+
     private String select(StoreScope scope) {
         // Employee IDs originate exclusively in IAM, but remain bound in queries below.
-        return "SELECT s.*,current_o.revision AS live_revision,q.current_ownership_id,current_o.hold_reason,current_o.hold_until,q.valid_visit_count,(SELECT COUNT(*) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') total_visit_count,(SELECT MAX(cv.visited_at) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') latest_visit_at,q.pool_type,q.owner_employee_id,q.owner_employee_code,q.cooperation_status,q.customer_tier,q.tier_unrated_reason,"
+        return "SELECT s.*,"+ORIGIN+" AS display_source,current_o.revision AS live_revision,q.current_ownership_id,current_o.hold_reason,current_o.hold_until,q.valid_visit_count,(SELECT COUNT(*) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') total_visit_count,(SELECT MAX(cv.visited_at) FROM crm_visit cv WHERE cv.tenant_id=s.tenant_id AND cv.store_id=s.id AND cv.submitted_at IS NOT NULL AND COALESCE(cv.review_source,'')<>'CANCELLED') latest_visit_at,q.pool_type,q.owner_employee_id,q.owner_employee_code,q.cooperation_status,q.customer_tier,q.tier_unrated_reason,"
                 + activity(scope)+" AS effective_activity,q.phase,q.deadline_at,q.last_visit_at,q.last_order_at,q.first_cooperated_at,q.geo_region_code,q.province_code,q.city_code,q.county_code,q.revision AS summary_revision,"
                 // Only the current ownership's submitted visits affect the sales-facing receipt.
                 + "(SELECT v.visited_at FROM crm_visit v WHERE v.tenant_id=q.tenant_id AND v.ownership_id=q.current_ownership_id AND v.submitted_at IS NOT NULL ORDER BY v.visited_at DESC,v.id DESC LIMIT 1) AS last_submitted_visit_at,"
@@ -466,7 +479,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
                 rs.getString("geo_region_code"),rs.getBigDecimal("longitude"),rs.getBigDecimal("latitude"),rs.getString("coordinate_system"),rs.getString("record_status"),rs.getString("pool_type"),ownerId,ownerName,
                 rs.getString("cooperation_status"),rs.getString("customer_tier"),rs.getString("tier_unrated_reason"),rs.getString("effective_activity"),rs.getString("potential_level"),
                 instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),cooldown,blocked,rs.getLong("summary_revision"),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),rs.getString("business_status"),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"),rs.getLong("total_visit_count"),instant(rs,"latest_visit_at"),
-                rs.getString("revision"),rs.getString("summary_revision"),rs.getString("live_revision"),scope.access().version(),rs.getString("creation_source"));
+                rs.getString("revision"),rs.getString("summary_revision"),rs.getString("live_revision"),scope.access().version(),rs.getString("display_source"));
     }
     private static Instant instant(ResultSet rs,String name)throws SQLException {Timestamp t=rs.getTimestamp(name);return t==null?null:t.toInstant();}
     private void lock(StoreScope scope,String id) {
@@ -951,12 +964,12 @@ public class JdbcStorePoolStore implements StorePoolStore {
         }
         // 只查所选区县、可见、可认领的公海档案。地址、其他人的私海和待审核线索不参与名称匹配。
         return jdbc.query("""
-                SELECT s.id,s.name,s.address,s.creation_source
+                SELECT s.id,s.name,s.address,%s AS creation_source
                 FROM crm_store_master s JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                 WHERE s.tenant_id=? AND s.admin_area_version=? AND s.admin_area_code=?
                   AND s.record_status='ACTIVE' AND s.business_status IN ('OPEN','UNKNOWN') AND q.pool_type='PUBLIC'
                   AND %s ORDER BY s.name,s.address,s.id
-                """.formatted(clauses),(rs,n)->new SearchMatch(rs.getString("name"),rs.getString("address"),
+                """.formatted(ORIGIN,clauses),(rs,n)->new SearchMatch(rs.getString("name"),rs.getString("address"),
                         areaCode,"PUBLIC",rs.getString("id"),null,null,null,rs.getString("creation_source")),args.toArray());
     }
 
@@ -998,7 +1011,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     (SELECT MIN(i.external_id) FROM crm_store_identity i WHERE i.tenant_id=s.tenant_id AND i.store_id=s.id
                       AND i.provider_code='AMAP' AND i.identity_scope='CN' AND i.status_code='ACTIVE') poi,
                     CASE WHEN q.pool_type='PUBLIC' THEN (SELECT MAX(prev.ended_at) FROM crm_store_ownership prev
-                      WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at,s.creation_source,
+                      WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at,%s AS creation_source,
                     s.longitude,s.latitude,s.coordinate_system
                   FROM crm_store_master s LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                   LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id AND o.store_id=q.store_id AND o.ended_at IS NULL
@@ -1009,7 +1022,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
                   FROM crm_store_lead l WHERE l.tenant_id=? AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (%s)
                     AND l.status_code='PENDING_REVIEW' AND %s
                 ) m %s ORDER BY (m.name=?) DESC,(LOCATE(?,m.name)>0) DESC,m.released_at DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
-                """.formatted(areas, nameMatch, areas, pendingMatch, recent ? "WHERE m.pool_type='PUBLIC' AND m.released_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND m.record_status='ACTIVE' AND m.business_status IN ('OPEN','UNKNOWN')" : "");
+                """.formatted(ORIGIN, areas, nameMatch, areas, pendingMatch, recent ? "WHERE m.pool_type='PUBLIC' AND m.released_at>=UTC_TIMESTAMP(6)-INTERVAL 7 DAY AND m.record_status='ACTIVE' AND m.business_status IN ('OPEN','UNKNOWN')" : "");
         var access = scope.access();
         return jdbc.query(sql,(rs,n) -> {
             String pool = rs.getString("pool_type");
@@ -1071,7 +1084,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
             String keys=mapKeys(scope,poi,args);
             Collections.addAll(args,tenant,poi.provider(),poi.id(),tenant);
             selects.add("""
-                    SELECT ? candidate_index,s.id,s.admin_area_code,s.admin_area_version,s.record_status,s.business_status,s.creation_source,
+                    SELECT ? candidate_index,s.id,s.admin_area_code,s.admin_area_version,s.record_status,s.business_status,%s AS creation_source,
                            q.pool_type,q.owner_employee_id,q.owner_employee_code,
                            TIMESTAMPDIFF(SECOND,'1970-01-01',o.deadline_at) deadline_seconds,o.hold_reason,
                            EXISTS(SELECT 1 FROM crm_store_identity i WHERE i.tenant_id=s.tenant_id AND i.store_id=s.id
@@ -1085,7 +1098,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                     LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id
                         AND o.store_id=q.store_id AND o.ended_at IS NULL
-                    """.formatted(keys));
+                    """.formatted(ORIGIN,keys));
         }
         var rows=jdbc.queryForList(String.join(" UNION ALL ",selects),args.toArray());
         var result=new ArrayList<IntakeCandidate>();
@@ -1309,9 +1322,9 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     @Override @Transactional(readOnly=true)
     public StoreImpact storeImpact(StoreScope scope,String id) {
-        return impact(scope,archiveDetail(scope,id),null);
+        return impact(scope,archiveDetail(scope,id),null,false);
     }
-    private StoreImpact impact(StoreScope scope,Row row,String originatingLead) {
+    private StoreImpact impact(StoreScope scope,Row row,String originatingLead,boolean removing) {
         var uses=new ArrayList<String>();
         String tenant=scope.access().tenantId(),id=row.id();
         for(var entry:List.of(Map.entry("crm_store_ownership","客户归属"),Map.entry("crm_visit","拜访"),
@@ -1320,6 +1333,10 @@ public class JdbcStorePoolStore implements StorePoolStore {
             long count=jdbc.queryForObject("SELECT COUNT(*) FROM "+entry.getKey()+" WHERE tenant_id=? AND store_id=?",Long.class,tenant,id);
             if(count>0)uses.add(entry.getValue()+" "+count+" 条");
         }
+        // 尚无成交的账号仍会接收后续订单。删除或撤销提报时在门店锁内重读最新关系。
+        if(!jdbc.queryForList("SELECT 1 FROM crm_source_store_link WHERE tenant_id=? AND store_id=?"
+                +" AND status='ACTIVE' LIMIT 1"+(removing?" FOR SHARE":""),Integer.class,tenant,id).isEmpty())
+            uses.add("已关联订货宝客户");
         boolean historical=Boolean.TRUE.equals(jdbc.queryForObject("SELECT historical_cooperation_confirmed FROM crm_store_master WHERE tenant_id=? AND id=?",
                 Boolean.class,tenant,id));
         if(historical || row.lastOrderAt()!=null || row.firstCooperatedAt()!=null || "COOPERATED".equals(row.cooperationStatus()))
@@ -1346,7 +1363,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     private void ensureUnused(StoreScope scope,Row row,String originatingLead) {
         if(!"ACTIVE".equals(row.recordStatus()))throw new StateConflictException("仅正常档案可以删除，请核对当前状态");
-        var uses=impact(scope,row,originatingLead).business();
+        var uses=impact(scope,row,originatingLead,true).business();
         if(!uses.isEmpty())throw new StateConflictException("需要管理员核对关联业务："+String.join("、",uses));
     }
     @Override @Transactional
@@ -1542,9 +1559,9 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     SUM(q.wecom_data_status='COMPLETE') wecom_known,
                     SUM(q.wecom_data_status='COMPLETE' AND q.wecom_active_contact_count>0) wecom_positive,
                     SUM(q.wecom_data_status<>'UNKNOWN') wecom_available,MAX(q.wecom_synced_at) wecom_at,
-                    SUM(q.order_data_status='COMPLETE' AND q.cooperation_status IN ('NEVER','COOPERATED')) cooperation_known,
-                    SUM(q.order_data_status='COMPLETE' AND q.cooperation_status='COOPERATED') cooperation_positive,
-                    SUM(q.order_data_status<>'UNKNOWN') cooperation_available,MAX(q.order_synced_at) cooperation_at
+                    COUNT(*) cooperation_known,
+                    SUM(q.cooperation_status='COOPERATED') cooperation_positive,
+                    COUNT(*) cooperation_available,MAX(q.order_synced_at) cooperation_at
                 """+FROM+" WHERE "+f.sql(), (rs,n)->{
                     long total=rs.getLong("total");
                     var visit=source(rs,"visit",total);

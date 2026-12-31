@@ -202,6 +202,28 @@ class JdbcStorePoolStoreTest {
         assertThat(original.recordStatus()).isEqualTo("ACTIVE");
         assertThat(original.ownerEmployeeId()).isEqualTo("2");
     }
+    @Test void activeAccountPreventsDeletionEvenWithNoOrdersButRevokedAuditDoesNotBlockIt(){
+        String id=create("330105","已归店未成交");
+        var manager=national("crm:store:manage","1");
+        var original=store.detail(manager,id);
+        var removal=correction(original.revision());
+        jdbc.update("""
+                INSERT INTO crm_source_store_link(tenant_id,id,connector_id,source_system,binding_id,source_object_id,
+                  source_code,customer_id,customer_code,historical_codes,store_id,branch_key,run_id,match_source_id,
+                  evidence_version,effective_from,effective_to,status,revision,approved_by,approved_at,approval_reason)
+                VALUES(?,UUID(),UUID_TO_BIN(UUID()),'DINGHUOBAO',UUID_TO_BIN(UUID()),'0017','D-18',12,'C-11',
+                  JSON_ARRAY(),?,'',UUID(),NULL,REPEAT('a',64),0,253402300799999,'ACTIVE',1,UUID(),NOW(),'测试')
+                """,tenant,id);
+        assertThat(store.storeImpact(manager,id).business()).contains("已关联订货宝客户");
+        assertThatThrownBy(()->inTx(()->{store.archive(manager,id,false,removal);return null;}))
+                .isInstanceOf(StateConflictException.class).hasMessageContaining("已关联订货宝客户");
+        assertThat(store.detail(manager,id).recordStatus()).isEqualTo("ACTIVE");
+        jdbc.update("UPDATE crm_source_store_link SET status='REVOKED',revision=revision+1 WHERE tenant_id=? AND store_id=?",tenant,id);
+        assertThat(store.storeImpact(manager,id).business()).isEmpty();
+        inTx(()->{store.archive(manager,id,false,removal);return null;});
+        assertThat(store.detail(national("crm:store:library-read","1"),id).recordStatus()).isEqualTo("DELETED");
+    }
+
     @Test void archiveRestorePreservesIdentityAndRejectsUsedStoresAndStaleRevisions(){
         String id=create("330105","单独删除测试店");
         var manager=national("crm:store:manage","1");

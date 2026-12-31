@@ -18,13 +18,54 @@ CREATE TEMPORARY TABLE approved (
     binding_revision BIGINT NOT NULL, store_id BIGINT UNIQUE NOT NULL, store_revision BIGINT NOT NULL,
     order_count INT NOT NULL, proof VARCHAR(160) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+-- 默认禁止使用已有归店关系的门店。同一实体的其他独立订货账号须逐一复核并显式列出全部原关联。
+CREATE TEMPORARY TABLE reviewed_same_store (
+    store_id BIGINT NOT NULL, customer_id BIGINT PRIMARY KEY, link_id CHAR(36) UNIQUE NOT NULL,
+    binding_hex CHAR(32) UNIQUE NOT NULL, link_revision BIGINT NOT NULL,
+    KEY ix_reviewed_store(store_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 -- APPROVED_ROWS
+-- REVIEWED_SAME_STORE_ROWS
 SET @n=(SELECT COUNT(*) FROM approved);
 SET @orders=(SELECT SUM(order_count) FROM approved);
 INSERT INTO checks_passed VALUES ('input',@n BETWEEN 1 AND 100 AND IS_UUID(@tenant)
     AND IS_UUID(@batch) AND CHAR_LENGTH(@operator) BETWEEN 1 AND 36);
 START TRANSACTION;
--- 核对在用来源、原客户和有效门店版本并锁定。一个来源、客户、店在本批及已核清单中均只能出现一次。
+-- 与生命周期和删除同序，先按主键锁定本批门店，随后才锁既有来源和订单投影。
+SELECT COUNT(*) INTO @locked_stores FROM approved a
+STRAIGHT_JOIN crm_store_master s FORCE INDEX(PRIMARY)
+ ON s.id=a.store_id AND s.tenant_id=@m AND s.revision=a.store_revision AND s.record_status='ACTIVE'
+FOR UPDATE;
+INSERT INTO checks_passed VALUES ('locked stores',@locked_stores=@n);
+-- 只接受同一实体下已确认的旧关联。复核 CRM、订货宝原始 ID、订单投影及版本，不能补写、替换或恢复旧关联。
+SELECT COUNT(*) INTO @reviewed FROM reviewed_same_store r
+JOIN approved a ON a.store_id=r.store_id AND a.customer_id<>r.customer_id AND a.binding_hex<>r.binding_hex
+JOIN crm_source_store_link l ON l.tenant_id=@m AND l.id=r.link_id AND l.store_id=r.store_id
+    AND l.customer_id=r.customer_id AND l.binding_id=UNHEX(r.binding_hex) AND l.revision=r.link_revision
+    AND l.status='ACTIVE' AND l.match_source_id IS NULL AND l.source_system='DINGHUOBAO'
+    AND l.effective_from<=UNIX_TIMESTAMP(NOW(3))*1000 AND l.effective_to>UNIX_TIMESTAMP(NOW(3))*1000
+JOIN rigour_order.order_customer_store_link k ON k.tenant_id=l.tenant_id AND k.link_id=l.id
+    AND k.customer_id=l.customer_id AND k.store_id=l.store_id AND k.batch_id=l.run_id AND k.status='ACTIVE'
+    AND k.effective_from=l.effective_from AND k.effective_to=l.effective_to
+JOIN crm_customer c ON c.tenant_id=@t AND c.id=l.customer_id AND c.deleted=0 AND c.status_code='ACTIVE'
+    AND BINARY c.customer_code=BINARY l.customer_code
+JOIN crm_source_binding b ON b.tenant_id=@b AND b.id=l.binding_id AND b.connector_id=l.connector_id
+    AND b.source_object_type='CUSTOMER' AND b.source_system='DINGHUOBAO' AND b.target_type='PARTY'
+    AND b.target_id=c.party_id AND b.deleted=0 AND b.binding_status='RESOLVED'
+    AND b.source_status IN ('A','T') AND b.source_presence='PRESENT'
+    AND BINARY b.source_object_id=BINARY l.source_object_id AND BINARY b.source_code=BINARY l.source_code
+    AND BINARY b.source_object_id=BINARY COALESCE(b.source_fields_json->>'$.clientGUID',b.source_fields_json->>'$.clientGuid')
+WHERE CHAR_LENGTH(TRIM(a.proof))>=12
+    AND NOT EXISTS (SELECT 1 FROM crm_source_store_link x WHERE x.tenant_id=@m AND x.status='ACTIVE'
+        AND x.id<>l.id AND (x.binding_id=l.binding_id OR x.customer_id=l.customer_id))
+FOR UPDATE;
+INSERT INTO checks_passed SELECT 'reviewed accounts',COUNT(*)=@reviewed FROM reviewed_same_store;
+-- 两端既有同店关联的条数也必须相等。上面已按客户键锁定清单内投影，此处仅核对数量，避免锁住其他店。
+SELECT COUNT(*) INTO @prior_orders FROM approved a JOIN rigour_order.order_customer_store_link k
+  ON k.tenant_id=@m AND k.store_id=a.store_id AND k.status='ACTIVE';
+INSERT INTO checks_passed VALUES ('reviewed projections',@prior_orders=@reviewed);
+-- 新增的来源、客户、门店在本批中均只能出现一次。任何清单以外的存量映射都阻止写入。
+
 SELECT COUNT(*) INTO @matched FROM approved a
 JOIN crm_customer c ON c.tenant_id=@t AND c.id=a.customer_id AND c.deleted=0 AND c.status_code='ACTIVE' AND c.revision=a.customer_revision
 JOIN crm_source_binding b ON b.tenant_id=@b AND b.id=UNHEX(a.binding_hex) AND b.target_id=c.party_id
@@ -45,7 +86,10 @@ WHERE ((q.pool_type='PUBLIC' AND q.owner_employee_id IS NULL AND q.current_owner
         AND x.deleted=0 AND x.source_system='DINGHUOBAO' AND x.source_object_type='CUSTOMER')=1
     AND (SELECT COUNT(*) FROM crm_customer x WHERE x.tenant_id=@t AND x.party_id=c.party_id AND x.deleted=0)=1
     AND NOT EXISTS (SELECT 1 FROM crm_source_store_link l WHERE l.tenant_id=@m AND l.status='ACTIVE'
-        AND (l.binding_id=b.id OR l.customer_id=c.id OR l.store_id=s.id))
+        AND (l.binding_id=b.id OR l.customer_id=c.id
+             OR (l.store_id=s.id AND NOT EXISTS (SELECT 1 FROM reviewed_same_store r
+                 WHERE r.store_id=l.store_id AND r.customer_id=l.customer_id AND r.link_id=l.id
+                   AND r.binding_hex=HEX(l.binding_id) AND r.link_revision=l.revision))))
     AND NOT EXISTS (SELECT 1 FROM rigour_order.order_customer_store_link k WHERE k.tenant_id=@m AND k.customer_id=c.id)
 FOR UPDATE;
 INSERT INTO checks_passed VALUES ('verified identities',@matched=@n);

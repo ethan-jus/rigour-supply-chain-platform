@@ -12,6 +12,7 @@ public interface StoreRehearsal {
                    String employee, boolean department) {}
     record Snapshot(List<Order> orders, List<Payment> payments, Integer unallocatedFunds) {}
 
+    List<OrderDates> orderDates(String tenant);
     List<History> history(String tenant, String region);
     List<History> linked(String tenant, Long storeId, String code);
     Snapshot read(String tenant, Directory directory);

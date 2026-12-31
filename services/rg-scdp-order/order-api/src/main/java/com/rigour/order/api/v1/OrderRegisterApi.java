@@ -53,7 +53,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) Instant settledFrom,
             @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String settlementMethodCode,
-            @RequestParam(required = false) String paymentOwnerEmployeeCode);
+            @RequestParam(required = false) String paymentOwnerEmployeeCode,
+            @RequestParam(required = false) Long storeId);
 
     @GetMapping(BASE_PATH + "/lines")
     ApiResponse<OrderRegisterPage<OrderRegisterLineView>> lines(
@@ -166,7 +167,8 @@ public interface OrderRegisterApi {
             @RequestParam(required = false) Instant settledFrom,
             @RequestParam(required = false) Instant settledTo,
             @RequestParam(required = false) String settlementMethodCode,
-            @RequestParam(required = false) String paymentOwnerEmployeeCode);
+            @RequestParam(required = false) String paymentOwnerEmployeeCode,
+            @RequestParam(required = false) Long storeId);
 
     @GetMapping(value = BASE_PATH + "/lines/export", produces = "text/csv;charset=UTF-8")
     ResponseEntity<byte[]> exportLines(

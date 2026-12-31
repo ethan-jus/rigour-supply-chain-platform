@@ -35,6 +35,16 @@ public class StoreRehearsalService {
         this.evidence = evidence;
     }
 
+    public OrderSnapshot orderDates() {
+        var caller = AuthorizationContext.requireCurrent();
+        var crm = UUID.nameUUIDFromBytes(("service:" + CRM_SERVICE).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (!"SERVICE".equals(caller.principalScope()) || !crm.equals(caller.principalId()) || caller.tenantId() == null)
+            throw new AuthorizationDeniedException(DATES_READ);
+        AuthorizationContext.requirePermission(DATES_READ);
+        String tenant = caller.tenantId().toString();
+        return new OrderSnapshot(tenant, store.orderDates(tenant));
+    }
+
     private String tenant() {
         var caller = AuthorizationContext.requireCurrent();
         if (!"TENANT".equals(caller.principalScope()) || caller.tenantId() == null || caller.userId() == null)

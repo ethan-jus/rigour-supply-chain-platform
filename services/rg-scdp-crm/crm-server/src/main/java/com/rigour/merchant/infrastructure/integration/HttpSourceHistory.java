@@ -13,14 +13,26 @@ import org.springframework.web.util.UriComponentsBuilder;
 @Component
 public class HttpSourceHistory implements SourceLinkStore.Orders {
     private final RestClient http;
+    private final RestClient dates;
     private final TrustedContextSigner signer;
     private final String base;
 
     public HttpSourceHistory(RestClient.Builder builder, TrustedContextSigner signer,
             @Value("${rigour.order.base-url:http://rigour-order-center-service}") String base) {
         http = builder.build();
+        var factory = new org.springframework.http.client.SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(2000);
+        factory.setReadTimeout(5000);
+        dates = builder.clone().requestFactory(factory).build();
         this.signer = signer;
         this.base = base;
+    }
+
+    @Override public SourceLink.OrderSnapshot orderDates(String tenant) {
+        var uri = java.net.URI.create(base.replaceAll("/+$", "") + SourceLink.LINKED_DATES);
+        var headers = OutboundContextHeaders.service(signer, "GET", uri, SourceLink.CRM_SERVICE,
+                tenant, SourceLink.DATES_READ);
+        return dates.get().uri(uri).headers(h -> headers.forEach(h::set)).retrieve().body(SourceLink.OrderSnapshot.class);
     }
 
     public List<SourceLink.History> history(String region) {

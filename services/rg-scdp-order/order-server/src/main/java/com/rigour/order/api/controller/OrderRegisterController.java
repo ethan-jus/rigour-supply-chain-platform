@@ -66,7 +66,7 @@ public class OrderRegisterController implements OrderRegisterApi {
             Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
             Instant settledFrom,
             Instant settledTo,
-            String settlementMethodCode, String paymentOwnerEmployeeCode) {
+            String settlementMethodCode, String paymentOwnerEmployeeCode, Long storeId) {
         return ApiResponse.success(
                 service.orders(
                         begin,
@@ -85,7 +85,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                         paymentStatusCode,
                         hasUnpaid,
                         invoiceStatusCode,
-                        dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, settledFrom, settledTo, settlementMethodCode, paymentOwnerEmployeeCode));
+                        dhbLinked, dhbOrderNo, hasDiscount, sortBy, sortDirection, createdBy, paymentTimeFrom, paymentTimeTo, settledFrom, settledTo, settlementMethodCode, paymentOwnerEmployeeCode, storeId));
     }
 
     @Override
@@ -251,7 +251,7 @@ public class OrderRegisterController implements OrderRegisterApi {
             Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
             Instant settledFrom,
             Instant settledTo,
-            String settlementMethodCode, String paymentOwnerEmployeeCode) {
+            String settlementMethodCode, String paymentOwnerEmployeeCode, Long storeId) {
         requireExport("order:export");
         return RegisterCsv.small(
                 "orders.csv",
@@ -280,7 +280,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                 createdBy,
                                 paymentTimeFrom,
                                 paymentTimeTo, settledFrom, settledTo, settlementMethodCode,
-                                paymentOwnerEmployeeCode));
+                                paymentOwnerEmployeeCode, storeId));
     }
 
     void writeOrders(
@@ -310,7 +310,7 @@ public class OrderRegisterController implements OrderRegisterApi {
             Instant settledFrom,
             Instant settledTo,
             String settlementMethodCode,
-            String paymentOwnerEmployeeCode) {
+            String paymentOwnerEmployeeCode, Long storeId) {
         var settlementLabels = statusLabels("ORDER_SETTLEMENT_METHOD");
         var orderLabels = statusLabels("SALES_ORDER_STATUS");
         var collectionLabels = statusLabels("ORDER_COLLECTION_STATUS");
@@ -351,7 +351,7 @@ public class OrderRegisterController implements OrderRegisterApi {
                                             createdBy,
                                             paymentTimeFrom,
                                             paymentTimeTo, settledFrom, settledTo, settlementMethodCode,
-                                            paymentOwnerEmployeeCode));
+                                            paymentOwnerEmployeeCode, storeId));
             csv.page(
                     page,
                     start,

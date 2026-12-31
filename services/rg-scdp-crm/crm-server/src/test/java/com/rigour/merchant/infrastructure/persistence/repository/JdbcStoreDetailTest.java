@@ -41,6 +41,33 @@ class JdbcStoreDetailTest {
         ReflectionTestUtils.setField(pools,"profileEnabled",true);
         ReflectionTestUtils.setField(pools,"sourcesEnabled",true);
     }
+    @Test void displayOriginRequiresTheCreationEventAndNeverOverridesANewerExplicitOrigin(){
+        var store = JdbcStorePoolStoreTest.store;
+        var read = f.national("crm:store:library-read","1");
+        String target = f.create("330105","历史批次");
+        jdbc.update("UPDATE crm_store_master SET creation_source='UNKNOWN' WHERE tenant_id=? AND id=?",f.tenant,target);
+        assertThat(store.detail(read,target).creationSource()).isEqualTo("UNKNOWN");
+        jdbc.update("""
+                INSERT INTO crm_store_event(id,tenant_id,store_id,object_type,object_id,event_type,actor_user_id,
+                    occurred_at,after_data,reason,request_id,event_seq)
+                SELECT 99221,tenant_id,id,'STORE',id,'FILE_IMPORTED',created_by,created_at,
+                       JSON_OBJECT('sourceBatches',JSON_ARRAY('AMAP_FILE_a123bc')),'历史建档','origin-test',1
+                  FROM crm_store_master WHERE tenant_id=? AND id=?
+                """,f.tenant,target);
+        assertThat(store.detail(read,target).creationSource()).isEqualTo("AMAP");
+        var publicRead = f.hangzhou("crm:pool:public-read","2");
+        assertThat(store.companySearch(publicRead,"历史批次","330100",1)).singleElement().satisfies(row -> {
+            assertThat(row.storeId()).isEqualTo(target);
+            assertThat(row.creationSource()).isEqualTo("AMAP");
+            assertThat(row.location().longitude()).isEqualByComparingTo("120.1234567");
+            assertThat(row.location().coordinateSystem()).isEqualTo("GCJ02");
+        });
+        jdbc.update("UPDATE crm_store_master SET creation_source='MANUAL' WHERE tenant_id=? AND id=?",f.tenant,target);
+        assertThat(store.detail(read,target).creationSource()).isEqualTo("MANUAL");
+        assertThat(store.companySearch(publicRead,"历史批次","330100",1)).singleElement()
+                .satisfies(row -> assertThat(row.creationSource()).isEqualTo("MANUAL"));
+    }
+
     @Test void libraryAndSourceReadsNeedNoManagementOrEmployee(){
         enable();
         String source="crm:store:source-read";
@@ -65,7 +92,10 @@ class JdbcStoreDetailTest {
         var store=JdbcStorePoolStoreTest.store;
         var empty=store.coverage(scope,query,Set.of());
         assertThat(empty.total()).isOne();
-        for(var source:List.of(empty.visit(),empty.wecom(),empty.cooperation())){
+        assertThat(empty.cooperation().knownTotal()).isOne();
+        assertThat(empty.cooperation().knownPositive()).isZero();
+        assertThat(empty.cooperation().unknownCount()).isZero();
+        for(var source:List.of(empty.visit(),empty.wecom())){
             assertThat(source.status()).isEqualTo("NOT_CONNECTED");
             assertThat(source.knownTotal()).isZero();
             assertThat(source.unknownCount()).isOne();
@@ -83,7 +113,10 @@ class JdbcStoreDetailTest {
         assertThat(complete.cooperation().knownPositive()).isOne();
         f.create("330105","测试未知");
         var partial=store.coverage(scope,query,Set.of());
-        for(var source:List.of(partial.visit(),partial.wecom(),partial.cooperation())){
+        assertThat(partial.cooperation().status()).isEqualTo("COMPLETE");
+        assertThat(partial.cooperation().knownTotal()).isEqualTo(2);
+        assertThat(partial.cooperation().knownPositive()).isOne();
+        for(var source:List.of(partial.visit(),partial.wecom())){
             assertThat(source.status()).isEqualTo("PARTIAL");
             assertThat(source.knownTotal()+source.unknownCount()).isEqualTo(partial.total());
             assertThat(source.knownPositive()).isLessThanOrEqualTo(source.knownTotal());
@@ -94,8 +127,13 @@ class JdbcStoreDetailTest {
         assertThatThrownBy(()->pools.profile(id,"ALL")).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->pools.sources(id,"ALL")).isInstanceOf(AuthorizationDeniedException.class);
         enable();
-        for(String v:List.of("MINE","PUBLIC","TEAM","COOPERATED"))
+        for(String v:List.of("PUBLIC","COOPERATED"))
             assertThatThrownBy(()->pools.sources(id,v)).isInstanceOf(AuthorizationDeniedException.class);
+        assertThat(pools.sources(id,"MINE").storeId()).isEqualTo(id);
+        assertThatThrownBy(()->pools.sources(id,"TEAM")).isInstanceOf(AuthorizationDeniedException.class);
+        rights("2",Set.of("crm:pool:private-read","crm:pool:team-read",LIBRARY,"crm:store:source-read"),Set.of());
+        assertThat(pools.sources(id,"TEAM").storeId()).isEqualTo(id);
+        statements.clear();
         var row=JdbcStorePoolStoreTest.store.detail(f.national("crm:pool:private-read","2"),id);
         f.inTx(()->{
             jdbc.execute("SET TRANSACTION READ ONLY");
@@ -301,7 +339,7 @@ class JdbcStoreDetailTest {
         f.inTx(()->{
             jdbc.execute("SET TRANSACTION READ ONLY");
             assertThat(pools.profile(id,"MINE").storeId()).isEqualTo(id);
-            assertThatThrownBy(()->pools.sources(id,"MINE")).isInstanceOf(AuthorizationDeniedException.class);
+            assertThat(pools.sources(id,"MINE").status()).isEqualTo("NOT_CONNECTED");
             assertThat(pools.sources(id,"ALL").status()).isEqualTo("NOT_CONNECTED");
             assertThat(service.visits(id,"MINE")).isEmpty();
             assertThat(pools.ownerships(id,"MINE")).isNotEmpty();

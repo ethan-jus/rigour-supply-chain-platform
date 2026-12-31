@@ -78,7 +78,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
     }
 
     private record Link(String customerId, String code, String originalCode, String number, String originalNumber,
-                        Target target, Interval interval, Long synced) {}
+                        Target target, Interval interval, Long synced, String sourceObjectId) {}
 
     private List<Link> visible(String tenant, List<StoreScope> scopes, String storeId) {
         var args = new ArrayList<Object>();
@@ -96,12 +96,12 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
         }
         return db.query("""
                 SELECT l.customer_id,c.customer_code,l.customer_code,b.source_code,l.source_code,
-                       s.id,s.name,s.address,l.effective_from,l.effective_to,l.branch_key,b.synced_at
+                       s.id,s.name,s.address,l.effective_from,l.effective_to,l.branch_key,b.synced_at,l.source_object_id
                 """ + ACTIVE + filter + " ORDER BY l.customer_id,l.source_code,l.effective_from,l.id",
                 (r,i) -> new Link(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
                         new Target(r.getString(1), r.getString(6), r.getString(7), r.getString(8)),
                         new Interval(r.getString(6), r.getLong(9), r.getLong(10), r.getString(11)),
-                        r.getObject(12,LocalDateTime.class).toInstant(ZoneOffset.UTC).toEpochMilli()), args.toArray());
+                        r.getObject(12,LocalDateTime.class).toInstant(ZoneOffset.UTC).toEpochMilli(), r.getString(13)), args.toArray());
     }
 
     private static List<String> historical(List<History> history, Link link) {
@@ -119,7 +119,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
     public List<Entry> sources(String tenant, String storeId, List<History> history) {
         return visible(tenant, List.of(), storeId).stream().map(l ->
                 new Entry("订货宝", l.number(), l.code(), historical(history,l), l.interval().branch(), "ACTIVE",
-                        l.interval().fromMs(), l.interval().untilMs(), l.synced())).toList();
+                        l.interval().fromMs(), l.interval().untilMs(), l.synced(),l.sourceObjectId())).toList();
     }
 
     public List<Target> lookup(List<StoreScope> scopes, String code, String sourceCode, Set<String> customers,
