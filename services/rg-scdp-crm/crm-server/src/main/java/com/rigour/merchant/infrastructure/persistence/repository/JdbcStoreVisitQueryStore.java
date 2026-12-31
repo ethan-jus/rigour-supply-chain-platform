@@ -20,10 +20,8 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
     private static final String FIRST=" COALESCE(v.review_source,'')<>'CANCELLED' AND NOT EXISTS (SELECT 1 FROM crm_visit p WHERE COALESCE(p.review_source,'')<>'CANCELLED' AND p.tenant_id=v.tenant_id AND p.salesperson_id=v.salesperson_id AND p.store_id=v.store_id AND (p.visited_at<v.visited_at OR (p.visited_at=v.visited_at AND p.id<v.id))) ";
     // Sales closes interrupted captures as PENDING_REVIEW. This personal display filter must
     // not turn the CRM evidence state into a final assessment, or change management reports.
-    private static final String STATE="""
-            CASE WHEN v.status_code='SUBMITTED' AND v.review_source IN ('PERMISSION_LOST','WORK_DAY_CUTOFF')
-                 THEN 'PENDING_REVIEW' ELSE
-            """ + StoreVisitDisplaySql.STATE + " END";
+    private static final String STATE="CASE WHEN " + StoreVisitDisplaySql.PENDING_INTERRUPTION
+            + " THEN 'PENDING_REVIEW' ELSE " + StoreVisitDisplaySql.STATE + " END";
     private static final String FIELDS="v.id,v.store_id,v.capture_ref,v.store_snapshot,"+STATE+" display_status,v.visited_at,v.checked_out_at,v.review_reason";
     private static String text(tools.jackson.databind.JsonNode node,String key){var value=node.get(key);return value==null||value.isNull()?"":value.asText();}
     private static Row row(ResultSet r,StoreScope scope)throws SQLException {

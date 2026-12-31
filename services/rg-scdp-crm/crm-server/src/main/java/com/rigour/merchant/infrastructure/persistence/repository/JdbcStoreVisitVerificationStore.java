@@ -27,7 +27,12 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         return jdbc.queryForObject("SELECT COUNT(*) FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=? AND salesperson_id=?",Long.class,scope.access().tenantId(),store,visit,scope.access().employeeId())==1;
     }
     @Override public Verification read(StoreScope s,String store,String visit){
-        var rows=jdbc.queryForList("SELECT salesperson_id,verification_state,review_reason,revision,review_source,submitted_at,recording_voice_review_reason FROM crm_visit WHERE tenant_id=? AND store_id=? AND id=?",s.access().tenantId(),store,visit);
+        var rows=jdbc.queryForList("""
+                SELECT v.salesperson_id,v.verification_state,v.review_reason,v.revision,v.review_source,
+                       v.submitted_at,v.recording_voice_review_reason,
+                       CASE WHEN %s THEN 1 ELSE 0 END AS pending_interruption
+                FROM crm_visit v WHERE v.tenant_id=? AND v.store_id=? AND v.id=?
+                """.formatted(StoreVisitDisplaySql.PENDING_INTERRUPTION),s.access().tenantId(),store,visit);
         if(rows.isEmpty())throw new StateConflictException("拜访不存在");
         var row=rows.getFirst();
         var appeals=jdbc.query("SELECT * FROM crm_visit_appeal WHERE tenant_id=? AND visit_id=? AND status<>'SUPERSEDED' ORDER BY submitted_at DESC,id DESC",(r,n)->appeal(r),s.access().tenantId(),visit);
@@ -39,7 +44,8 @@ public class JdbcStoreVisitVerificationStore implements StoreVisitVerificationSt
         boolean pendingVisitReview=appeals.stream().anyMatch(a->"PENDING".equals(a.status())&&!"RECORDING_SILENCE".equals(a.originalReason()));
         boolean offlineReview=appeals.stream().anyMatch(a->"PENDING".equals(a.status())&&"OFFLINE_LOCATION_REVIEW".equals(a.originalReason()));
         return new Verification(visit,offlineReview?"PROCESSING":pendingVisitReview?"APPEALED":state,(String)row.get("review_reason"),((Number)row.get("revision")).longValue(),
-                own&&row.get("submitted_at")!=null&&!pending&&(riskOnly||Set.of("FAILED","INSUFFICIENT").contains(state))&&!"CANCELLED".equals(row.get("review_source")),appeals);
+                own&&row.get("submitted_at")!=null&&!pending&&(riskOnly||Set.of("FAILED","INSUFFICIENT").contains(state))&&!"CANCELLED".equals(row.get("review_source")),
+                appeals,((Number)row.get("pending_interruption")).intValue()==1);
     }
     @Override @Transactional public Verification appeal(StoreScope s,String store,String visit,AppealCommand c,Instant now){
         // Same lock order as evidence delivery and manual decisions.

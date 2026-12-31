@@ -3,6 +3,10 @@ package com.rigour.merchant.infrastructure.persistence.repository;
 /** Shared display state; effective-visit accounting always uses the persisted business status. */
 final class StoreVisitDisplaySql {
     private StoreVisitDisplaySql() {}
+    // A manual verdict can retain an interruption reason. Only the current status and source
+    // determine whether an interrupted personal visit is still awaiting review.
+    static final String PENDING_INTERRUPTION =
+            "v.status_code='SUBMITTED' AND v.review_source IN ('PERMISSION_LOST','WORK_DAY_CUTOFF')";
     static final String STATE="""
         CASE WHEN v.review_source='CANCELLED' THEN 'CANCELLED'
         WHEN v.status_code='EFFECTIVE' THEN 'EFFECTIVE'

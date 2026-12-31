@@ -22,6 +22,44 @@ class JdbcStoreVisitVerificationStoreTest {
         f.f.inTx(()->{f.facts.acceptEvidence(evidence,end);return null;});
     }
 
+    @Test void interruptedStateIsSeparateFromEvidenceAndDoesNotSurviveManualResolution() {
+        var db=f.f.jdbc;
+        var owner=f.f.hangzhou("crm:store:visit-write","2");
+        for (String interruption : java.util.List.of("WORK_DAY_CUTOFF","PERMISSION_LOST")) {
+            db.update("""
+                    UPDATE crm_visit SET status_code='SUBMITTED',submitted_at=NULL,verification_state='INSUFFICIENT',
+                      review_source=?,review_reason=? WHERE tenant_id=? AND id=?
+                    """,interruption,interruption,f.f.tenant,f.visit.id());
+            var result=state();
+            assertThat(result.pendingReview()).isTrue();
+            assertThat(result.state()).isEqualTo("INSUFFICIENT");
+            assertThat(result.reason()).isEqualTo(interruption);
+            assertThat(result.appeals()).isEmpty();
+            assertThat(result.canAppeal()).isFalse();
+            var command=new AppealCommand(result.revision(),UUID.randomUUID().toString(),"核对中断记录");
+            assertThatThrownBy(()->f.f.inTx(()->verification.appeal(owner,f.store,f.visit.id(),command,Instant.now())))
+                    .isInstanceOf(StateConflictException.class);
+            // Even if the historical reason remains, the manual verdict is authoritative.
+            db.update("""
+                    UPDATE crm_visit SET status_code='INVALID',verification_state='FAILED',review_source='MANUAL'
+                    WHERE tenant_id=? AND id=?
+                    """,f.f.tenant,f.visit.id());
+            assertThat(state().pendingReview()).isFalse();
+            assertThat(state().state()).isEqualTo("FAILED");
+        }
+    }
+
+    @Test void ordinaryInsufficientEvidenceIsNotAnInterruptedVisit() {
+        f.f.jdbc.update("""
+                UPDATE crm_visit SET status_code='SUBMITTED',verification_state='INSUFFICIENT',
+                   review_source='AUTOMATIC',review_reason='RECORDING_TOO_SHORT' WHERE tenant_id=? AND id=?
+                """,f.f.tenant,f.visit.id());
+        var result=state();
+        assertThat(result.pendingReview()).isFalse();
+        assertThat(result.canAppeal()).isTrue();
+        assertThat(result.state()).isEqualTo("INSUFFICIENT");
+    }
+
     @Test void offlineCheckoutUsesOriginalPolicyAndRechecksVoiceWithoutAnAppeal() {
         f.f.jdbc.update("""
                 UPDATE crm_visit SET submitted_at=NULL,checked_out_at=NULL,status_code='IN_PROGRESS',
@@ -177,6 +215,7 @@ class JdbcStoreVisitVerificationStoreTest {
         var command=new AppealCommand(state().revision(),UUID.randomUUID().toString(),"现场接待时长已符合要求，请核对录音");
         var applied=f.f.inTx(()->verification.appeal(owner,f.store,f.visit.id(),command,Instant.now()));
         assertThat(applied.state()).isEqualTo("APPEALED");assertThat(applied.canAppeal()).isFalse();
+        assertThat(applied.pendingReview()).isFalse();
         assertThat(applied.appeals()).hasSize(1);assertThat(applied.appeals().getFirst().originalState()).isEqualTo("FAILED");
         assertThat(f.f.inTx(()->verification.appeal(owner,f.store,f.visit.id(),command,Instant.now())).appeals()).hasSize(1);
         assertThat(verification.queue(reviewer,"PENDING",1,20).total()).isEqualTo(1);
