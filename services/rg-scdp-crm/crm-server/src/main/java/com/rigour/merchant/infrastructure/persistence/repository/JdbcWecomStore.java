@@ -43,7 +43,12 @@ public class JdbcWecomStore implements WecomStore {
         var args=new ArrayList<Object>();args.add(s.access().tenantId());if(mine)args.add(s.access().employeeId());
         var times=jdbc.query("SELECT MIN(observed_at) observed_at FROM crm_wecom_sync WHERE tenant_id=?"+(mine?" AND employee_id=?":""), (r,n)->r.getTimestamp(1),args.toArray());
         var time=times.isEmpty()?null:times.getFirst();
-        if(time==null)return new Summary("NOT_CONNECTED",null,null,null,null,null,null);
+        if(time==null) {
+            boolean tenantSnapshot=mine && Boolean.TRUE.equals(jdbc.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM crm_wecom_sync WHERE tenant_id=?)",
+                    Boolean.class,s.access().tenantId()));
+            return new Summary("NOT_CONNECTED",null,null,null,null,null,null,tenantSnapshot);
+        }
         var f=filter(s,mine);long active=count(f,"");long linked=count(f," AND "+LINKED);
         var access=StoreScopeSql.compile(s);var coverageArgs=new ArrayList<Object>();coverageArgs.add(s.access().tenantId());coverageArgs.add(s.catalog().version());coverageArgs.addAll(access.args());
         if(mine){coverageArgs.add(s.access().employeeId());coverageArgs.add(s.access().employeeId());}

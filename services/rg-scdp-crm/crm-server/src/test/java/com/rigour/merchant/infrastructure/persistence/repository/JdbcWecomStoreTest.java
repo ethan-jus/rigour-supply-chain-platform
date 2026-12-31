@@ -52,6 +52,28 @@ class JdbcWecomStoreTest {
         assertThat(result.contacts().get("4").status()).isEqualTo("PARTIAL");assertThat(result.contacts()).doesNotContainKey("5");
         assertThat(query.find(UUID.randomUUID().toString(),cmd).contacts()).isEmpty();
     }
+    @Test void missingPersonalSnapshotIsNotAStatementAboutTheCompany(){
+        var me=f.hangzhou("crm:pool:private-read","2");
+        var empty=wecom.summary(me,true,now.minusSeconds(100),now);
+        assertThat(empty.hasTenantSnapshot()).isFalse();
+        assertThat(empty.activeContacts()).isNull();
+        sync("3",1,customer("other","NEW"));
+        var missing=wecom.summary(me,true,now.minusSeconds(100),now);
+        assertThat(missing.hasTenantSnapshot()).isTrue();
+        assertThat(missing.dataStatus()).isEqualTo("NOT_CONNECTED");
+        assertThat(missing.syncedAt()).isNull();
+        assertThat(missing.activeContacts()).isNull();
+        assertThat(missing.linkedContacts()).isNull();
+        assertThat(missing.pendingContacts()).isNull();
+        assertThat(missing.newContacts()).isNull();
+        assertThat(rows("2").total()).isZero();
+        sync("2",1);
+        var ready=wecom.summary(me,true,now.minusSeconds(100),now);
+        assertThat(ready.hasTenantSnapshot()).isTrue();
+        assertThat(ready.dataStatus()).isEqualTo("READY");
+        assertThat(ready.activeContacts()).isZero();
+        assertThat(ready.pendingContacts()).isZero();
+    }
     @Test void noConnectionIsUnknownAndBaselineIsNotAcquisition(){
         var s=f.hangzhou("crm:pool:private-read","2");assertThat(wecom.summary(s,true,now.minusSeconds(100),now).activeContacts()).isNull();
         sync("2",1,customer("first","NEW"));var result=wecom.summary(s,true,now.minusSeconds(100),now);
