@@ -44,6 +44,71 @@ class TiandituClientTest {
         assertThatThrownBy(()->client.search("国家图书馆","",lng,lat,1000)).isInstanceOfSatisfying(Unavailable.class,e->assertThat(e.failure).isEqualTo(Failure.LIMIT));
         server.verify();
     }
+    private static String place(int id, String name, String code) {
+        return """
+                {"hotPointID":"S%d","name":"%s","address":"南门大街%d号","countyCode":"156110101",
+                 "lonlat":"116.42,39.89","typeCode":"%s"}
+                """.formatted(id,name,id,code);
+    }
+    @Test void ambiguousGateWordFindsBusinessesBeyondFirstHundredInOneRequest() {
+        var rows = new java.util.ArrayList<String>();
+        for (int i=0; i<100; i++) rows.add(place(i,"大学"+i+"南门","160100"));
+        rows.add(place(101,"商场（南门）","130100"));
+        rows.add(place(102,"南门-公交站",""));
+        rows.add(place(103,"南门东街","230230"));
+        rows.add(place(104,"南门社区","260115"));
+        rows.add(place(105,"某餐馆","110101")); // 仅地址含南门
+        rows.add(place(106,"宏源南门涮肉","110101"));
+        rows.add(place(107,"南门理发","210204"));
+        rows.add(place(108,"南门涮肉(天坛南门店)","110101"));
+        rows.add(place(108,"重复南门涮肉","110101"));
+        rows.add(place(109,"南门烤鱼",""));
+        rows.add(place(110,"南门仓社区北门","120200"));
+        rows.add(place(111,"大学南门店","130100"));
+        server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
+                .contains("\"keyWord\":\"南门\"","\"queryType\":12","156110000","\"count\":150","\"start\":0")
+                .doesNotContain("涮肉","mapBound","pointLonlat"))
+                .andRespond(withSuccess("""
+                    {"status":{"infocode":1000},"count":285658,"pois":[%s]}
+                    """.formatted(String.join(",",rows)),MediaType.APPLICATION_JSON));
+        var hits = client.search("南门","110000",null,null,null);
+        assertThat(hits).extracting(p->p.name()).containsExactly("南门理发","南门涮肉(天坛南门店)","南门烤鱼","宏源南门涮肉","大学南门店");
+        assertThat(hits).allMatch(p->p.tiandituTypeCode()==null && p.typeCode()==null);
+        assertThat(meters.get("rigour.tianditu.requests").tag("event","sent").counter().count()).isEqualTo(1);
+        server.verify();
+    }
+    @Test void nearbyGateUsesViewportAndOnlyEntrancesAreAnEmptyResult() {
+        var center=GpsCoordinates.toGcj02(lng,lat);
+        server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
+                .contains("\"keyWord\":\"东门\"","\"queryType\":2","mapBound","\"count\":150")
+                .doesNotContain("specify","pointLonlat","queryRadius"))
+                .andRespond(withSuccess("""
+                    {"status":{"infocode":1000},"count":2,"pois":[%s,%s]}
+                    """.formatted(place(1,"社区东门","120200"),place(2,"学校东门","160100")), MediaType.APPLICATION_JSON));
+        assertThat(client.search("东门","",center.longitude(),center.latitude(),3000)).isEmpty();
+        server.verify();
+    }
+    @Test void compoundDirectionDoesNotConfuseEntranceNotesWithBranchNames() {
+        server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
+                .contains("\"keyWord\":\"东南门\"","\"count\":150"))
+                .andRespond(withSuccess("""
+                    {"status":{"infocode":1000},"count":5,"pois":[%s,%s,%s,%s,%s]}
+                    """.formatted(place(1,"学院东南门(人行门)","160100"),place(2,"园区东南门（车行门）",""),
+                        place(3,"东南门公交车站",""),place(4,"台球厅（东南门店）",""),place(5,"东南门便利店","")),
+                        MediaType.APPLICATION_JSON));
+        assertThat(client.search(" 东南门 ","110000",null,null,null)).extracting(p->p.name())
+                .containsExactly("东南门便利店","台球厅（东南门店）");
+        server.verify();
+    }
+    @Test void fullBrandKeepsRegularRegionalQueryEvenIfItContainsGateWords() {
+        server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
+                .contains("\"keyWord\":\"南门涮肉\"","\"queryType\":12","\"count\":20"))
+                .andRespond(withSuccess("""
+                    {"status":{"infocode":1000},"count":1,"pois":[%s]}
+                    """.formatted(place(1,"南门涮肉(东门店)","110101")),MediaType.APPLICATION_JSON));
+        assertThat(client.search("南门涮肉","110000",null,null,null)).extracting(p->p.name()).containsExactly("南门涮肉(东门店)");
+        server.verify();
+    }
     @Test void nearbyReturnsOnlyScopedSixDigitClassificationAndNeverAssignsAmapIndustry() {
         server.expect(req -> assertThat(URLDecoder.decode(req.getURI().toString(),StandardCharsets.UTF_8))
                 .contains("饭店","\"queryType\":3","\"queryRadius\":3000","\"count\":20")

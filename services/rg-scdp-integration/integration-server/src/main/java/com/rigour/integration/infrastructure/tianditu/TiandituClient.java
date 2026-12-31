@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -44,6 +46,13 @@ public class TiandituClient implements StoreMapBackup {
     private static final Set<String> NEARBY_CATEGORIES = Set.of(
             "台球厅", "台球馆", "自助台球", "台球俱乐部", "桌球厅", "桌球馆", "棋牌室", "斯诺克",
             "中餐馆", "西餐厅", "快餐店", "火锅店", "咖啡店", "便利店", "餐饮服务");
+    // 仅处理单独的方位门短词，不改写店名，也不影响“南门涮肉”“东门店”等完整查询。
+    private static final Pattern GATE_WORD = Pattern.compile("(?:[东西南北]|[东西][南北])门");
+    private static final Pattern ENTRANCE_OR_STOP = Pattern.compile(
+            "(?:[东西南北]门(?:[（(]?(?:入口|出口|人行门|车行门))?|公交(?:车)?站|地铁站|出入口|进站口|出站口)[）)]?$");
+    // 天地图的住宅、广场、景点、行政机构、道路、社区和楼门牌，分类仅用于排除非门店地标。
+    private static final Set<String> LANDMARKS = Set.of(
+            "120200", "180306", "180400", "190100", "190106", "190107", "230105", "230230", "260115", "260304");
     private final String key;
     private final boolean enabled;
     private final RestClient client;
@@ -92,8 +101,10 @@ public class TiandituClient implements StoreMapBackup {
     @Override public boolean enabled() { return enabled && !key.isEmpty() && qps > 0 && budget > 0; }
 
     @Override public List<Poi> search(String keyword, String areaCode, BigDecimal longitude, BigDecimal latitude, Integer radius) {
+        String term = keyword.strip();
+        boolean gate = GATE_WORD.matcher(term).matches();
         Map<String,Object> params = new LinkedHashMap<>();
-        params.put("keyWord", keyword);
+        params.put("keyWord", term);
         params.put("show", 2); // 一次取回区县码，禁止对每个候选再反查地址。
         params.put("level", 12);
         params.put("start", 0);
@@ -105,8 +116,7 @@ public class TiandituClient implements StoreMapBackup {
             var center = geographic(longitude, latitude);
             // 实测周边接口会漏掉圆内相邻区县的分店。具体店名改用一次视野检索，
             // 先多取同一页的候选，再由 CRM 在授权范围、实际圆形半径内按距离取前 20。
-            String term = keyword.strip();
-            String bounds = term.length() >= 3 && !NEARBY_CATEGORIES.contains(term)
+            String bounds = (gate || (term.length() >= 3 && !NEARBY_CATEGORIES.contains(term)))
                     ? searchBounds(center, radius) : null;
             if (bounds != null) {
                 params.put("queryType", 2);
@@ -118,6 +128,8 @@ public class TiandituClient implements StoreMapBackup {
                 params.put("queryRadius", radius);
             }
         }
+        // 北京“南门”的第一批商户曾排在第 97 条以后。仍只取一页，CRM 复核权限和半径后最多展示 20 家。
+        if (gate) count = 150;
         params.put("count", count);
         var root = fetch(searches, params);
         var rows = root.path("pois");
@@ -126,6 +138,7 @@ public class TiandituClient implements StoreMapBackup {
         var result = new ArrayList<Poi>();
         var seen = new HashSet<String>();
         for (var row : rows) {
+            if (seen.size() >= count) break;
             var id = text(row,"hotPointID");
             var name = text(row,"name");
             var address = text(row,"address");
@@ -139,15 +152,19 @@ public class TiandituClient implements StoreMapBackup {
                 var lat = new BigDecimal(coords[1]);
                 if (lon.signum() <= 0 || lat.signum() <= 0) continue;
                 var gcj = GpsCoordinates.toGcj02(lon, lat);
+                if (!seen.add(id)) continue;
                 // 天地图类型码不是高德行业字典编码，不可直接映射为 POI_<typeCode>。
                 String category = text(row, "typeCode");
-                if (seen.add(id)) result.add(new Poi(id, name, address, null, null, code,
+                if (gate && (!name.contains(term) || LANDMARKS.contains(category)
+                        || (!name.equals(term) && ENTRANCE_OR_STOP.matcher(name).find()))) continue;
+                result.add(new Poi(id, name, address, null, null, code,
                         gcj.longitude(), gcj.latitude(), "TIANDITU", null,
                         longitude != null && category.matches("[0-9]{6}") ? category : null));
-                if (result.size() == count) break;
             } catch (IllegalArgumentException ignored) { /* 畸形候选不影响其他门店。 */ }
         }
-        if (result.isEmpty()) throw new Unavailable(Failure.INVALID_RESPONSE);
+        // 全是出入口属于没有匹配的店，只有整页结构无效才报告上游异常。
+        if (seen.isEmpty()) throw new Unavailable(Failure.INVALID_RESPONSE);
+        if (gate) result.sort(Comparator.comparingInt(p -> p.name().startsWith(term) ? 0 : 1));
         return List.copyOf(result);
     }
 
