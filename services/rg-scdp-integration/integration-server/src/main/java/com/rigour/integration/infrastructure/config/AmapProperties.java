@@ -11,9 +11,24 @@ public class AmapProperties {
     private String baseUrl = "https://restapi.amap.com/v3";
     private volatile String webKey;
     private volatile boolean webServiceEnabled = true;
+    private volatile boolean searchEnabled = true;
+    private volatile boolean reverseEnabled = true;
 
     public boolean isWebServiceEnabled() { return webServiceEnabled; }
     public void setWebServiceEnabled(boolean enabled) { webServiceEnabled = enabled; }
+    public boolean isSearchEnabled() { return searchEnabled; }
+    public void setSearchEnabled(boolean enabled) { searchEnabled = enabled; }
+    public boolean isReverseEnabled() { return reverseEnabled; }
+    public void setReverseEnabled(boolean enabled) { reverseEnabled = enabled; }
+
+    /** 仅控制服务端 Web 请求，端上底图、设备定位和本地坐标换算独立。 */
+    public boolean isEndpointEnabled(String endpoint) {
+        return webServiceEnabled && switch (endpoint) {
+            case "text", "around", "detail" -> searchEnabled;
+            case "reverse" -> reverseEnabled;
+            default -> false;
+        };
+    }
     private Duration connectTimeout = Duration.ofSeconds(3);
     private Duration readTimeout = Duration.ofSeconds(5);
     private Duration nearbyCacheTtl = Duration.ofMinutes(5);

@@ -59,28 +59,40 @@ public class StoreLookupService {
     }
 
     public IntakeLocation reverse(BigDecimal longitude, BigDecimal latitude, String system) {
+        return reverse(longitude, latitude, system, "reverse");
+    }
+
+    /** 仅用于打卡后的地址展示，日志和失败提示须与门店提报分开。 */
+    public IntakeLocation punchAddress(BigDecimal longitude, BigDecimal latitude) {
+        return reverse(longitude, latitude, "GCJ02", "punch_reverse");
+    }
+
+    private IntakeLocation reverse(BigDecimal longitude, BigDecimal latitude, String system, String operation) {
         var point = "GCJ02".equals(system) ? addresses.resolveGcj02(longitude, latitude) : addresses.resolve(longitude, latitude);
-        if ("RESOLVED".equals(point.status()) && point.amapLongitude() != null && point.amapLatitude() != null)
+        if ("RESOLVED".equals(point.status()) && point.amapLongitude() != null && point.amapLatitude() != null
+                && point.formattedAddress() != null && !point.formattedAddress().isBlank())
             return new IntakeLocation(point.status(), point.formattedAddress(), point.adcode(),
                     point.amapLongitude().doubleValue(), point.amapLatitude().doubleValue());
-        return fallback("reverse", point.errorCode(), true, () -> backup.reverse(longitude, latitude, system));
+        return fallback(operation, point.errorCode(), true, () -> backup.reverse(longitude, latitude, system));
     }
 
     private <T> T fallback(String operation, String reason, boolean allowed, Supplier<T> request) {
         String code = reason != null && reason.matches("AMAP_[A-Z0-9_]{1,40}") ? reason : "AMAP_UNAVAILABLE";
-        String message = "地图服务暂不可用，可手动提报";
+        boolean punch = "punch_reverse".equals(operation);
+        String scene = punch ? "打卡地址" : "门店地图";
+        String message = punch ? "地址暂未解析，打卡记录已保留" : "地图服务暂不可用，可手动提报";
         var primaryFailure = new ApiErrorDetail("amap", code, message);
-        if (!allowed || !backup.enabled() || "reverse".equals(operation)
+        if (!allowed || !backup.enabled() || (punch || "reverse".equals(operation))
                 && !(RECOVERABLE.contains(code) || code.matches("AMAP_HTTP_5[0-9]{2}")))
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, message, List.of(primaryFailure));
         try {
             var result = request.get();
-            log.info("门店地图切换成功 requestId={} endpoint={} primary={} provider=TIANDITU",
-                    RequestContext.getRequestId(), operation, code);
+            log.info("{}切换成功 requestId={} endpoint={} primary={} provider=TIANDITU",
+                    scene, RequestContext.getRequestId(), operation, code);
             return result;
         } catch (StoreMapBackup.Unavailable failure) {
-            log.warn("门店地图均不可用 requestId={} endpoint={} primary={} backup={}",
-                    RequestContext.getRequestId(), operation, code, failure.failure);
+            log.warn("{}均不可用 requestId={} endpoint={} primary={} backup={}",
+                    scene, RequestContext.getRequestId(), operation, code, failure.failure);
             throw new BusinessException(ErrorCode.SERVICE_UNAVAILABLE, message, List.of(primaryFailure,
                     new ApiErrorDetail("tianditu", "TIANDITU_" + failure.failure, message)));
         }

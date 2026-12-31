@@ -3,12 +3,16 @@ package com.rigour.integration.api;
 import com.rigour.integration.application.port.out.AmapPoiClient;
 import com.rigour.integration.application.port.out.AmapPoiException;
 import com.rigour.integration.application.port.out.ReverseGeocoder;
+import com.rigour.integration.application.service.StoreLookupService;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.*;
 import com.rigour.shared.core.exception.*;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 /** Signed internal provider API. Customer permissions and admission stay in CRM. */
@@ -17,8 +21,16 @@ import org.springframework.web.bind.annotation.*;
 public class AmapController {
     private final AmapPoiClient pois;
     private final ReverseGeocoder geocoder;
-    public AmapController(AmapPoiClient pois, ReverseGeocoder geocoder) {
+    private final StoreLookupService lookup;
+    private final boolean punchAddressBackup;
+    private static final UUID SALES = UUID.nameUUIDFromBytes(
+            "service:rigour-sales-work-service".getBytes(StandardCharsets.UTF_8));
+
+    public AmapController(AmapPoiClient pois, ReverseGeocoder geocoder, StoreLookupService lookup,
+            @Value("${rigour.tianditu.punch-address-enabled:false}") boolean punchAddressBackup) {
         this.pois = pois; this.geocoder = geocoder;
+        this.lookup = lookup;
+        this.punchAddressBackup = punchAddressBackup;
     }
     @GetMapping("/pois")
     public ApiResponse<AmapPoiClient.NearbyPoiPage> search(@RequestParam String keyword,
@@ -49,10 +61,30 @@ public class AmapController {
         authorize(); coordinates(longitude,latitude);
         return ApiResponse.success(geocoder.resolve(longitude,latitude));
     }
-    @GetMapping("/reverse-geocode/gcj02")
+    @GetMapping(value="/reverse-geocode/gcj02", params="!purpose")
     public ApiResponse<ReverseGeocoder.GeocodeResult> reverseGcj02(@RequestParam BigDecimal longitude,@RequestParam BigDecimal latitude) {
         authorize(); coordinates(longitude,latitude);
         return ApiResponse.success(geocoder.resolveGcj02(longitude,latitude));
+    }
+
+    public record PunchAddressResult(String status, String formattedAddress, String provider) {}
+
+    /** 仅为 Sales 读取打卡记录补充文字，不能用于临时打卡的城市核验或生成定位凭证。 */
+    @GetMapping(value="/reverse-geocode/gcj02", params="purpose=punch")
+    public ApiResponse<PunchAddressResult> punchAddress(@RequestParam BigDecimal longitude,
+                                                        @RequestParam BigDecimal latitude) {
+        authorize();
+        if (!SALES.equals(AuthorizationContext.requireCurrent().principalId()))
+            throw new AuthorizationDeniedException("integration:amap:read");
+        coordinates(longitude, latitude);
+        if (longitude.signum() == 0 && latitude.signum() == 0)
+            throw new RequestValidationException("打卡坐标无效");
+        if (!punchAddressBackup) {
+            var point = geocoder.resolveGcj02(longitude, latitude);
+            return ApiResponse.success(new PunchAddressResult(point.status(), point.formattedAddress(), "AMAP"));
+        }
+        var point = lookup.punchAddress(longitude, latitude);
+        return ApiResponse.success(new PunchAddressResult(point.status(), point.formattedAddress(), point.provider()));
     }
     @GetMapping("/coordinates/gps")
     public ApiResponse<AmapPoiClient.Coordinates> convertGps(@RequestParam BigDecimal longitude,@RequestParam BigDecimal latitude) {

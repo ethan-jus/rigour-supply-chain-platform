@@ -68,7 +68,9 @@ public class HttpIntegrationAmapClient implements AmapPoiClient, TemporaryChecki
     }
 
     public Address reverseGcj02(BigDecimal longitude,BigDecimal latitude) {
-        return get("/reverse-geocode/gcj02",Map.of("longitude",longitude,"latitude",latitude),new ParameterizedTypeReference<>(){});
+        // 旧 Integration 忽略 purpose，仍只返回原高德结果；新版由服务端按用途控制备用解析。
+        return get("/reverse-geocode/gcj02", Map.of("longitude", longitude, "latitude", latitude, "purpose", "punch"),
+                new ParameterizedTypeReference<>(){});
     }
     public GeocodeResult resolve(BigDecimal longitude,BigDecimal latitude) {
         try { return get("/reverse-geocode",Map.of("longitude",longitude,"latitude",latitude),new ParameterizedTypeReference<>(){}); }

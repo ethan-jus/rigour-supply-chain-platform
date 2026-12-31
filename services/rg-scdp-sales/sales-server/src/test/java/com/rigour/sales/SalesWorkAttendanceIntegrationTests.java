@@ -42,7 +42,11 @@ import java.util.UUID;
 
 /** 使用隔离MySQL验证阶段2从身份投影到日结候选的真实事务闭环。 */
 @Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest(properties="rigour.amap.provider-result-cache-enabled=true")
+@SpringBootTest(properties={
+        "rigour.amap.provider-result-cache-enabled=true",
+        "rigour.integration.base-url=http://127.0.0.1:1",
+        "rigour.crm.base-url=http://127.0.0.1:1",
+        "sales.recording.storage-type=filesystem"})
 @DirtiesContext
 class SalesWorkAttendanceIntegrationTests {
 
@@ -53,8 +57,12 @@ class SalesWorkAttendanceIntegrationTests {
                     .withUsername("sales_work_att_test")
                     .withPassword("rigour_sales_work_attendance_test_password");
 
+    @org.junit.jupiter.api.io.TempDir
+    static java.nio.file.Path proofDirectory;
+
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
+        registry.add("sales.recording.storage-dir", () -> proofDirectory.toString());
         registry.add("spring.datasource.url", () -> utcJdbcUrl(MYSQL));
         registry.add("spring.datasource.username", MYSQL::getUsername);
         registry.add("spring.datasource.password", MYSQL::getPassword);
@@ -78,6 +86,7 @@ class SalesWorkAttendanceIntegrationTests {
     @Autowired private JdbcTemplate jdbc;
 
     @Autowired private SalesWorkAttendanceService attendanceService;
+    @Autowired private com.rigour.sales.application.service.SalesTrackAddressService trackAddresses;
 
     @Autowired private SalesWorkContextService contextService;
 
@@ -371,6 +380,38 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
     }
 
     @Test
+    void requiredPhotosAndPunchesSurviveUnavailableMapAndStoreServices() throws Exception {
+        jdbc.update("UPDATE sales_field_policy SET check_in_photo_required=1, check_out_photo_required=1 WHERE id=?", bin(policyId));
+        var point = new LocationEvidence(new BigDecimal("120.1"), new BigDecimal("30.2"), BigDecimal.TEN, "APP_NATIVE");
+        var now = Instant.now();
+        var start = new CheckInCommand("photo-start", "test-device", now, point, null, "ONLINE");
+        var end = new CheckOutCommand("photo-end", now, point, null, "ONLINE");
+        var image = new java.awt.image.BufferedImage(640, 480, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var data = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", data);
+        var photo = new org.springframework.mock.web.MockMultipartFile("photo", "test.png", "image/png", data.toByteArray());
+
+        assertThatThrownBy(() -> attendanceService.checkIn(start)).isInstanceOf(BusinessException.class);
+        var day = attendanceService.checkIn(start, photo);
+        assertThat(attendanceService.checkIn(start, photo).id()).isEqualTo(day.id());
+        assertThatThrownBy(() -> attendanceService.checkOut(day.id(), end)).isInstanceOf(BusinessException.class);
+        assertThat(attendanceService.checkOut(day.id(), end, photo).status()).isEqualTo("FINISHED");
+        assertThat(attendanceService.checkOut(day.id(), end, photo).id()).isEqualTo(day.id());
+        var objects = jdbc.queryForList("""
+                SELECT photo_object_key FROM sales_punch_event
+                WHERE tenant_id=? AND work_day_id=? AND photo_required=1
+                  AND longitude=120.1 AND latitude=30.2 AND accuracy_meters=10
+                """, String.class, bin(tenantId), bin(day.id()));
+        assertThat(objects).hasSize(2).doesNotHaveDuplicates();
+        for (var file : objects) assertThat(java.nio.file.Files.readAllBytes(proofDirectory.resolve(file))).isEqualTo(photo.getBytes());
+        assertThat(trackAddresses.ownPunchAddresses(day.businessDate())).hasSize(2).allSatisfy(address -> {
+            assertThat(address.status()).isEqualTo("UNAVAILABLE");
+            assertThat(address.address()).isEmpty();
+            assertThat(address.punchId()).isNotNull();
+        });
+    }
+
+    @Test
     void allPunchesEnforcePositionAccuracyAndOnlyConfirmedActionsHaveReceipts() {
         jdbc.update("UPDATE sales_field_policy_version SET allow_resume=1 WHERE id=?", bin(policyVersionId));
         var now = Instant.now();
@@ -596,6 +637,7 @@ VALUES (?, ?, ?, ?, ?, 'PRIMARY', UTC_TIMESTAMP(6) - INTERVAL 60 SECOND,
                                     "sales:context:read",
                                     "sales:visit-target:read",
                                     "sales:work-day:write",
+                                    "sales:track:own:read",
                                     "sales:location:write"));
             Method set = AuthorizationContext.class.getDeclaredMethod("set", CallerIdentity.class);
             set.setAccessible(true);

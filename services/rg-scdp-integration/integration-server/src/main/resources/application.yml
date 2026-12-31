@@ -37,6 +37,8 @@ rigour:
   # 仅接替失败的高德找店和地址查询。原始候选可确认加入公海，不参与考勤、轨迹及归属判断。
   tianditu:
     enabled: ${RIGOUR_TIANDITU_ENABLED:false}
+    # 门店找店授权不自动扩展到员工打卡位置。仅在确认该用途后启用，只在已授权的地址读取时生效。
+    punch-address-enabled: ${RIGOUR_TIANDITU_PUNCH_ADDRESS_ENABLED:false}
     web-key: ${RIGOUR_TIANDITU_WEB_KEY:}
     # 单实例保护值，不代表服务商额度。关键词与周边共用搜索预算，地址单独计数。
     qps: ${RIGOUR_TIANDITU_QPS:3}
@@ -45,6 +47,10 @@ rigour:
     base-url: ${RIGOUR_AMAP_BASE_URL:https://restapi.amap.com/v3}
     # 关闭时仅停止高德 Web 服务外发，不影响本地坐标换算、公司名录和人工提报。
     web-service-enabled: ${RIGOUR_AMAP_WEB_SERVICE_ENABLED:true}
+    # 搜索（关键词、周边、详情）单独授权。关闭后新门店查询可直接走已配置的天地图。
+    search-enabled: ${RIGOUR_AMAP_SEARCH_ENABLED:false}
+    # 逆地理还供旧版临时打卡做城市核验，单独控制；不影响设备取点和本地换算。
+    reverse-enabled: ${RIGOUR_AMAP_REVERSE_ENABLED:true}
     web-key: ${RIGOUR_AMAP_WEB_KEY:}
     connect-timeout: 3s
     read-timeout: 5s

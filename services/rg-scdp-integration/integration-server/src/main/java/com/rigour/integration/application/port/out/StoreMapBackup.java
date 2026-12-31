@@ -5,7 +5,7 @@ import com.rigour.merchant.api.v1.model.StoreModels.Poi;
 import java.math.BigDecimal;
 import java.util.List;
 
-/** 销售主动查店时的备选地图。天地图候选独立建档，不能充当高德身份或员工定位证明。 */
+/** 查店及单独授权的打卡地址展示。备选地图结果不能充当高德身份或员工定位证明。 */
 public interface StoreMapBackup {
     boolean enabled();
     List<Poi> search(String keyword, String areaCode, BigDecimal longitude, BigDecimal latitude, Integer radius);

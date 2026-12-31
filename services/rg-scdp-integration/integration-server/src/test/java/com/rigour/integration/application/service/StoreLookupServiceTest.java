@@ -50,6 +50,20 @@ class StoreLookupServiceTest {
         verify(backup).search("台球","",lng,lat,3000);
         verify(backup).reverse(lng,lat,"GCJ02");
     }
+    @Test void punchAddressKeepsItsOwnFailureContextAndNeverSendsInvalidPointsToTheBackup() {
+        when(backup.enabled()).thenReturn(true);
+        when(geocoder.resolveGcj02(lng, lat)).thenReturn(ReverseGeocoder.GeocodeResult.failed("AMAP_20000"),
+                ReverseGeocoder.GeocodeResult.failed("AMAP_DAILY_LIMIT"));
+        when(backup.reverse(lng, lat, "GCJ02")).thenThrow(new StoreMapBackup.Unavailable(StoreMapBackup.Failure.LIMIT));
+        assertThatThrownBy(() -> lookup.punchAddress(lng, lat)).isInstanceOf(BusinessException.class);
+        verify(backup, never()).reverse(any(), any(), any());
+        assertThatThrownBy(() -> lookup.punchAddress(lng, lat)).isInstanceOfSatisfying(BusinessException.class, e -> {
+            assertThat(e.getMessage()).contains("打卡记录").doesNotContain("提报");
+            assertThat(e.getDetails()).extracting(d -> d.reason()).containsExactly("AMAP_DAILY_LIMIT", "TIANDITU_LIMIT");
+        });
+        verify(backup).reverse(lng, lat, "GCJ02");
+    }
+
     @Test void bothFailuresExposeTwoSafeReasonsOnly() {
         when(backup.enabled()).thenReturn(true);
         when(primary.searchText("台球","110101",1,20)).thenThrow(new AmapPoiException("AMAP_10026","private"));

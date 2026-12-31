@@ -4,11 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 import com.rigour.integration.application.port.out.AmapPoiException;
+import com.rigour.integration.application.port.out.StoreMapBackup;
+import com.rigour.integration.application.service.StoreLookupService;
+import com.rigour.merchant.api.v1.model.StoreModels.IntakeLocation;
+import com.rigour.merchant.api.v1.model.StoreModels.Poi;
 import com.rigour.integration.infrastructure.config.AmapProperties;
 import com.rigour.shared.context.TenantContext;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -18,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -179,6 +187,47 @@ class AmapQuotaTest {
         assertThat(count("around", "sent")).isEqualTo(2);
     }
 
+    @Test void disabledPrimaryGoesStraightToBackupWithoutAnAmapRequestOrCoordinateShift() {
+        settings.setSearchEnabled(false);
+        settings.setReverseEnabled(false);
+        var backup = mock(StoreMapBackup.class);
+        var lookup = new StoreLookupService(pois, reverse, backup);
+        var lng = new BigDecimal("116.4");
+        var lat = new BigDecimal("39.9");
+        var row = new Poi("td", "测试店", "示例路", null, null, "110101", lng, lat, "TIANDITU");
+        var point = new IntakeLocation("RESOLVED", "示例路", "110101", 116.4, 39.9, "TIANDITU");
+        when(backup.enabled()).thenReturn(true);
+        when(backup.search("测试店", "110101", null, null, null)).thenReturn(List.of(row));
+        when(backup.search("测试店", "", lng, lat, 3000)).thenReturn(List.of(row));
+        when(backup.reverse(lng, lat, "GCJ02")).thenReturn(point);
+        assertThat(lookup.search("测试店", "110101", null, null, null)).containsExactly(row);
+        assertThat(lookup.search("测试店", "", lng, lat, 3000)).containsExactly(row);
+        assertThat(lookup.punchAddress(lng, lat)).isEqualTo(point);
+        verify(backup).reverse(lng, lat, "GCJ02");
+        // 没有为高德配置任何 Mock 响应，意外的 HTTP 请求会直接失败。
+    }
+
+    @Test void searchAndReverseAreIndependentAndDisabledOperationsNeverReuseProviderData() {
+        settings.setProviderResultCacheEnabled(true);
+        response("/geocode/regeo", ADDRESS);
+        response("/place/text", POI);
+        settings.setSearchEnabled(false);
+        denied(() -> pois.searchText("甲", "330105", 1, 20), "AMAP_DISABLED");
+        denied(() -> around("甲"), "AMAP_DISABLED");
+        denied(() -> pois.detail("B001"), "AMAP_DISABLED");
+        assertThat(reverse.resolveGcj02(BigDecimal.ONE, BigDecimal.ONE).status()).isEqualTo("RESOLVED");
+        settings.setReverseEnabled(false);
+        assertThat(reverse.resolveGcj02(BigDecimal.ONE, BigDecimal.ONE).errorCode()).isEqualTo("AMAP_DISABLED");
+        assertThat(reverse.resolve(BigDecimal.TEN, BigDecimal.TEN).errorCode()).isEqualTo("AMAP_DISABLED");
+        assertThat(pois.convertGps(BigDecimal.ONE, BigDecimal.ONE).coordinateSystem()).isEqualTo("GCJ02");
+        settings.setSearchEnabled(true);
+        assertThat(pois.searchText("甲", "330105", 1, 20).total()).isOne();
+        settings.setSearchEnabled(false);
+        denied(() -> pois.searchText("甲", "330105", 1, 20), "AMAP_DISABLED");
+        assertThat(count("text", "sent")).isOne();
+        assertThat(count("reverse", "sent")).isOne();
+    }
+
     @Test void disabledProviderDoesNotSendOrReuseResultsWhileLocalConversionRemainsAvailable() {
         settings.setProviderResultCacheEnabled(true);
         response("/place/text", POI);
@@ -305,14 +354,22 @@ class AmapQuotaTest {
         yaml.forEach(env.getPropertySources()::addLast);
         var defaults = Binder.get(env).bind("rigour.amap", AmapProperties.class).get();
         assertThat(defaults.isProviderResultCacheEnabled()).isFalse();
+        assertThat(defaults.isEndpointEnabled("around")).isFalse();
+        assertThat(defaults.isEndpointEnabled("text")).isFalse();
+        assertThat(defaults.isEndpointEnabled("detail")).isFalse();
+        assertThat(defaults.isEndpointEnabled("reverse")).isTrue();
         assertThat(defaults.getQps()).containsExactlyInAnyOrderEntriesOf(
                 Map.of("around",1, "text",1, "detail",1, "reverse",1));
         assertThat(defaults.getDailyBudget().values()).containsOnly(0);
         env.setProperty("RIGOUR_AMAP_PROVIDER_RESULT_CACHE_ENABLED","true");
+        env.setProperty("RIGOUR_AMAP_SEARCH_ENABLED", "true");
+        env.setProperty("RIGOUR_AMAP_REVERSE_ENABLED", "false");
         env.setProperty("RIGOUR_AMAP_QPS_TEXT","7");
         env.setProperty("RIGOUR_AMAP_DAILY_BUDGET_AROUND","123");
         var enabled = Binder.get(env).bind("rigour.amap", AmapProperties.class).get();
         assertThat(enabled.isProviderResultCacheEnabled()).isTrue();
+        assertThat(enabled.isEndpointEnabled("text")).isTrue();
+        assertThat(enabled.isEndpointEnabled("reverse")).isFalse();
         assertThat(enabled.getQps()).containsEntry("text", 7).containsEntry("around", 1);
         assertThat(enabled.getDailyBudget()).containsEntry("around",123).containsEntry("text",0);
     }

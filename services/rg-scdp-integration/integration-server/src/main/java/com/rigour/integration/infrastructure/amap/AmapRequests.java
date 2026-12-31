@@ -41,7 +41,7 @@ final class AmapRequests<K, V> {
         boolean enabled;
         synchronized (this) {
             String credential = properties.getWebKey();
-            String inactive = !properties.isWebServiceEnabled() ? "AMAP_DISABLED"
+            String inactive = !properties.isEndpointEnabled(endpoint) ? "AMAP_DISABLED"
                     : credential == null || credential.isBlank() ? "AMAP_WEB_KEY_MISSING" : null;
             if (inactive != null) {
                 if (!inactive.equals(inactiveReason)) {

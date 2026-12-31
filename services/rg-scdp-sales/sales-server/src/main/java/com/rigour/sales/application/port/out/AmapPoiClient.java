@@ -22,7 +22,11 @@ public interface AmapPoiClient {
     Coordinates convertGps(BigDecimal longitude, BigDecimal latitude);
     List<Coordinates> convertGpsBatch(List<GpsPoint> points);
     Address reverseGcj02(BigDecimal longitude, BigDecimal latitude);
-    record Address(String status, String address, String formattedAddress) {}
+    record Address(String status, String address, String formattedAddress, String provider) {
+        public Address(String status, String address, String formattedAddress) {
+            this(status, address, formattedAddress, "AMAP");
+        }
+    }
 
     record GpsPoint(BigDecimal longitude, BigDecimal latitude) {}
     record Coordinates(BigDecimal longitude,BigDecimal latitude,String coordinateSystem) {}

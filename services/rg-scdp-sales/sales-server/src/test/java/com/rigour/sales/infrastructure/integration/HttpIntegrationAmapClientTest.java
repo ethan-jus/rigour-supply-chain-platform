@@ -45,6 +45,25 @@ class HttpIntegrationAmapClientTest {
 
     @AfterEach void stop() { server.stop(0); }
 
+    @Test void onlyThePunchAddressQuerySignsItsPurposeAndRetainsProvider() {
+        body = """
+                {"code":"OK","data":{"status":"RESOLVED","formattedAddress":"示例路","provider":"TIANDITU"}}
+                """;
+        var address = client.reverseGcj02(BigDecimal.ONE, BigDecimal.TEN);
+        assertThat(address.provider()).isEqualTo("TIANDITU");
+        assertThat(address.formattedAddress()).isEqualTo("示例路");
+        assertThat(request.getRequestURI()).endsWith("/reverse-geocode/gcj02");
+        assertThat(request.getQueryString()).contains("purpose=punch").doesNotContain("key=", "tk=");
+        assertThat(signer.verify(request)).isTrue();
+        body = """
+                {"code":"OK","data":{"status":"RESOLVED","formattedAddress":"旧服务","adcode":"110101"}}
+                """;
+        assertThat(client.reverseGcj02(BigDecimal.ONE, BigDecimal.TEN).formattedAddress()).isEqualTo("旧服务");
+        client.resolve(BigDecimal.ONE, BigDecimal.TEN);
+        assertThat(request.getQueryString()).doesNotContain("purpose");
+        assertThat(signer.verify(request)).isTrue();
+    }
+
     @Test void nearbyUsesSignedIntegrationContractWithoutProviderKey() {
         body = """
                 {"code":"OK","data":{"items":[{"poiId":"B001","name":"球馆","address":"地址",

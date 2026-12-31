@@ -104,6 +104,22 @@ class SalesTrackAddressServiceTest {
         verify(history,times(1)).remember(tenant,employee,fix,"实际点");
     }
 
+    @Test void backupIsLabelledAndNeverStoredUnderThePrimaryProvidersRetentionPolicy() {
+        var fix = punch(20);
+        when(attendance.ownPunches(date)).thenReturn(new AuthorizedPunches(tenant, employee, List.of(fix)));
+        when(maps.reverseGcj02(fix.longitude(),fix.latitude()))
+                .thenReturn(new AmapPoiClient.Address("RESOLVED", null, "示例路", "TIANDITU"),
+                        new AmapPoiClient.Address("RESOLVED", null, "未知", "UNKNOWN"),
+                        new AmapPoiClient.Address("RESOLVED", null, "旧响应", null));
+        var resolved = service.ownPunchAddresses(date).getFirst();
+        assertThat(resolved.source()).isEqualTo("TIANDITU");
+        assertThat(resolved.address()).isEqualTo("示例路");
+        assertThat(service.ownPunchAddresses(date).getFirst().status()).isEqualTo("UNAVAILABLE");
+        verify(history, never()).remember(any(),any(),any(),any());
+        assertThat(service.ownPunchAddresses(date).getFirst().source()).isEqualTo("AMAP");
+        verify(history).remember(tenant,employee,fix,"旧响应");
+    }
+
     @Test void providerFailureNeverBecomesAStoredAddressOrBlocksCoordinates() {
         var fix = punch(20);
         when(attendance.ownPunches(date)).thenReturn(new AuthorizedPunches(tenant,employee,List.of(fix)));

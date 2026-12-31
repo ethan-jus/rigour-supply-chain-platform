@@ -132,7 +132,7 @@ final class AmapQuota {
             attempts = 0;
             budgetNotified = false;
         }
-        if (!properties.isWebServiceEnabled()) throw denied("AMAP_DISABLED", "disabled");
+        if (!properties.isEndpointEnabled(endpoint)) throw denied("AMAP_DISABLED", "disabled");
         if (blockedReason != null && blockedUntil.isAfter(now)) {
             throw denied(blockedReason, DAILY.equals(blockedReason) ? "daily_blocked"
                     : RATE.equals(blockedReason) ? "rate_blocked" : "circuit_blocked");

@@ -127,14 +127,17 @@ public class SalesTrackAddressService {
             var address = maps.reverseGcj02(punch.longitude(),punch.latitude());
             if (address != null && "RESOLVED".equals(address.status())
                     && address.formattedAddress() != null && !address.formattedAddress().isBlank()) {
-                if (canRemember) {
+                // 老版 Integration 的此接口仅返回高德，不带 provider。其他来源不继承高德留存开关。
+                String provider = address.provider() == null ? "AMAP" : address.provider();
+                if (!"AMAP".equals(provider) && !"TIANDITU".equals(provider)) return new Resolution("",null,null);
+                if (canRemember && "AMAP".equals(provider)) {
                     try {
                         history.remember(day.tenant(),day.profile(),punch,address.formattedAddress());
                     } catch (DataAccessException unavailable) {
                         log.warn("打卡地址历史暂不可写，原因 {}",unavailable.getClass().getSimpleName());
                     }
                 }
-                return new Resolution(address.formattedAddress(),"AMAP",null);
+                return new Resolution(address.formattedAddress(),provider,null);
             }
         } catch (AmapPoiException | IllegalStateException unavailable) {
             // 上游失败不写历史，客户端仍可查看设备坐标和原始精度。
