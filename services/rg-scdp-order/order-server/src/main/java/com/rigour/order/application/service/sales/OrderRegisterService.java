@@ -102,7 +102,7 @@ public class OrderRegisterService {
             Boolean hasDiscount, String sortBy, String sortDirection, String createdBy, Instant paymentTimeFrom, Instant paymentTimeTo,
             Instant settledFrom,
             Instant settledTo,
-            String settlementMethodCode, String paymentOwnerEmployeeCode) {
+            String settlementMethodCode, String paymentOwnerEmployeeCode, Long storeId) {
         CallerIdentity actor = actor(RegisterPage.ORDERS.permission());
         requireRange(settledFrom, settledTo, "结清日期范围无效");
         requireRange(paymentTimeFrom, paymentTimeTo, "paymentTimeFrom不能晚于paymentTimeTo");
@@ -121,7 +121,8 @@ public class OrderRegisterService {
                         text(paymentStatusCode, 64, "paymentStatusCode"),
                         hasUnpaid,
                         invoiceStatusCode(invoiceStatusCode),
-                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"), settledFrom, settledTo, settlementMethod(settlementMethodCode));
+                        dhbLinked, text(dhbOrderNo, 80, "dhbOrderNo"), hasDiscount, sortBy, sortDirection, text(createdBy, 200, "createdBy"), paymentTimeFrom, paymentTimeTo, Set.of(), Map.of(), text(paymentOwnerEmployeeCode, 50, "paymentOwnerEmployeeCode"), settledFrom, settledTo, settlementMethod(settlementMethodCode),
+                        optionalId(storeId, "storeId无效"));
         requireRange(orderDateFrom, orderDateTo, "orderDateFrom不能晚于orderDateTo");
         var result = store.orders(actor.tenantId().toString(), pageBegin(begin), pageStep(step), criteria);
         if (RegisterPage.snapshot()!=null) return withRegionNames(actor,result);

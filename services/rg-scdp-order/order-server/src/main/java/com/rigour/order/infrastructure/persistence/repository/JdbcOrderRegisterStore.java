@@ -971,6 +971,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
         like(where, "o.order_no", c.orderNo());
         like(where, DHB_ORDER_NO_EXPRESSION, c.dhbOrderNo());
         eq(where, "o.customer_id", c.customerId());
+        eq(where, "o.store_id", c.storeId());
         customerOrStore(where,c.customerName(),c.customerCode());
         customerRegion(where, c.regionCode());
         eq(where, "COALESCE(snap.employee_code,o.owner_employee_code)", c.ownerEmployeeCode());
@@ -1490,7 +1491,7 @@ public class JdbcOrderRegisterStore implements OrderRegisterStore {
                     criteria.orderNo(), criteria.customerId(), criteria.customerName(), criteria.customerCode(),
                     criteria.regionCode(), criteria.ownerEmployeeCode(), criteria.departmentIds(),
                     criteria.orderDateFrom(), criteria.orderDateTo(), criteria.orderStatusCode(),
-                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode(), null, null, null), RegisterPage.LINES);
+                    criteria.paymentStatusCode(), null, null, null, null, null, null, null, null, criteria.paymentTimeFrom(), criteria.paymentTimeTo(), criteria.departmentEmployeeCodes(), criteria.departmentRegionIds(), criteria.paymentOwnerEmployeeCode(), null, null, null, null), RegisterPage.LINES);
             boolean lineFiltered = criteria.hasDiscount() != null || (criteria.productKeyword() != null && !criteria.productKeyword().isBlank())
                     || (criteria.productCode() != null && !criteria.productCode().isBlank())
                     || (criteria.productIds() != null && !criteria.productIds().isEmpty());

@@ -114,19 +114,26 @@ public class JdbcStoreLifecycleStore implements StoreLifecycleStore {
                                String phase,Instant deadline,Long revision) {
         var policy=policies.currentPolicy(tenant);
         if(policy==null)throw new com.rigour.shared.core.exception.StateConflictException("客户保护规则尚未配置");
+        // 归店历史仅在计算展示日期时合并。上方 OwnershipProtection 已按本轮销售本人实际成交独立计算。
+        var linked=jdbc.queryForMap("""
+                SELECT linked_first_order_at,linked_last_order_at FROM crm_store_summary
+                WHERE tenant_id=? AND store_id=? FOR UPDATE
+                """,tenant,store);
+        var linkedFirst=instant(linked.get("linked_first_order_at"));
+        var linkedLast=instant(linked.get("linked_last_order_at"));
+        if(linkedFirst!=null && (first==null || linkedFirst.isBefore(first)))first=linkedFirst;
+        if(linkedLast!=null && (last==null || linkedLast.isAfter(last)))last=linkedLast;
         // 轮询保留归属版本的并发保护，订单状态和保护期只写一次汇总行。
         Instant expires=last==null?null:last.plusSeconds(policy.activityDays()*86400L);
         jdbc.update("""
-                UPDATE crm_store_summary q JOIN crm_store_master s ON s.tenant_id=q.tenant_id AND s.id=q.store_id
-                SET q.cooperation_status=IF(s.historical_cooperation_confirmed OR ? IS NOT NULL,'COOPERATED','NEVER'),
-                    q.first_cooperated_at=IF(s.historical_cooperation_confirmed,
-                      IF(s.historical_first_cooperated_at IS NULL,NULL,
-                         LEAST(s.historical_first_cooperated_at,COALESCE(?,s.historical_first_cooperated_at))),?),
+                UPDATE crm_store_summary q
+                SET q.cooperation_status=IF(? IS NOT NULL,'COOPERATED','NEVER'),
+                    q.first_cooperated_at=?,
                     q.last_order_at=?,q.order_synced_at=?,q.activity_status=?,q.activity_expires_at=?,
                     q.phase=COALESCE(?,q.phase),q.deadline_at=COALESCE(?,q.deadline_at),
                     q.ownership_revision=COALESCE(?,q.ownership_revision),q.updated_at=IF(? IS NULL,q.updated_at,?)
                 WHERE q.tenant_id=? AND q.store_id=?
-                """,ts(first),ts(first),ts(first),ts(last),ts(now),expires!=null&&expires.isAfter(now)?"ACTIVE":"UNKNOWN",
+                """,ts(first),ts(first),ts(last),ts(now),expires!=null&&expires.isAfter(now)?"ACTIVE":"UNKNOWN",
                 ts(expires),phase,ts(deadline),revision,revision,ts(now),tenant,store);
     }
     private Map<String,Object> visibleState(Cycle c) {

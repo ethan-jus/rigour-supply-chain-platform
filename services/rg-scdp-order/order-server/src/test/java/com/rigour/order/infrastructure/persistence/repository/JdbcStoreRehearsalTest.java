@@ -114,6 +114,69 @@ class JdbcStoreRehearsalTest {
         } finally { TestAuthorizationContext.clear(); }
     }
 
+    @Test void orderDatesAreTenantAndServiceScopedAndKeepEmptyLinks() {
+        var service=new StoreRehearsalService(new JdbcStoreRehearsal(db,new OrderDataScope(null,db)),evidence);
+        var t=tenant.toString();
+        assertThatThrownBy(()->scoped("ALL",StoreRehearsalService::orderDates))
+                .isInstanceOf(AuthorizationDeniedException.class);
+        String id=UUID.randomUUID().toString();
+        db.update("""
+                INSERT INTO order_customer_store_link VALUES
+                (?,1,?,UUID(),9007199254740995,'门店甲',0,253402300799999,'ACTIVE'),
+                (?,7,UUID(),UUID(),2,'门店乙',0,253402300799999,'ACTIVE'),
+                (?,1,UUID(),UUID(),3,'其他租户',0,253402300799999,'ACTIVE')
+                """,t,id,t,UUID.randomUUID().toString());
+        db.update("""
+                UPDATE order_sales_order o JOIN order_customer_store_link l
+                  ON o.customer_id=l.customer_id AND l.tenant_id=?
+                SET o.store_id=l.store_id,o.store_link_id=l.link_id WHERE o.tenant_id=?
+                """,t,t);
+        var crm=UUID.nameUUIDFromBytes(("service:"+CRM_SERVICE).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.util.function.BiFunction<UUID,Set<String>,CallerIdentity> identity=(principal,permissions)->
+                new CallerIdentity("SERVICE",principal,tenant,null,null,UUID.randomUUID(),0,0,0,Set.of(),permissions);
+        try {
+            TestAuthorizationContext.set(identity.apply(user,Set.of(DATES_READ)));
+            assertThatThrownBy(service::orderDates).isInstanceOf(AuthorizationDeniedException.class);
+            TestAuthorizationContext.set(identity.apply(crm,Set.of()));
+            assertThatThrownBy(service::orderDates).isInstanceOf(AuthorizationDeniedException.class);
+            TestAuthorizationContext.set(identity.apply(crm,Set.of(DATES_READ)));
+            var page=service.orderDates();
+            assertThat(page.tenantId()).isEqualTo(t);
+            var date=java.time.Instant.parse("2026-01-01T00:00:00Z");
+            assertThat(page.links()).hasSize(2).contains(new OrderDates(id,"9007199254740995",date,date));
+            assertThat(page.links()).filteredOn(r->"2".equals(r.storeId())).singleElement()
+                    .satisfies(row->assertThat(row.firstAt()).isNull());
+            for (String status:List.of("CANCELLED","DRAFT","DELETED")) {
+                db.update("UPDATE order_sales_order SET order_status_code=? WHERE tenant_id=? AND order_no='N1'",status,t);
+                assertThat(service.orderDates().links()).allMatch(r->r.firstAt()==null && r.lastAt()==null);
+            }
+            db.update("UPDATE order_sales_order SET order_status_code='COMPLETED',deleted=1 WHERE tenant_id=? AND order_no='N1'",t);
+            assertThat(service.orderDates().links()).allMatch(r->r.lastAt()==null);
+        } finally { TestAuthorizationContext.clear(); }
+    }
+
+    @Test void exactStoreFilterIgnoresNamesAndKeepsLedgerScopeAndPaging() {
+        var t=tenant.toString();
+        var id=9007199254740995L;
+        db.update("UPDATE order_sales_order SET customer_name_snapshot=? WHERE tenant_id=?",Long.toString(id),t);
+        db.update("UPDATE order_sales_order SET store_id=?,store_link_id=UUID() WHERE tenant_id=? AND customer_id IN (1,2,7,10)",id,t);
+        var criteria=new com.rigour.order.application.port.out.OrderRegisterStore.OrderCriteria(
+                null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,
+                "orderDate","desc",null,null,null,Set.of(),Map.of(),null,null,null,null,id);
+        var ledger=new JdbcOrderRegisterStore(db,new OrderDataScope(null,db));
+        assertThat(ledger.orders(t,0,2,criteria).items()).hasSize(2);
+        assertThat(ledger.orders(t,2,2,criteria).items()).hasSize(1);
+        assertThat(ledger.orders(t,0,20,criteria).items()).extracting(row->row.orderNo())
+                .containsExactlyInAnyOrder("N1","N2","N7");
+        assertThat(ledger.orders(UUID.randomUUID().toString(),0,20,criteria).items()).isEmpty();
+        var restricted=mock(OrderDataScope.class);
+        when(restricted.registerPredicate(any())).thenReturn(
+                new OrderDataScope.Predicate("o.owner_employee_code=?",List.of("SELF")));
+        var allowed=new JdbcOrderRegisterStore(db,restricted).orders(t,0,20,criteria);
+        assertThat(allowed.items()).extracting(row->row.orderNo()).containsExactly("N1");
+        assertThat(allowed.total()).isOne();
+    }
+
     @Test void exactLinkedHistoryIsCappedToVisibleStoreOrCode() {
         String t=tenant.toString();
         db.update("UPDATE order_sales_order SET store_id=customer_id+100,store_link_id=UUID() WHERE tenant_id=? AND customer_id IN (1,2,10)",t);

@@ -16,6 +16,7 @@ public interface SourceLinkStore {
                         List<History> history);
 
     interface Orders {
+        OrderSnapshot orderDates(String tenant);
         List<History> history(String region);
         List<History> linked(String storeId, String code);
     }

@@ -104,7 +104,7 @@ public class RegisterExports extends ExportEndpoints {
             Instant settledFrom,
             Instant settledTo,
             String settlementMethodCode,
-            String paymentOwnerEmployeeCode) {}
+            String paymentOwnerEmployeeCode, Long storeId) {}
 
     @PostMapping("/orders")
     public ApiResponse<ExportJobs.Status> orders(@RequestBody OrdersFilter q) {
@@ -141,7 +141,7 @@ public class RegisterExports extends ExportEndpoints {
                                 q.settledFrom(),
                                 q.settledTo(),
                                 q.settlementMethodCode(),
-                                q.paymentOwnerEmployeeCode()));
+                                q.paymentOwnerEmployeeCode(), q.storeId()));
     }
 
     public record LinesFilter(

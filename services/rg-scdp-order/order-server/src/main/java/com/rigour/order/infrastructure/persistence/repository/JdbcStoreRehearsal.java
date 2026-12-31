@@ -29,6 +29,27 @@ public class JdbcStoreRehearsal implements StoreRehearsal {
         this.scope = scope;
     }
 
+    @Override
+    public List<OrderDates> orderDates(String tenant) {
+        // 关联单来自历史导入，必须与当前门店、客户、关联 ID 同时吻合。保留没有有效单的关联。
+        return db.query("""
+                SELECT l.link_id,l.store_id,MIN(COALESCE(o.order_date,o.created_time)) first_at,
+                       MAX(COALESCE(o.order_date,o.created_time)) last_at
+                FROM order_customer_store_link l
+                LEFT JOIN order_sales_order o ON o.tenant_id=? AND o.store_link_id=l.link_id
+                  AND o.customer_id=l.customer_id AND o.store_id=l.store_id AND o.deleted=0
+                  AND o.order_status_code IN ('SUBMITTED','COMPLETED')
+                WHERE l.tenant_id=? AND l.status='ACTIVE'
+                GROUP BY l.tenant_id,l.link_id,l.store_id
+                """, (r,n) -> new OrderDates(r.getString("link_id"),r.getString("store_id"),
+                instant(r,"first_at"),instant(r,"last_at")), tenant,tenant);
+    }
+
+    private static java.time.Instant instant(ResultSet r, String name) throws SQLException {
+        var value = r.getObject(name, LocalDateTime.class);
+        return value == null ? null : value.toInstant(ZoneOffset.UTC);
+    }
+
     private static Long time(ResultSet r) throws SQLException {
         var date = r.getObject("order_date",LocalDateTime.class);
         return date == null ? null : date.toInstant(ZoneOffset.UTC).toEpochMilli();

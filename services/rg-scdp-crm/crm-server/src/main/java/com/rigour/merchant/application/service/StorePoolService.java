@@ -234,9 +234,12 @@ public class StorePoolService {
     private SourceDirectory directory;
 
     public StoreSources sources(String id,String view){
-        if(!profileEnabled || !sourcesEnabled || !"ALL".equals(view))throw new AuthorizationDeniedException("store-not-visible");
-        id(id);
-        var read = new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read");
+        if(!profileEnabled || !sourcesEnabled)throw new AuthorizationDeniedException("store-not-visible");
+        id(id);listView(view);
+        // 既要能打开当前视图的门店，也要有全库和来源的对应数据范围。
+        var read = "ALL".equals(view)
+                ? new StoreDetailRead(store,this::scope,id,view,"crm:store:source-read")
+                : new StoreDetailRead(store,this::scope,id,view,"crm:store:library-read","crm:store:source-read");
         return read.read(scope -> directory == null || !directory.national(scope.access().tenantId()) && !scope.ancestry(read.areaCode()).stream()
                 .anyMatch(node -> "610100".equals(node.code())) ? new StoreSources(id,"NOT_CONNECTED")
                 : directory.sources(scope,id));
@@ -689,7 +692,7 @@ public class StorePoolService {
         if(!references.businessStatusCodes(scope.access().tenantId()).contains(status))throw new RequestValidationException("请选择字典中启用的经营状态");
     }
     public Coverage coverage(Query q) {validate(q);var scope=scope("crm:coverage:read");return store.coverage(scope,q,typeCodes(scope,q));}
-    private static void listView(String view){if(!Set.of("PUBLIC","MINE","TEAM","COOPERATED","ALL").contains(view))throw new RequestValidationException("门店列表视图无效");}
+    private static void listView(String view){if(view==null || !Set.of("PUBLIC","MINE","TEAM","COOPERATED","ALL").contains(view))throw new RequestValidationException("门店列表视图无效");}
     private static void employee(StoreScope s) {if(s.access().employeeId()==null)throw new RequestValidationException("当前账号未关联有效员工，不能进行销售作业");}
     private static void id(String s) {if(s==null||!s.matches("[1-9][0-9]{0,18}"))throw new RequestValidationException("门店或记录ID无效");}
     private static void request(String s) {if(s==null||!s.matches("[A-Za-z0-9_-]{16,64}"))throw new RequestValidationException("请求标识无效");}
