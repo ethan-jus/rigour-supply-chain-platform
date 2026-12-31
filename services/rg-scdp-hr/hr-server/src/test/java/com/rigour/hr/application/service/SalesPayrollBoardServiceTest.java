@@ -151,8 +151,8 @@ class SalesPayrollBoardServiceTest {
                 "1", "SO-1", "A", "P-2", "RC-2", "B", "回款人乙", "MANUAL",
                 month.atDay(4), month.minusMonths(1).atEndOfMonth(), new BigDecimal("10000"), BigDecimal.ZERO,
                 "COMPLETE", List.of());
-        when(source.payrollSettlements(tenant.toString(), "B", month.atDay(1), month.atEndOfMonth()))
-                .thenReturn(List.of(closing));
+        when(source.payrollSettlementsBatch(tenant.toString(), List.of("A", "B"), month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(Map.of("A", List.of(), "B", List.of(closing)));
         when(store.employees(tenant.toString(), action))
                 .thenReturn(List.of(salesperson("A"), new PayrollEmployeeView(
                         "B", "回款人乙", 1L, "销售部", null, null, null, role)));
@@ -174,6 +174,45 @@ class SalesPayrollBoardServiceTest {
             assertThat(order.paymentOwnerCode()).isEqualTo("B");
         });
         verify(source, never()).payrollLines(anyString(), any(), any(), any());
+    }
+
+    @Test
+    void teamBatchesVisibleEmployeesAndNeverTreatsMissingSourcesAsZero() {
+        var tenant = UUID.randomUUID();
+        var user = UUID.randomUUID();
+        var read = "hr:payroll:read";
+        TestAuthorizationContext.set(new CallerIdentity(
+                "TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of(read)));
+        var month = YearMonth.of(2026, 10);
+        var source = mock(HrPayrollSource.class);
+        var store = mock(HrPayrollStore.class);
+        var service = new SalesPayrollBoardService(store, source, mock(SupplyAuthorizationClient.class),
+                mock(SalesStatementPublications.class), mock(HrAttendanceStore.class),
+                new PayrollSettlementAttribution(source, store, ""));
+        var employees = new ArrayList<PayrollEmployeeView>();
+        var rows = new LinkedHashMap<String, List<OrderPayrollSettlementView>>();
+        for (int i = 0; i < HrPayrollSource.EXPORT_BATCH_SIZE; i++) {
+            employees.add(salesperson("E" + i));
+            rows.put("E" + i, List.of());
+        }
+        employees.add(salesperson("C"));
+        employees.add(salesperson("D"));
+        when(store.employees(tenant.toString(), read)).thenReturn(employees);
+        var confirmed = saved("C", "CONFIRMED", "1200");
+        when(store.monthRecords(tenant.toString(), month.toString(), read)).thenReturn(List.of(confirmed));
+        when(source.payrollSettlementsBatch(tenant.toString(), List.copyOf(rows.keySet()),
+                month.atDay(1), month.atEndOfMonth())).thenReturn(rows);
+        when(source.payrollSettlementsBatch(tenant.toString(), List.of("D"), month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(Map.of());
+        var team = service.team(month.toString()).employees();
+        assertThat(team).hasSize(employees.size());
+        assertThat(team.getFirst().basis()).isZero();
+        assertThat(team.get(rows.size()).basis()).isEqualByComparingTo("1200");
+        assertThat(team.getLast().basis()).isNull();
+        assertThat(team.getLast().issues()).anyMatch(issue -> issue.contains("来源暂不可用"));
+        verify(source).payrollSettlementsBatch(eq(tenant.toString()), eq(List.of("D")), any(), any());
+        verify(source, times(2)).payrollSettlementsBatch(any(), any(), any(), any());
+        verify(source, never()).payrollSettlements(any(), any(), any(), any());
     }
 
     private static PayrollEmployeeView salesperson(String employeeCode) {
@@ -202,8 +241,6 @@ class SalesPayrollBoardServiceTest {
         var records = List.of(saved("A", "READY", "3000"), saved("B", "READY", "7000"),
                 saved("C", "PAID", "1200"));
         when(store.monthRecords(eq(tenant.toString()), eq(month.toString()), anyString())).thenReturn(records);
-        when(source.payrollSettlements(tenant.toString(), "B", month.atDay(1), month.atEndOfMonth()))
-                .thenReturn(List.of(closing));
         when(source.payrollSettlementsBatch(tenant.toString(), List.of("A", "B"), month.atDay(1), month.atEndOfMonth()))
                 .thenReturn(Map.of("A", List.of(), "B", List.of(closing)));
 
@@ -225,6 +262,46 @@ class SalesPayrollBoardServiceTest {
         assertThat(projection.getFirst().settled()).isZero();
         assertThat(projection.get(1).settled()).isEqualByComparingTo("10000");
         assertThat(projection.getLast().settled()).isEqualByComparingTo("1200");
+    }
+
+    @Test
+    void unchangedReceiptDoesNotValidateAnUnconfirmedOriginalSellerStandard() {
+        var tenant = UUID.randomUUID();
+        var user = UUID.randomUUID();
+        var read = "hr:payroll:read";
+        TestAuthorizationContext.set(new CallerIdentity(
+                "TENANT", user, tenant, user, null, UUID.randomUUID(), 0, 0, 0, Set.of(), Set.of(read)));
+        var month = YearMonth.of(2026, 10);
+        var source = mock(HrPayrollSource.class);
+        var store = mock(HrPayrollStore.class);
+        var service = new SalesPayrollBoardService(store, source, mock(SupplyAuthorizationClient.class),
+                mock(SalesStatementPublications.class), mock(HrAttendanceStore.class),
+                new PayrollSettlementAttribution(source, store, ""));
+        var row = saved("B", "READY", "10000");
+        var line = mock(PayrollCommissionDetailView.class);
+        var trace = mock(PayrollCommissionTraceView.class);
+        var diagnostic = mock(PayrollCommissionDiagnosticView.class);
+        when(line.recipientRoleCode()).thenReturn("SALES");
+        when(line.trace()).thenReturn(trace);
+        when(trace.diagnostic()).thenReturn(diagnostic);
+        when(diagnostic.closingPayerCode()).thenReturn("B");
+        when(diagnostic.departmentSource()).thenReturn("PAID_DATE_ASSIGNMENT");
+        when(row.calculation().details()).thenReturn(List.of(line));
+        var closing = new OrderPayrollSettlementView("1", "SO-1", "A", "P-2", "RC-2", "B", "乙", "MANUAL",
+                month.atDay(4), month.atDay(3), new BigDecimal("10000"), BigDecimal.ZERO, "COMPLETE", List.of());
+        when(store.monthRecords(tenant.toString(), month.toString(), read)).thenReturn(List.of(row));
+        when(source.payrollSettlementsBatch(tenant.toString(), List.of("B"), month.atDay(1), month.atEndOfMonth()))
+                .thenReturn(Map.of("B", List.of(closing)));
+        var old = service.team(month.toString()).employees().getFirst();
+        assertThat(old.issues()).containsExactly(PayrollPerformanceReportFacts.PREVIOUS_COMMISSION);
+        assertThat(old.commission()).isNull();
+        assertThat(old.net()).isNull();
+        assertThat(old.basis()).isEqualByComparingTo("10000");
+        when(row.statusCode()).thenReturn("CONFIRMED");
+        assertThat(PayrollPerformanceReportFacts.previousCommission(row)).isFalse();
+        when(row.statusCode()).thenReturn("READY");
+        when(diagnostic.departmentSource()).thenReturn("CLOSING_PAYER_ASSIGNMENT");
+        assertThat(service.team(month.toString()).employees().getFirst().commission()).isEqualByComparingTo("90");
     }
 
     private static PayrollDetailView saved(String code, String status, String share) {

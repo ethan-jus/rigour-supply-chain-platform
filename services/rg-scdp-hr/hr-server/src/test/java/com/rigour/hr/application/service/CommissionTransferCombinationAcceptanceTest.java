@@ -6,7 +6,6 @@ import static org.mockito.Mockito.*;
 
 import com.rigour.hr.api.v1.model.*;
 import com.rigour.hr.application.port.out.HrPayrollComponentStore;
-import com.rigour.hr.application.port.out.HrPayrollStore.CommissionRosterDepartment;
 import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentDate;
 import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentEvidence;
 import com.rigour.hr.application.port.out.HrPayrollStore.DepartmentInstant;
@@ -57,20 +56,21 @@ class CommissionTransferCombinationAcceptanceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"true,false,80,original-new", "false,false,80,original-new", "true,true,90,transfer"})
-    void closingPayerUsesVerifiedOrderDepartmentOnlyAfterOriginalSellerLeaves(
-            boolean frozenDepartment, boolean transferred, String amount, String matchedRule) {
+    @CsvSource({"true,1,80,original-new", "false,2,90,transfer", "true,2,90,transfer"})
+    void closingPayerUsesOwnDepartmentOnSettlementDayEvenWhenOrderHasASellerDepartment(
+            boolean frozenDepartment, long payerDepartment, String amount, String matchedRule) {
         var line = withoutOrderDepartmentUnlessFrozen(frozenDepartment);
         configureDepartureRules(true);
-        mockHistoricalDepartments(line, new DepartmentEvidence(1L, 1, false),
-                transferred ? new DepartmentEvidence(2L, 1, false) : new DepartmentEvidence(null, 0, true));
+        var date = new DepartmentDate("B", line.fullyPaidDate());
+        doReturn(Map.of(date, new DepartmentEvidence(payerDepartment, 1, false)))
+                .when(fixture.store).payrollDepartmentEvidenceAt("t", Set.of(date));
         var month = YearMonth.from(line.fullyPaidDate());
         var collector = new PayrollEmployeeView("B", "回款人", 3L, "回款部门", null,
                 LocalDate.of(2026, 1, 1), null, "SALES");
         var settlement = new ConfiguredCommissionService.SettlementSales(List.of(line), List.of());
         var single = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(fixture.scheme),
                 List.of(), List.of(), null, settlement);
-        var evidence = fixture.service.exportEvidence("t", month, Map.of("B", List.of(line)), List.of());
+        var evidence = fixture.service.exportEvidence("t", month, Map.of("B", List.of(line)), List.of(), true);
         var batch = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(fixture.scheme),
                 List.of(), List.of(), evidence, settlement);
 
@@ -81,15 +81,14 @@ class CommissionTransferCombinationAcceptanceTest {
             assertThat(detail.sourceEmployeeCode()).isEqualTo("A");
             assertThat(detail.trace().cityCode()).isEqualTo("C");
             assertThat(detail.trace().schemeVersionId()).isEqualTo(matchedRule);
-            assertThat(detail.message().contains("原销售已离职")).isEqualTo(!transferred);
+            assertThat(detail.message()).doesNotContain("原销售已离职");
         });
         var snapshot = single.detailsWithDiagnostics().getFirst().trace().diagnostic();
         assertThat(snapshot.originalSellerCode()).isEqualTo("A");
         assertThat(snapshot.recipientEmployeeCode()).isEqualTo("B");
         assertThat(snapshot.closingPayerCode()).isEqualTo("B");
-        assertThat(snapshot.departmentId()).isEqualTo(transferred ? 2L : 1L);
-        assertThat(snapshot.departmentSource()).isEqualTo(transferred
-                ? "PAID_DATE_ASSIGNMENT" : "ORDER_DEPARTMENT_AFTER_DEPARTURE");
+        assertThat(snapshot.departmentId()).isEqualTo(payerDepartment);
+        assertThat(snapshot.departmentSource()).isEqualTo("CLOSING_PAYER_ASSIGNMENT");
         assertThat(snapshot.ruleDate()).isEqualTo(line.fullyPaidDate());
         assertThat(snapshot.ruleVersionId()).isEqualTo(matchedRule);
         assertThat(snapshot.ruleCode()).isEqualTo("PCR-" + matchedRule);
@@ -122,47 +121,63 @@ class CommissionTransferCombinationAcceptanceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"MATCH," , "MISMATCH,ORDER_ROSTER_CITY_MISMATCH", "MISSING,ORDER_CITY_EVIDENCE_MISSING",
-            "UNAVAILABLE,ORDER_CITY_EVIDENCE_UNAVAILABLE"})
-    void formerSellerWithoutAnyAssignmentUsesRosterDepartmentOnlyWhenOrderCityCorroborates(
-            String scenario, String expectedIssue) {
-        var line = withoutOrderDepartmentUnlessFrozen(false);
+    @CsvSource({"0,,CLOSING_PAYER_DEPARTMENT_MISSING", "2,,CLOSING_PAYER_DEPARTMENT_AMBIGUOUS",
+            "1,3,CLOSING_PAYER_RULE_UNCONFIGURED"})
+    void missingClosingPayerStandardCannotBorrowTheOriginalSellerRule(int count, Long dept, String issue) {
+        var line = withoutOrderDepartmentUnlessFrozen(true);
         configureDepartureRules(true);
-        mockHistoricalDepartments(line, new DepartmentEvidence(null, 0, false),
-                new DepartmentEvidence(null, 0, true));
-        var orderDate = new DepartmentDate("A", line.orderDate());
-        when(fixture.store.commissionRosterDepartments("t", Set.of(orderDate)))
-                .thenReturn(Map.of(orderDate, new CommissionRosterDepartment(1L, "东莞")));
-        switch (scenario) {
-            case "MATCH" -> when(fixture.source.orderCityNames("t")).thenReturn(Map.of("C", "东莞市"));
-            case "MISMATCH" -> when(fixture.source.orderCityNames("t")).thenReturn(Map.of("C", "金华市"));
-            case "UNAVAILABLE" -> when(fixture.source.orderCityNames("t")).thenThrow(new IllegalStateException("CRM unavailable"));
-            default -> when(fixture.source.orderCityNames("t")).thenReturn(Map.of());
-        }
-        var month = YearMonth.from(line.fullyPaidDate());
-        var collector = new PayrollEmployeeView("B", "回款人", 3L, "回款部门", null,
+        var date = new DepartmentDate("B", line.fullyPaidDate());
+        doReturn(Map.of(date, new DepartmentEvidence(dept, count, false)))
+                .when(fixture.store).payrollDepartmentEvidenceAt("t", Set.of(date));
+        var collector = new PayrollEmployeeView("B", "回款人", 1L, "当前部门", null,
                 LocalDate.of(2026, 1, 1), null, "SALES");
         var settlement = new ConfiguredCommissionService.SettlementSales(List.of(line), List.of());
-        var single = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(fixture.scheme),
-                List.of(), List.of(), null, settlement);
-        var evidence = fixture.service.exportEvidence("t", month, Map.of("B", List.of(line)), List.of(), List.of(line));
-        var batch = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(fixture.scheme),
-                List.of(), List.of(), evidence, settlement);
+        var result = fixture.service.calculate("t", collector, YearMonth.from(line.fullyPaidDate()),
+                fixture.scheme, List.of(fixture.scheme), List.of(), List.of(), null, settlement);
+        assertThat(result.issues()).singleElement().asString().contains("结清回款人");
+        var detail = result.detailsWithDiagnostics().getFirst();
+        assertThat(detail.released()).isNull();
+        assertThat(detail.trace().diagnostic().issueCode()).isEqualTo(issue);
+        verify(fixture.source, never()).orderCityNames(anyString());
+    }
 
-        assertThat(batch).isEqualTo(single);
-        var detail = single.detailsWithDiagnostics().getFirst();
-        var diagnostic = detail.trace().diagnostic();
-        assertThat(diagnostic.issueCode()).isEqualTo(expectedIssue);
-        if (expectedIssue == null) {
-            assertThat(detail.released()).isEqualByComparingTo("80");
-            assertThat(diagnostic.departmentId()).isEqualTo(1L);
-            assertThat(diagnostic.departmentSource()).isEqualTo("VERIFIED_ROSTER_CITY");
-            assertThat(diagnostic.ruleDate()).isEqualTo(line.fullyPaidDate());
-        } else {
-            assertThat(detail.released()).isNull();
-            assertThat(diagnostic.departmentId()).isNull();
+    @Test
+    void transferredOrdersBeforeHireUseClosingMonthAndPayerForAllFourProductLines() {
+        configureDepartureRules(false);
+        var catalog = mock(HrPayrollComponentStore.class);
+        when(catalog.versions("t")).thenReturn(List.of(
+                commission("old", 1, "2026-07-01", "9999-12-31", "ORDER_DATE", "ORDER_DATE", "9", "1"),
+                commission("payer", 2, "2026-12-01", "9999-12-31", "ORDER_DATE", "ORDER_DATE", "4", "1")));
+        fixture.service.setRules(new PayrollRuleResolver(catalog));
+        var month = YearMonth.of(2026, 12);
+        var date = new DepartmentDate("B", month.atDay(4));
+        doReturn(Map.of(date, new DepartmentEvidence(2L, 1, false)))
+                .when(fixture.store).payrollDepartmentEvidenceAt("t", Set.of(date));
+        var collector = new PayrollEmployeeView("B", "接手人", 3L, "月底部门", null,
+                LocalDate.of(2026, 8, 21), null, "SALES");
+        var lines = new ArrayList<OrderPayrollLineView>();
+        for (int i = 0; i < 4; i++) {
+            var total = BigDecimal.valueOf(i < 2 ? 156 : 390);
+            var lineAmount = BigDecimal.valueOf(i < 2 ? 78 : i == 2 ? 234 : 156);
+            lines.add(new OrderPayrollLineView("L" + i, "O" + i / 2, "NO" + i / 2, "A", "C", null,
+                    1L, 1L, "方便面", "BOX", LocalDate.of(2026, 7, 21), BigDecimal.ONE, lineAmount,
+                    total, total, total, month.atDay(4), BigDecimal.ZERO, null, "COMPLETE"));
         }
-        verify(fixture.source, times(2)).orderCityNames("t");
+        var settlement = new ConfiguredCommissionService.SettlementSales(lines, List.of());
+        var single = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(),
+                List.of(), List.of(), null, settlement);
+        var evidence = fixture.service.exportEvidence("t", month, Map.of("B", lines), List.of(), true);
+        var batch = fixture.service.calculate("t", collector, month, fixture.scheme, List.of(),
+                List.of(), List.of(), evidence, settlement);
+        assertThat(batch).isEqualTo(single);
+        assertThat(single.issues()).isEmpty();
+        assertThat(single.released()).isEqualByComparingTo("21.84");
+        assertThat(single.detailsWithDiagnostics()).hasSize(4).allSatisfy(detail -> {
+            assertThat(detail.sourceEmployeeCode()).isEqualTo("A");
+            assertThat(detail.trace().diagnostic().ruleDate()).isEqualTo(month.atDay(4));
+            assertThat(detail.trace().diagnostic().ruleVersionId()).isEqualTo("payer");
+        });
+        verify(fixture.store, times(2)).payrollDepartmentEvidenceAt("t", Set.of(date));
     }
 
     @ParameterizedTest

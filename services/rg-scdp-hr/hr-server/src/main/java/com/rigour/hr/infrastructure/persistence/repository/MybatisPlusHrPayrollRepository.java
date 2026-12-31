@@ -277,16 +277,6 @@ public class MybatisPlusHrPayrollRepository implements HrPayrollStore {
                         HrPayrollReferenceMapper.DepartmentOnInstant::departmentId));
     }
 
-    @Override
-    public Map<DepartmentDate, CommissionRosterDepartment> commissionRosterDepartments(
-            String tenant, Collection<DepartmentDate> orderDates) {
-        if (orderDates.isEmpty()) return Map.of();
-        return references.commissionRosterDepartmentDates(tenant, departmentDatesJson(orderDates)).stream()
-                .collect(Collectors.toUnmodifiableMap(
-                        row -> new DepartmentDate(row.employeeCode(), row.businessDate()),
-                        row -> new CommissionRosterDepartment(row.departmentId(), row.sourceCity())));
-    }
-
     private String departmentDatesJson(Collection<DepartmentDate> dates) {
         return json.writeValueAsString(dates.stream().distinct()
                 .map(date -> Map.of("employeeCode", date.employeeCode(), "date", date.date().toString()))

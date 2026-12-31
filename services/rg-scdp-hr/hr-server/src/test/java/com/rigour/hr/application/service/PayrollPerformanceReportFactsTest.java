@@ -19,6 +19,18 @@ class PayrollPerformanceReportFactsTest {
         ((ObjectNode)node.get("calculation")).set("scheme", json.valueToTree(snapshot));
         return json.treeToValue(node, PayrollDetailView.class);
     }
+    @Test void unresolvedSellerSnapshotWithoutProductLinesRequiresReviewOnlyBeforeConfirmation() {
+        ObjectNode saved = json.valueToTree(row());
+        ObjectNode calculation = (ObjectNode) saved.get("calculation");
+        calculation.putArray("details");
+        calculation.putArray("issues").add("SO1：订单日期或原销售归属缺失，无法匹配提成规则");
+        for (String state : List.of("READY", "REVIEW", "CONFIRMED", "PAID")) {
+            saved.put("statusCode", state);
+            assertThat(PayrollPerformanceReportFacts.previousCommission(json.treeToValue(saved, PayrollDetailView.class)))
+                    .isEqualTo("READY".equals(state) || "REVIEW".equals(state));
+        }
+    }
+
     @Test void newJoinerIsExemptRatherThanMissingAndOtherTargetsRemainIndependent() {
         var r = row();
         var report = HrPayrollPerformanceExportService.summarize(r, List.of(), Map.of(), Map.of(), null, null);

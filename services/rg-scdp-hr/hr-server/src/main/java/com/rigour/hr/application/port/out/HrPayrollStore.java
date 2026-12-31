@@ -86,11 +86,6 @@ public interface HrPayrollStore {
     Map<DepartmentInstant, Long> payrollDepartmentsAtOrderTime(
             String tenant, Collection<DepartmentInstant> instants);
 
-    record CommissionRosterDepartment(long departmentId, String sourceCity) {}
-
-    Map<DepartmentDate, CommissionRosterDepartment> commissionRosterDepartments(
-            String tenant, Collection<DepartmentDate> orderDates);
-
     /** Employee codes must already have passed the caller's data scope. */
     List<SalaryTemplateAssignment> salaryTemplateAssignments(
             String tenant, List<String> codes, LocalDate from, LocalDate until);
