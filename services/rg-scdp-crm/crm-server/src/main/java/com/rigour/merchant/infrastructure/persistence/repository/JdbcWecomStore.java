@@ -7,6 +7,7 @@ import com.rigour.merchant.application.port.out.WecomStore;
 import com.rigour.merchant.application.service.StoreScope;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
@@ -30,8 +31,19 @@ public class JdbcWecomStore implements WecomStore {
     private static final String LINKED=" EXISTS (SELECT 1 FROM crm_store_contact c WHERE c.tenant_id=i.tenant_id AND c.contact_id=i.contact_id AND c.status_code='ACTIVE')";
     private record Filter(String sql,List<Object> args) {}
     private Filter filter(StoreScope s,boolean mine){
+        return filter(s,mine,null);
+    }
+    private Filter filter(StoreScope s,boolean mine,Period period){
         var args=new ArrayList<Object>();args.add(s.access().tenantId());if(mine)args.add(s.access().employeeId());
-        return new Filter(BASE+(mine?" AND r.employee_id=?":"")+")",args);
+        // Keep date and owner on the same active relation. Historical imports count by
+        // their actual add time. The independent acquisition flag never changes here.
+        String sql=BASE+(mine?" AND r.employee_id=?":"");
+        if(period!=null){
+            sql+=" AND r.added_at>=? AND r.added_at<?";
+            args.add(Timestamp.from(period.start()));
+            args.add(Timestamp.from(period.until()));
+        }
+        return new Filter(sql+")",args);
     }
     private long count(Filter f,String extra,Object... more){var args=new ArrayList<>(f.args());Collections.addAll(args,more);return jdbc.queryForObject("SELECT COUNT(DISTINCT COALESCE(i.contact_id,i.id))"+f.sql()+extra,Long.class,args.toArray());}
     @Override @Transactional(readOnly=true) public StoreSummary storeSummary(StoreScope s,String store){
@@ -40,6 +52,9 @@ public class JdbcWecomStore implements WecomStore {
         return new StoreSummary(people.size(),people.stream().filter(p->p.methods().stream().anyMatch(m->"PHONE".equals(m.type())&&!"INVALID".equals(m.status()))).count(),connected?people.stream().filter(p->!p.wecomRelations().isEmpty()).count():null,connected?"PARTIAL":"NOT_CONNECTED");
     }
     @Override @Transactional(readOnly=true) public Summary summary(StoreScope s,boolean mine,Instant from,Instant now){
+        return summary(s,mine,from,now,null);
+    }
+    @Override @Transactional(readOnly=true) public Summary summary(StoreScope s,boolean mine,Instant from,Instant now,Period period){
         var args=new ArrayList<Object>();args.add(s.access().tenantId());if(mine)args.add(s.access().employeeId());
         var times=jdbc.query("SELECT MIN(observed_at) observed_at FROM crm_wecom_sync WHERE tenant_id=?"+(mine?" AND employee_id=?":""), (r,n)->r.getTimestamp(1),args.toArray());
         var time=times.isEmpty()?null:times.getFirst();
@@ -55,11 +70,29 @@ public class JdbcWecomStore implements WecomStore {
         long covered=jdbc.queryForObject("SELECT COUNT(DISTINCT q.store_id) FROM crm_store_summary q JOIN crm_store_contact c ON c.tenant_id=q.tenant_id AND c.store_id=q.store_id WHERE q.tenant_id=? AND q.admin_area_version=? AND q.record_status='ACTIVE' AND c.status_code='ACTIVE' AND ("+access.sql()+")"+(mine?" AND q.pool_type='PRIVATE' AND q.owner_employee_id=?":"")+" AND EXISTS (SELECT 1 FROM crm_wecom_identity i JOIN crm_wecom_relation r ON r.tenant_id=i.tenant_id AND r.identity_id=i.id WHERE i.tenant_id=c.tenant_id AND i.contact_id=c.contact_id AND r.active=1"+(mine?" AND r.employee_id=?":"")+")",Long.class,coverageArgs.toArray());
         var newArgs=new ArrayList<Object>();newArgs.add(s.access().tenantId());newArgs.add(Timestamp.from(from));newArgs.add(Timestamp.from(now));if(mine)newArgs.add(s.access().employeeId());
         long newly=jdbc.queryForObject("SELECT COUNT(DISTINCT COALESCE(i.contact_id,i.id)) FROM crm_wecom_identity i WHERE i.tenant_id=? AND EXISTS (SELECT 1 FROM crm_wecom_relation n WHERE n.tenant_id=i.tenant_id AND n.identity_id=i.id AND n.acquisition=1 AND n.added_at>=? AND n.added_at<?"+(mine?" AND n.employee_id=?":"")+")",Long.class,newArgs.toArray());
-        return new Summary(time.toInstant().isBefore(now.minusSeconds(86400))?"STALE":mine?"READY":"PARTIAL",time.toInstant(),active,linked,active-linked,covered,newly);
+        Long added=period==null?null:count(filter(s,mine,period),"");
+        return new Summary(time.toInstant().isBefore(now.minusSeconds(86400))?"STALE":mine?"READY":"PARTIAL",
+                time.toInstant(),active,linked,active-linked,covered,newly,true,added,
+                period==null?null:period.from(),period==null?null:period.to());
     }
     @Override @Transactional(readOnly=true) public Page list(StoreScope s,boolean mine,boolean pending,String cursor,int size){
-        var f=filter(s,mine);String where=pending?" AND NOT "+LINKED:"";
+        return list(s,mine,new Search(pending?"PENDING":"ALL","",null),cursor,size);
+    }
+    @Override @Transactional(readOnly=true) public Page list(StoreScope s,boolean mine,Search search,String cursor,int size){
+        var added="ADDED".equals(search.filter())?search.period():null;
+        var f=filter(s,mine,added);
+        String where=switch(search.filter()){
+            case "PENDING" -> " AND NOT "+LINKED;
+            case "LINKED" -> " AND "+LINKED;
+            default -> "";
+        };
         boolean redact=contacts.redacted(s);
+        if(!search.keyword().isBlank()){
+            if(redact)throw new AuthorizationDeniedException("wecom-contact-search");
+            where+=" AND LOCATE(LOWER(?),LOWER(COALESCE((SELECT p.name FROM crm_contact_person p"
+                    +" WHERE p.tenant_id=i.tenant_id AND p.id=i.contact_id),i.display_name)))>0";
+            f.args().add(search.keyword());
+        }
         long total=redact?jdbc.queryForObject("SELECT COUNT(*)"+f.sql()+where,Long.class,f.args().toArray()):count(f,where);var args=new ArrayList<>(f.args());
         String having="";if(cursor!=null&&!cursor.isBlank()){having=" HAVING MIN(i.id)<CAST(? AS SIGNED)";args.add(cursor);}args.add(size+1);
         var ids=jdbc.queryForList("SELECT MIN(i.id)"+f.sql()+where+" GROUP BY "+(redact?"i.id":"COALESCE(i.contact_id,i.id)")+" "+having+" ORDER BY MIN(i.id) DESC LIMIT ?",String.class,args.toArray());
@@ -68,7 +101,10 @@ public class JdbcWecomStore implements WecomStore {
                 person.stores().stream().map(store -> new JdbcContactRoles.Key(store.id(), person.contactId()))).toList());
         var result = items.stream().map(person -> new Person(person.id(),person.contactId(),person.name(),person.linked(),
                 person.stores().stream().map(store -> new Store(store.id(),store.name(),store.role(),
-                        batch.project(readRoles,store.id(),person.contactId(),store.role()))).toList(),person.relations())).toList();
+                        batch.project(readRoles,store.id(),person.contactId(),store.role()))).toList(),person.relations(),
+                search.period()==null?null:person.relations().stream().map(StoreContactModels.WecomRelation::addedAt)
+                        .filter(date->added==null || !date.isBefore(added.start()) && date.isBefore(added.until()))
+                        .max(Instant::compareTo).map(date->date.atZone(WorkbenchHistory.ZONE).toLocalDate()).orElse(null))).toList();
         return new Page(total,result,more?ids.getLast():null);
     }
     private Person person(StoreScope s,String id,boolean mine,boolean redact){

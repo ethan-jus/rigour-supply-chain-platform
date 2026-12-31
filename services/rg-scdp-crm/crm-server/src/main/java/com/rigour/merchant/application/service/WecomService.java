@@ -4,6 +4,8 @@ import com.rigour.merchant.api.v1.model.WecomModels.*;
 import com.rigour.merchant.application.port.out.WecomStore;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
+import com.rigour.shared.core.time.WorkbenchHistory;
+import java.time.format.DateTimeParseException;
 import java.time.*;
 import java.util.*;
 import org.springframework.stereotype.Service;
@@ -27,9 +29,34 @@ public class WecomService {
             throw new AuthorizationDeniedException("store-contact-private-access");
         return pools.contactRead(id,view,scope->store.storeSummary(scope,id));
     }
-    public Summary summary(String view){
-        var now=clock.instant();var from=now.atZone(ZoneId.of("Asia/Shanghai")).withDayOfMonth(1).toLocalDate().atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant();
-        return store.summary(scope(view),"MINE".equals(view),from,now);
+    private WecomStore.Period period(String from,String to) {
+        if(from==null || to==null || from.length()!=10 || to.length()!=10)bad("请填写完整的企微统计日期");
+        try {
+            var start=LocalDate.parse(from);
+            var end=LocalDate.parse(to);
+            WorkbenchHistory.at(clock).requireRange(start,end);
+            return new WecomStore.Period(start,end);
+        } catch(DateTimeParseException e) {
+            throw new RequestValidationException("企微统计日期无效");
+        }
+    }
+    public Summary summary(String view){ return summary(view,null,null); }
+    public Summary summary(String view,String from,String to){
+        var rights=scope(view);
+        var now=clock.instant();
+        var month=now.atZone(WorkbenchHistory.ZONE).withDayOfMonth(1).toLocalDate()
+                .atStartOfDay(WorkbenchHistory.ZONE).toInstant();
+        var range=from==null && to==null ? null : period(from,to);
+        return store.summary(rights,"MINE".equals(view),month,now,range);
+    }
+    public Page query(ContactQuery q){
+        if(q==null || !Set.of("ALL","PENDING","LINKED","ADDED").contains(Objects.toString(q.filter(),""))
+                || q.size()<1 || q.size()>100 || q.cursor()!=null && !q.cursor().isEmpty() && !id(q.cursor()))
+            bad("企微筛选条件无效");
+        var keyword=Objects.toString(q.keyword(),"").strip();
+        if(keyword.length()>100 || keyword.codePoints().anyMatch(Character::isISOControl))bad("企微搜索关键词无效");
+        var search=new WecomStore.Search(q.filter(),keyword,period(q.from(),q.to()));
+        return store.list(scope("MINE"),true,search,q.cursor(),q.size());
     }
     public Page list(String view,boolean pending,String cursor,int size){
         if(size<1||size>100||cursor!=null&&!cursor.isBlank()&&!id(cursor))bad("企微分页参数无效");

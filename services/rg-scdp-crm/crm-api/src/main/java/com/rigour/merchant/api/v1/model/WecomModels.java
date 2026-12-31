@@ -2,6 +2,7 @@ package com.rigour.merchant.api.v1.model;
 
 import com.rigour.merchant.api.v1.model.StoreContactModels.Role;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 public final class WecomModels {
@@ -14,12 +15,27 @@ public final class WecomModels {
         }
     }
     public record Person(String id,String contactId,String name,boolean linked,List<Store> stores,
-                         List<StoreContactModels.WecomRelation> relations) {}
+                         List<StoreContactModels.WecomRelation> relations,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         LocalDate addedOn) {
+        public Person(String id,String contactId,String name,boolean linked,List<Store> stores,
+                      List<StoreContactModels.WecomRelation> relations){
+            this(id,contactId,name,linked,stores,relations,null);
+        }
+    }
     public record Page(long total,List<Person> items,String nextCursor) {}
+    // Search terms go in the body. A mobile query never accepts a seller or tenant ID.
+    public record ContactQuery(String filter,String keyword,String from,String to,String cursor,int size) {}
     // NOT_CONNECTED describes the requested scope. An empty personal scope cannot tell
     // whether the tenant has other snapshots, or whether credentials are configured.
     public record Summary(String dataStatus,Instant syncedAt,Long activeContacts,Long linkedContacts,
-                          Long pendingContacts,Long coveredStores,Long newContacts,boolean hasTenantSnapshot) {
+                          Long pendingContacts,Long coveredStores,Long newContacts,boolean hasTenantSnapshot,
+                          Long addedContacts,LocalDate from,LocalDate to) {
+        public Summary(String dataStatus,Instant syncedAt,Long activeContacts,Long linkedContacts,
+                       Long pendingContacts,Long coveredStores,Long newContacts,boolean hasTenantSnapshot) {
+            this(dataStatus,syncedAt,activeContacts,linkedContacts,pendingContacts,coveredStores,newContacts,
+                    hasTenantSnapshot,null,null,null);
+        }
         public Summary(String dataStatus,Instant syncedAt,Long activeContacts,Long linkedContacts,
                        Long pendingContacts,Long coveredStores,Long newContacts) {
             this(dataStatus,syncedAt,activeContacts,linkedContacts,pendingContacts,coveredStores,newContacts,syncedAt!=null);

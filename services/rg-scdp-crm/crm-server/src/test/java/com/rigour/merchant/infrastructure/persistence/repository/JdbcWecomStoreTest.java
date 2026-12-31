@@ -2,6 +2,9 @@ package com.rigour.merchant.infrastructure.persistence.repository;
 
 import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.api.v1.model.WecomModels.*;
+import com.rigour.merchant.application.port.out.WecomStore.Period;
+import com.rigour.merchant.application.port.out.WecomStore.Search;
+import java.time.LocalDate;
 import com.rigour.merchant.api.v1.model.StoreContactModels.Create;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.StateConflictException;
@@ -97,6 +100,44 @@ class JdbcWecomStoreTest {
         assertThat(writer.list(s,store).getFirst().revision()).isEqualTo(p.revision());
     }
 
+    @Test void addedCountsCurrentFriendsByActualShanghaiDateIncludingImportsRegardlessOfCredit(){
+        var personal=f.hangzhou("crm:pool:private-read","2");
+        var start=Instant.parse("2026-10-31T16:00:00Z");
+        var day=new Period(LocalDate.of(2026,11,1),LocalDate.of(2026,11,1));
+        var before=new CustomerFact("prior","前一日",start.minusSeconds(1),"BASELINE");
+        var first=new CustomerFact("early","王%店长",start,"BASELINE");
+        var second=new CustomerFact("late","晚班店长",start.plusSeconds(86399),"TRANSFER");
+        var after=new CustomerFact("next","次日",start.plusSeconds(86400),"RETURN");
+        sync("2",1,before,first,second,after,new CustomerFact("lost","已删除",start,"NEW"));
+        sync("2",2,before,first,second,after);
+        sync("3",1,new CustomerFact("prior","前一日",start,"BASELINE"),new CustomerFact("other","其他销售",start,"BASELINE"));
+        var summary=wecom.summary(personal,true,start,now,day);
+        assertThat(summary.activeContacts()).isEqualTo(4);
+        assertThat(summary.addedContacts()).isEqualTo(2);
+        assertThat(summary.newContacts()).isZero();
+        assertThat(summary.pendingContacts()).isEqualTo(4);
+        assertThat(summary.linkedContacts()).isZero();
+        var filter=new Search("ADDED","店长",day);
+        var a=wecom.list(personal,true,filter,null,1);
+        assertThat(a.total()).isEqualTo(2);
+        assertThat(a.nextCursor()).isNotNull();
+        var b=wecom.list(personal,true,filter,a.nextCursor(),1);
+        assertThat(b.nextCursor()).isNull();
+        assertThat(a.items().getFirst().id()).isNotEqualTo(b.items().getFirst().id());
+        assertThat(List.of(a.items().getFirst(),b.items().getFirst())).extracting(Person::addedOn).containsOnly(day.from());
+        assertThat(wecom.list(personal,true,new Search("ALL","%",day),null,20).total()).isOne();
+        assertThat(wecom.list(personal,true,new Search("ALL","_",day),null,20).total()).isZero();
+        assertThat(wecom.list(personal,true,new Search("LINKED","",day),null,20).total()).isZero();
+        var writer=f.hangzhou("crm:store:visit-write","2");
+        var p=f.inTx(()->contacts.create(writer,store,new Create(UUID.randomUUID().toString(),"确认姓名","店长",true,null,null),now));
+        historical(a.items().getFirst().id(),p.id());historical(b.items().getFirst().id(),p.id());
+        var linked=wecom.summary(personal,true,start,now,day);
+        assertThat(linked.activeContacts()).isEqualTo(3);
+        assertThat(linked.linkedContacts()).isOne();
+        assertThat(linked.addedContacts()).isOne();
+        assertThat(wecom.list(personal,true,new Search("LINKED","确认姓名",day),null,20).total()).isOne();
+        assertThat(wecom.list(personal,true,new Search("PENDING","",day),null,20).total()).isEqualTo(2);
+    }
     @Test void explicitBindingReusesPersonAndDeduplicatesSalesAndPagination(){
         sync("2",1,customer("first","BASELINE"),customer("second","BASELINE"));sync("3",1,customer("first","BASELINE"));
         var s=f.hangzhou("crm:store:visit-write","2");var p=f.inTx(()->contacts.create(s,store,new Create(UUID.randomUUID().toString(),"王老板","老板",true,null,null),now));
