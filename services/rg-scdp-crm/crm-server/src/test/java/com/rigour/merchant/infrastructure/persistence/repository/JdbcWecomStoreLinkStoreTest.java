@@ -93,6 +93,8 @@ class JdbcWecomStoreLinkStoreTest {
         var receipt=f.inTx(()->links.submit(s,command,now));
         assertThat(receipt.state()).isEqualTo("PENDING");
         assertThat(links.preview(s,at(other),now).mode()).isEqualTo("PENDING");
+        var library=s.scopes().getLast();
+        assertThat(links.confirmed(library,List.of(identity)).get(identity)).extracting("id").containsExactly(own);
         assertThat(f.inTx(()->links.submit(s,command,now))).isEqualTo(receipt);
         assertThat(count("crm_store_contact")).isOne();
         assertThat(links.requests(reviewer("2"),true,null,10).items()).isEmpty();
@@ -109,6 +111,15 @@ class JdbcWecomStoreLinkStoreTest {
         assertThat(count("crm_store_contact")).isEqualTo(2);
         assertThat(count("crm_match_assignment")).isEqualTo(2);
         assertThat(f.store.detail(manager.writer(),other).poolType()).isEqualTo("PUBLIC");
+        var confirmed=links.confirmed(library,List.of(identity)).get(identity);
+        assertThat(confirmed).extracting("id").containsExactlyInAnyOrder(own,other);
+        assertThat(confirmed).allSatisfy(row->{
+            assertThat(row.address()).isNotBlank();
+            assertThat(row.role()).isEmpty();
+        });
+        assertThat(links.confirmed(manager.scopes().get(1),List.of(identity))).isEmpty();
+        assertThat(links.confirmed(seller("3").scopes().getLast(),List.of(identity))).isEmpty();
+        assertThatThrownBy(()->links.confirmed(s.writer(),List.of(identity))).isInstanceOf(AuthorizationDeniedException.class);
         assertThat(links.requests(manager,true,null,10).items()).isEmpty();
     }
     @Test void cancellationRejectionAndChangedAddressNeverBind(){

@@ -236,7 +236,11 @@ public class DirectoryCustomers implements WecomCustomerStore {
             lostBaseFrom+=" AND i.id=:id";
             params.put("id",Long.parseLong(identity));
         }
-        if(q.keyword()!=null){
+        // Search only the already-visible, masked prefix of this employee's own note. Other views keep
+        // their nickname-only index path. A match must never reveal a hidden number or another owner's text.
+        boolean mineNotes=mine && identity==null && q.keyword()!=null && "SALES".equals(q.relationState())
+                && a.rights().containsKey("notes");
+        if(q.keyword()!=null && !mineNotes){
             baseFrom+=" AND LOCATE(:name,i.display_name)>0";
             lostBaseFrom+=" AND LOCATE(:name,i.display_name)>0";
             params.put("name",q.keyword());
@@ -276,7 +280,7 @@ public class DirectoryCustomers implements WecomCustomerStore {
             default -> " AND 1=0";
         };
         long offset=after==null?DirectoryPaging.offset(q.page(),q.size()):Long.parseLong(after);
-        boolean detailFilter=identity==null && !lostView && (q.addWay()!=null || q.tag()!=null);
+        boolean detailFilter=identity==null && !lostView && (mineNotes || q.addWay()!=null || q.tag()!=null);
         long count;
         List<Long> ids;
         var tagOptions=new TreeSet<String>();
@@ -338,7 +342,9 @@ public class DirectoryCustomers implements WecomCustomerStore {
             var salesIds=new HashSet<Long>();
             var otherIds=new HashSet<Long>();
             int[] pairs=new int[2];
-            sql.query("SELECT i.id,r.employee_id,r.added_at,r.kind,d.ciphertext"+baseFrom.replace(" WHERE 1=1 ",
+            String queryFrom=mineNotes?from:baseFrom;
+            String needle=mineNotes?q.keyword().toLowerCase(Locale.ROOT):null;
+            sql.query("SELECT i.id,r.employee_id,r.added_at,r.kind,d.ciphertext,i.display_name"+queryFrom.replace(" WHERE 1=1 ",
                     " LEFT JOIN crm_wecom_relation_detail d ON d.tenant_id=i.tenant_id AND d.identity_id=i.id"
                             +" AND d.employee_id=r.employee_id AND d.added_at=r.added_at AND d.key_version='dir1' WHERE 1=1 "),
                     params,r->{
@@ -347,8 +353,13 @@ public class DirectoryCustomers implements WecomCustomerStore {
                 var u=accounts.get(r.getString(2));
                 if(u==null || !right(a,"notes",u,mine))return;
                 var c=openContact(a.tenant(),id,u,added,r.getBytes(5));
-                if(c==null)return;
-                var maskedTags=c.tags()==null?List.<String>of():c.tags().stream()
+                if(mineNotes){
+                    String note=c==null?null:trimNote(JdbcWecomReadStore.mask(c.remark()));
+                    if(!Objects.toString(r.getString(6),"").toLowerCase(Locale.ROOT).contains(needle)
+                            && !Objects.toString(note,"").toLowerCase(Locale.ROOT).contains(needle))return;
+                }
+                if(c==null && (!mineNotes || tagNeedle!=null || q.addWay()!=null))return;
+                var maskedTags=c==null || c.tags()==null?List.<String>of():c.tags().stream()
                         .map(JdbcWecomReadStore::mask).filter(t->t!=null && !t.isBlank()).toList();
                 tagOptions.addAll(maskedTags);
                 if(q.addWay()!=null && !Objects.equals(q.addWay(),c.channel()))return;

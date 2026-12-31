@@ -15,7 +15,7 @@ public final class WecomStoreLink {
     public record Choice(String id,long personRevision,long relationRevision) {}
     public record Submit(String requestId,String identityId,String storeId,String mode,String version,
                          String name,String role,String reason,Choice contact) {}
-    public record Decision(String requestId,String version,boolean approve,String reason,Choice contact) {}
+    public record Decision(String requestId,String version,Boolean approve,String reason,Choice contact) {}
     public record Receipt(String id,String state) {}
     public record Item(String id,String identityId,String nickname,String storeId,String storeName,String address,
                        String state,String mode,String name,String role,String reason,String decisionReason,Instant submittedAt) {}

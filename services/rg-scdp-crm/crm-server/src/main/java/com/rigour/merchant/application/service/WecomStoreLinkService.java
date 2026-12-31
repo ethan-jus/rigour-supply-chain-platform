@@ -1,6 +1,7 @@
 package com.rigour.merchant.application.service;
 
 import com.rigour.merchant.api.v1.model.WecomStoreLink.*;
+import com.rigour.merchant.api.v1.model.WecomModels;
 import com.rigour.merchant.application.port.out.WecomStoreLinkStore;
 import com.rigour.merchant.application.port.out.WecomStoreLinkStore.Rights;
 import com.rigour.shared.context.AuthorizationContext;
@@ -61,6 +62,33 @@ public class WecomStoreLinkService {
         return new Capability(enabled,active && grants.containsAll(SELLER),active && grants.containsAll(REVIEW),
                 active && store.fresh(read,clock.instant()));
     }
+    // Even when a cross-store request has succeeded, private contact details remain owner-only.
+    WecomModels.Page includeConfirmed(StoreScope mine, WecomModels.Page page){
+        if(!enabled || !mine.access().permissions().contains(LIBRARY) || !AuthorizationContext.hasPermission(LIBRARY))return page;
+        var ids=page.items().stream().filter(WecomModels.Person::linked).map(WecomModels.Person::id).toList();
+        if(ids.isEmpty())return page;
+        var actions=List.of(LIBRARY);
+        var library=PersonLinkService.readScopes(pools,actions).getFirst();
+        StoreDetailRead.samePrincipal(mine,library);
+        var confirmed=store.confirmed(library,ids);
+        var checked=PersonLinkService.readScopes(pools,actions).getFirst();
+        StoreDetailRead.samePrincipal(library,checked);
+        require(library.access().equals(checked.access()) && library.departmentMembers().equals(checked.departmentMembers()));
+        if(confirmed.isEmpty())return page;
+        var result=page.items().stream().map(person->{
+            if(!confirmed.containsKey(person.id()))return person;
+            var stores=new LinkedHashMap<String,WecomModels.Store>();
+            for(var shop:person.stores())stores.put(shop.id(),shop);
+            for(var shop:confirmed.get(person.id())){
+                var own=stores.get(shop.id());
+                stores.put(shop.id(),own==null?shop:
+                        new WecomModels.Store(shop.id(),shop.name(),own.role(),own.roles(),shop.address()));
+            }
+            return new WecomModels.Person(person.id(),person.contactId(),person.name(),person.linked(),
+                    List.copyOf(stores.values()),person.relations(),person.addedOn(),person.official());
+        }).toList();
+        return new WecomModels.Page(page.total(),result,page.nextCursor());
+    }
     public Preview preview(Target c){
         validate(c!=null);id(c.identityId());id(c.storeId());
         return store.preview(rights(false),c,clock.instant());
@@ -81,7 +109,7 @@ public class WecomStoreLinkService {
         id(id);return store.review(rights(true),id,clock.instant());
     }
     public Receipt decide(String id,Decision c){
-        id(id);validate(c!=null);request(c.requestId());text(c.reason(),500);choice(c.contact());
+        id(id);validate(c!=null && c.approve()!=null);request(c.requestId());text(c.reason(),500);choice(c.contact());
         if(c.approve())version(c.version());
         else validate(c.contact()==null);
         return store.decide(rights(true),id,c,clock.instant());

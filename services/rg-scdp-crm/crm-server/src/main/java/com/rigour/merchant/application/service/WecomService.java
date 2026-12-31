@@ -15,10 +15,15 @@ import org.springframework.stereotype.Service;
 public class WecomService {
     private final StorePoolService pools; private final WecomStore store; private final Clock clock;
     private final WecomCustomerService customers;
-    public WecomService(StorePoolService pools,WecomStore store,Clock clock){this(pools,store,clock,null);}
-    @org.springframework.beans.factory.annotation.Autowired
+    private final WecomStoreLinkService links;
+    public WecomService(StorePoolService pools,WecomStore store,Clock clock){this(pools,store,clock,null,null);}
     public WecomService(StorePoolService pools,WecomStore store,Clock clock,WecomCustomerService customers){
-        this.pools=pools;this.store=store;this.clock=clock;this.customers=customers;
+        this(pools,store,clock,customers,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public WecomService(StorePoolService pools,WecomStore store,Clock clock,WecomCustomerService customers,
+                        WecomStoreLinkService links){
+        this.pools=pools;this.store=store;this.clock=clock;this.customers=customers;this.links=links;
     }
     private StoreScope scope(String view){
         if(!Set.of("MINE","ALL").contains(Objects.toString(view,"")))bad("企微视图无效");
@@ -72,7 +77,8 @@ public class WecomService {
                     period?q.from():null,period?search.period().to().plusDays(1).toString():null,
                     q.cursor()==null || q.cursor().isBlank()?null:q.cursor(),q.size());
             var page=customers.read(query,null);
-            return store.project(mine,search,page);
+            var result=store.project(mine,search,page);
+            return links==null?result:links.includeConfirmed(mine,result);
         }
         if(q.cursor()!=null && !q.cursor().isEmpty() && !id(q.cursor()))bad("企微分页参数无效");
         return store.list(mine,true,search,q.cursor(),q.size());

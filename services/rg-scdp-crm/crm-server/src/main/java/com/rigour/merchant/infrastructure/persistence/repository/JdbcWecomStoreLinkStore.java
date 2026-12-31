@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.rigour.merchant.api.v1.model.StoreContactModels.Create;
 import com.rigour.merchant.api.v1.model.StoreModels.Row;
 import com.rigour.merchant.api.v1.model.WecomStoreLink.*;
+import com.rigour.merchant.api.v1.model.WecomModels.Store;
 import com.rigour.merchant.application.port.out.WecomStoreLinkStore;
 import com.rigour.merchant.application.service.StoreScope;
 import com.rigour.shared.cache.QueryCache;
@@ -70,6 +71,38 @@ public class JdbcWecomStoreLinkStore implements WecomStoreLinkStore {
     }
     private StoreScope library(Rights a){
         return a.scopes().stream().filter(s->"crm:store:library-read".equals(s.access().action())).findFirst().orElseThrow();
+    }
+    @Override @Transactional(readOnly=true)
+    public Map<String,List<Store>> confirmed(StoreScope library,List<String> identities){
+        require("crm:store:library-read".equals(library.access().action()));
+        if(identities.isEmpty())return Map.of();
+        var access=StoreScopeSql.compile(library);
+        var params=new ArrayList<Object>(List.of(library.access().tenantId(),library.access().userId(),
+                library.access().employeeId(),library.catalog().version()));
+        params.addAll(access.args());params.addAll(identities);
+        record Pair(String identity,String store){}
+        // An old approval does not entitle anyone to follow a person to a different or no-longer-visible store.
+        var rows=db.query("""
+                SELECT DISTINCT r.identity_id,r.store_id
+                  FROM crm_wecom_store_request r
+                  JOIN crm_wecom_identity i ON i.tenant_id=r.tenant_id AND i.id=r.identity_id AND i.contact_id=r.contact_id
+                  JOIN crm_store_contact c ON c.tenant_id=r.tenant_id AND c.store_id=r.store_id
+                     AND c.contact_id=r.contact_id AND c.status_code='ACTIVE'
+                  JOIN crm_store_summary q ON q.tenant_id=r.tenant_id AND q.store_id=r.store_id
+                 WHERE r.tenant_id=? AND r.actor_id=? AND r.employee_id=? AND r.state_code='CONFIRMED'
+                   AND q.record_status='ACTIVE' AND q.admin_area_version=? AND (
+                """+access.sql()+") AND r.identity_id IN ("+String.join(",",Collections.nCopies(identities.size(),"?"))+
+                ") ORDER BY r.identity_id,r.store_id",(r,n)->new Pair(r.getString(1),r.getString(2)),params.toArray());
+        var result=new HashMap<String,List<Store>>();
+        var byId=new HashMap<String,Store>();
+        for(var row:rows){
+            var shop=byId.computeIfAbsent(row.store(),id->{
+                var detail=pools.detail(library,id);
+                return new Store(id,detail.name(),"",null,address(detail));
+            });
+            result.computeIfAbsent(row.identity(),k->new ArrayList<>()).add(shop);
+        }
+        return result;
     }
     private Row shop(Rights a,String id,boolean review,boolean write){
         if(write){

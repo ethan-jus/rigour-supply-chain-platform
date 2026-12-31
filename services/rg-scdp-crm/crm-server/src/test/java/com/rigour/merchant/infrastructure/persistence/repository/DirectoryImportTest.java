@@ -62,6 +62,15 @@ class DirectoryImportTest {
         assertThat(person.relations()).isEmpty();
         assertThat(JSON.writeValueAsString(person)).doesNotContain("externalUserId","avatar","userid","displayId");
         var limited=new Access(me,me,Map.of("identity",me,"status",me,"person",me));
+        var remark=new Query("MINE","手机","PENDING","SALES",null,null,null,null,20);
+        assertThat(reader.read(personal,remark,null,null,now*1000).total()).isOne();
+        assertThat(reader.read(limited,remark,null,null,now*1000).total()).isZero();
+        assertThat(reader.read(personal,new Query("MINE","138",null,"SALES",null,null,null,null,20),
+                null,null,now*1000).total()).isZero();
+        assertThat(reader.read(personal,new Query("MINE","张",null,"SALES",null,null,null,null,20),
+                null,null,now*1000).total()).isOne();
+        assertThat(reader.read(personal,new Query("MINE","手机","LINKED","SALES",null,null,null,null,20),
+                null,null,now*1000).total()).isZero();
         var interval=reader.read(limited,pending,null,null,now*1000).items().getFirst().visibleFollowSummary().getFirst();
         assertThat(interval.remarkSummary()).isNull();
         assertThat(interval.addWay()).isNull();

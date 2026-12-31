@@ -9,7 +9,12 @@ public final class WecomModels {
     private WecomModels() {}
     public record Store(String id,String name,String role,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            List<Role> roles) {
+            List<Role> roles,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String address) {
+        public Store(String id,String name,String role,List<Role> roles) {
+            this(id,name,role,roles,null);
+        }
         public Store(String id,String name,String role) {
             this(id, name, role, null);
         }

@@ -31,6 +31,7 @@ class WecomStoreLinkServiceTest {
         assertThatThrownBy(()->service.submit(new Submit(key,"1","2","DIRECT",version,"甲","店长","  ",null)))
                 .isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.decide("3",new Decision(key,null,true,"核实",null))).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.decide("3",new Decision(key,null,null,"核实",null))).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.decide("3",new Decision(key,null,false,"核实",new Choice("3",1,1)))).isInstanceOf(RequestValidationException.class);
         verifyNoInteractions(scopes,store);
     }
