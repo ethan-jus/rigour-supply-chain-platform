@@ -17,6 +17,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -220,7 +221,7 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
     }
 
     @Override @Transactional(isolation=Isolation.READ_COMMITTED)
-    public Receipt recordContact(StoreScope read, StoreScope write, Rules rules, Instant now,
+    public Receipt recordContact(StoreScope read, StoreScope write, Rules rules, Supplier<Instant> clock,
                                  String storeId, RecordContact c) {
         var a = read.access();
         var tenant = a.tenantId();
@@ -235,6 +236,9 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
                 SELECT id FROM crm_store_ownership WHERE tenant_id=? AND store_id=? AND id=?
                   AND ended_at IS NULL FOR UPDATE
                 """, tenant, storeId, c.ownershipId()).size()==1);
+        // A later request can win the lock. A pre-lock cutoff would hide its committed
+        // contact from the losing request and allow two different notes for one reminder.
+        var now = clock.get();
         var live = new ArrayList<Due>();
         scan(read, write, now, rules, true, storeId, (r,due) -> {
             require(r.getBoolean("writable") && c.ownershipId().equals(r.getString("ownership_id")));

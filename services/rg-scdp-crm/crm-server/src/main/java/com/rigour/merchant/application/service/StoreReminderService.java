@@ -90,7 +90,7 @@ public class StoreReminderService {
         var reader = scope(READ);
         var writer = scope(WRITE);
         StoreDetailRead.samePrincipal(reader, writer);
-        return store.recordContact(reader, writer, rules(reader), now(), storeId, command);
+        return store.recordContact(reader, writer, rules(reader), this::now, storeId, command);
     }
     private static long id(String value) {
         validate(value != null && value.matches("[1-9][0-9]{0,18}"));

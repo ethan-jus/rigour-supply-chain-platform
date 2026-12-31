@@ -72,7 +72,7 @@ class JdbcStoreReminderStoreTest {
         return new RecordContact(UUID.randomUUID().toString(),item.ownershipId(),item.kind(),item.baseAt(),channel,"已沟通，门店仍有库存");
     }
     Receipt save(String id,RecordContact c){
-        return f.inTx(()->repo.recordContact(read,write,RULES,T,id,c));
+        return f.inTx(()->repo.recordContact(read,write,RULES,()->T,id,c));
     }
 
     @Test void firstStartsAtClaimOnlyRealCurrentOwnerVisitCounts(){
@@ -185,7 +185,7 @@ class JdbcStoreReminderStoreTest {
         var item=page(REVISIT).items().getFirst();
         var cmd=command(item,"PHONE");
         var restricted=f.scope("crm:store:visit-write","2",List.of(f.self("330200")),false,List.of(),Map.of());
-        assertThatThrownBy(()->f.inTx(()->repo.recordContact(read,restricted,RULES,T,mine,cmd)))
+        assertThatThrownBy(()->f.inTx(()->repo.recordContact(read,restricted,RULES,()->T,mine,cmd)))
                 .isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->save(mine,new RecordContact(cmd.requestId(),"42",cmd.kind(),cmd.baseAt(),"PHONE","确认")))
                 .isInstanceOf(StateConflictException.class);
@@ -210,6 +210,35 @@ class JdbcStoreReminderStoreTest {
         var latest=newer.items().getFirst();
         var earlier=repo.page(read,null,RULES,T,HISTORY,new Cursor(T,Long.parseLong(latest.id())),2);
         assertThat(earlier.items()).hasSize(2).extracting(Item::id).doesNotContain(latest.id());
+    }
+    @Test void waitingRequestCannotIgnoreALaterContactThatWonTheStoreLock() throws Exception {
+        var id=sold("同一回访分开提交");
+        var item=page(REVISIT).items().getFirst();
+        var first=command(item,"WECOM");
+        var other=command(item,"PHONE");
+        var winnerTime=T.plusMillis(2);
+        var committedCutoff=T.plusMillis(3);
+        var clock=new java.util.concurrent.atomic.AtomicReference<>(T);
+        var written=new CompletableFuture<Void>();
+        var started=new CompletableFuture<Void>();
+        try(var executor=Executors.newFixedThreadPool(2)){
+            var winner=executor.submit(()->f.inTx(()->{
+                var receipt=repo.recordContact(read,write,RULES,()->winnerTime,id,first);
+                written.complete(null);
+                started.orTimeout(10,TimeUnit.SECONDS).join();
+                clock.set(committedCutoff);
+                return receipt;
+            }));
+            written.get(10,TimeUnit.SECONDS);
+            var waiting=executor.submit(()->f.inTx(()->{
+                started.complete(null);
+                return repo.recordContact(read,write,RULES,clock::get,id,other);
+            }));
+            assertThat(winner.get(15,TimeUnit.SECONDS).recordedAt()).isEqualTo(winnerTime);
+            assertThatThrownBy(()->waiting.get(15,TimeUnit.SECONDS)).hasCauseInstanceOf(StateConflictException.class);
+        }
+        assertThat(repo.page(read,null,RULES,committedCutoff,HISTORY,null,20).items())
+                .singleElement().extracting(Item::channel).isEqualTo("WECOM");
     }
     @Test void concurrentRetriesWriteOnlyOneRecord() throws Exception {
         var id=sold("并发重试");
