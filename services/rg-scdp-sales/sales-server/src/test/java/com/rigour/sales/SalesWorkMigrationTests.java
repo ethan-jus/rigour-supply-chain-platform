@@ -52,8 +52,6 @@ class SalesWorkMigrationTests {
 
     @Test
     void migratesCompleteSalesWorkSchema() {
-        Integer migrationCount = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class);
         Integer tableCount = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
                  WHERE table_schema=DATABASE()
@@ -421,11 +419,11 @@ class SalesWorkMigrationTests {
                 """, Integer.class);
         assertThat(evidenceColumns).isEqualTo(12);
         assertThat(evidenceUniqueColumns).isEqualTo(7);
-        // 新库以冻结的 B27.1 建库，随后按顺序执行 V28 至 V63。
-        assertThat(migrationCount).isEqualTo(37);
+        // 此测试使用 test/resources 的配置，只执行 db/migration 下的完整 V 迁移。
         assertThat(jdbc.queryForList("""
                 SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank
-                """, String.class)).containsSubsequence("27.1", "28", "54", "60", "61", "62", "63");
+                """, String.class)).containsExactlyElementsOf(
+                        java.util.stream.IntStream.rangeClosed(1, 63).mapToObj(Integer::toString).toList());
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_work_interruption' AND column_name='location_session_id'
