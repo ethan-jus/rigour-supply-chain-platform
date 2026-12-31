@@ -8,6 +8,7 @@ import com.rigour.merchant.application.port.out.CustomerWorkbenchStore;
 import com.rigour.shared.context.AuthorizationContext;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.exception.RequestValidationException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
@@ -26,12 +27,17 @@ public class CustomerWorkbenchService {
         if(s.access().employeeId()==null)throw new RequestValidationException("当前账号未关联员工");
         return s;
     }
-    private static void validate(LocalDate from,LocalDate to,String keyword,String cursor,int size) {
-        if(from==null||to==null||from.isAfter(to)||ChronoUnit.DAYS.between(from,to)>366||size<1||size>100
+    private void validate(LocalDate from,LocalDate to,String keyword,String cursor,int size) {
+        WorkbenchHistory.at(clock).requireRange(from,to);
+        if(ChronoUnit.DAYS.between(from,to)>366)throw new RequestValidationException("客户查询时间范围过长");
+        validatePage(keyword,cursor,size);
+    }
+    private static void validatePage(String keyword,String cursor,int size) {
+        if(size<1||size>100
             ||keyword!=null&&keyword.length()>100||cursor!=null&&!cursor.isBlank()&&!cursor.matches("[1-9][0-9]{0,18}"))
             throw new RequestValidationException("客户查询条件无效");
     }
-    private static Instant start(LocalDate day){return day.atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant();}
+    private static Instant start(LocalDate day){return day.atStartOfDay(WorkbenchHistory.ZONE).toInstant();}
     private Instant end(LocalDate day){var end=start(day.plusDays(1));return end.isAfter(clock.instant())?clock.instant():end;}
     public PublicCount publicCount() {
         // Date independent and public-only: use the existing authorized, versioned count cache.
@@ -89,7 +95,7 @@ public class CustomerWorkbenchService {
     }
     public Orders orders(String id,String cursor,int size) {
         if(id==null||!id.matches("[1-9][0-9]{0,18}"))throw new RequestValidationException("门店ID无效");
-        validate(LocalDate.now(clock),LocalDate.now(clock),null,cursor,size);AuthorizationContext.requirePermission("order:read");
+        validatePage(null,cursor,size);AuthorizationContext.requirePermission("order:read");
         return store.orders(scope(),id,cursor,size);
     }
 }

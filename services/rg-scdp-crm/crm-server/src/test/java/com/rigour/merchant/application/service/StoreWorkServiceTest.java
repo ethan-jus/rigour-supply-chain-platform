@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.*;
 import com.rigour.merchant.application.port.out.*;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.CheckIn;
 import com.rigour.merchant.api.v1.model.StoreWorkModels.RefreshResult;
+import com.rigour.merchant.api.v1.model.StoreWorkModels.Visit;
+import com.rigour.merchant.api.v1.model.StoreHistoryFact;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
@@ -15,6 +17,30 @@ import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
 class StoreWorkServiceTest {
+    @Test void mobileStoreHistoryBoundsBothCaptureAndStandaloneVisitsAndKeepsManagementUnchanged() {
+        var pools=mock(StorePoolService.class);
+        var visits=mock(StoreVisitStore.class);
+        var history=mock(SalesStoreHistory.class);
+        var now=Clock.fixed(Instant.parse("2026-01-01T12:00:00Z"),java.time.ZoneOffset.UTC);
+        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),
+                now,mock(StoreVisitPolicyStore.class),mock(StoreRecordingPlaybackCheck.class),history);
+        var scope=mock(StoreScope.class,RETURNS_DEEP_STUBS);
+        when(pools.history(eq("12"),anyString(),any())).thenAnswer(call->
+                call.<java.util.function.Function<StoreScope,?>>getArgument(2).apply(scope));
+        when(scope.access().tenantId()).thenReturn("tenant");
+        var start=Instant.parse("2025-12-31T16:00:00Z");
+        var end=Instant.parse("2026-01-01T16:00:00Z");
+        var times=java.util.List.of(start.minusSeconds(1),start,end.minusSeconds(1),end);
+        var captures=times.stream().map(t->new StoreHistoryFact(null,"c"+t.getEpochSecond(),"78","销售甲",
+                t,t,null,"CHECKED_OUT",1L,1L)).toList();
+        var standalone=times.stream().map(t->new Visit("s"+t.getEpochSecond(),"12","56","78","EFFECTIVE",
+                t,t,t,"已到店",null,1L,1L,1L,1L,"INITIAL",null,null,null)).toList();
+        when(history.history("tenant","12")).thenReturn(captures);
+        when(visits.standaloneHistory(scope,"12")).thenReturn(standalone);
+        assertThat(service.visits("12","MINE")).extracting(Visit::visitedAt)
+                .containsExactly(end.minusSeconds(1),end.minusSeconds(1),start,start);
+        assertThat(service.visits("12","ALL")).hasSize(8);
+    }
     @Test void storeHistoryReadsSalesAfterCheckingTheStoreAndKeepsItsReview() {
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);
         var history=mock(SalesStoreHistory.class);

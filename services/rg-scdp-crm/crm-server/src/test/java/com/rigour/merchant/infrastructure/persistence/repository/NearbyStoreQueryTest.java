@@ -42,7 +42,7 @@ class NearbyStoreQueryTest {
         var scope=f.hangzhou("crm:pool:private-read","2");
         assertThat(f.store.nearby(scope,query("MINE",20),Set.of(),origin,null).items()).extracting(i->i.store().id()).containsExactly(mine);
         f.jdbc.update("INSERT INTO crm_store_order_fact(tenant_id,order_id,store_id,ownership_id,salesperson_id,source_sequence,effective_at,valid_order,pending_authorization,observed_at,snapshot_json) VALUES(?,1,?,1,'2',1,UTC_TIMESTAMP(6),1,0,UTC_TIMESTAMP(6),'{}')",f.tenant,other);
-        var workbench=new JdbcCustomerWorkbenchStore(f.jdbc);
+        var workbench=new JdbcCustomerWorkbenchStore(f.jdbc,java.time.Clock.systemUTC());
         var result=workbench.nearby(scope,"COOPERATED",java.time.Instant.EPOCH,java.time.Instant.now(),null,null,null,20,origin);
         assertThat(result.items()).singleElement().satisfies(i->{assertThat(i.store().id()).isEqualTo(other);assertThat(i.store().relation()).isEqualTo("TRANSFERRED");assertThat(i.distanceMeters()).isZero();});
         assertThat(workbench.nearby(scope,"COOPERATED",java.time.Instant.EPOCH,java.time.Instant.now(),null,"MINE",null,20,origin).total()).isZero();

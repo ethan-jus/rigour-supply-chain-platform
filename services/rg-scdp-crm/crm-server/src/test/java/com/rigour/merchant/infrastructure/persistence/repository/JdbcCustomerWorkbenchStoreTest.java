@@ -10,10 +10,11 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 
 class JdbcCustomerWorkbenchStoreTest {
+ static final java.time.Clock CLOCK=java.time.Clock.fixed(Instant.parse("2026-12-31T12:00:00Z"),java.time.ZoneOffset.UTC);
  static JdbcCustomerWorkbenchStore workbench;static JdbcStoreContactStore contacts;
  JdbcStorePoolStoreTest fixture;
  final Instant from=Instant.parse("2026-10-31T16:00:00Z"),to=Instant.parse("2026-11-30T16:00:00Z");
- @BeforeAll static void setup(){JdbcStorePoolStoreTest.setup();workbench=new JdbcCustomerWorkbenchStore(JdbcStorePoolStoreTest.jdbc);contacts=new JdbcStoreContactStore(JdbcStorePoolStoreTest.jdbc,JdbcStorePoolStoreTest.store);}
+ @BeforeAll static void setup(){JdbcStorePoolStoreTest.setup();workbench=new JdbcCustomerWorkbenchStore(JdbcStorePoolStoreTest.jdbc,CLOCK);contacts=new JdbcStoreContactStore(JdbcStorePoolStoreTest.jdbc,JdbcStorePoolStoreTest.store);}
  @AfterAll static void stop(){JdbcStorePoolStoreTest.stopContainer();}
  @BeforeEach void init(){fixture=new JdbcStorePoolStoreTest();fixture.tenant();}
  StoreScope scope(){return fixture.hangzhou("crm:pool:private-read","2");}
@@ -39,6 +40,29 @@ class JdbcCustomerWorkbenchStoreTest {
   assertThat(next.total()).isEqualTo(2);assertThat(next.items()).hasSize(1);assertThat(next.items().getFirst().id()).isNotEqualTo(page.items().getFirst().id());
   fixture.tenant=UUID.randomUUID().toString();assertThat(count("COOPERATED")).isZero();
  }
+ @Test void sameHistoryBoundsForEligibilityRowTotalsAndEveryPageOfDetail(){
+  String mixed=store("在范围内"),old=store("仅往期"),future=store("仅未来");
+  order(11,mixed,"2","2025-12-31T15:59:59Z",true);
+  order(12,mixed,"2","2025-12-31T16:00:00Z",true);
+  order(13,mixed,"2","2026-12-31T15:59:59Z",true);
+  order(14,mixed,"2","2026-12-31T16:00:00Z",true);
+  order(15,old,"2","2025-12-31T15:59:59Z",true);
+  order(16,future,"2","2026-12-31T16:00:00Z",true);
+  assertThat(count("COOPERATED")).isOne();
+  var row=workbench.customers(scope(),"COOPERATED",from,to,null,null,null,20).items().getFirst();
+  assertThat(row.id()).isEqualTo(mixed);
+  assertThat(row.orderCount()).isEqualTo(2);
+  assertThat(row.lastOrderAt()).isEqualTo(Instant.parse("2026-12-31T15:59:59Z"));
+  var page=workbench.orders(scope(),mixed,null,1);
+  assertThat(page.total()).isEqualTo(2);
+  assertThat(page.amount()).isEqualByComparingTo("200.00");
+  assertThat(page.items().getFirst().id()).isEqualTo("13");
+  var next=workbench.orders(scope(),mixed,page.nextCursor(),1);
+  assertThat(next.items().getFirst().id()).isEqualTo("12");
+  assertThat(next.nextCursor()).isNull();
+  for(var id:java.util.List.of(old,future))
+   assertThatThrownBy(()->workbench.orders(scope(),id,null,20)).isInstanceOf(AuthorizationDeniedException.class);
+ }
  @Test void historicalRelationshipDoesNotGrantPrivateContactsOrOtherSalespersonOrders(){
   String id=store("已转交");fixture.claim(id,fixture.hangzhou("crm:pool:claim","3"));order(1,id,"2","2026-11-02T00:00:00Z",true);order(2,id,"3","2026-11-03T00:00:00Z",true);
   var history=workbench.customers(scope(),"COOPERATED",from,to,null,"TRANSFERRED",null,20);
@@ -57,7 +81,7 @@ class JdbcCustomerWorkbenchStoreTest {
   org.springframework.test.util.ReflectionTestUtils.setField(writer,"readRoles",true);
   org.springframework.test.util.ReflectionTestUtils.setField(writer,"writeRoles",true);
   fixture.inTx(()->writer.link(edit,b,new Link(UUID.randomUUID().toString(),a,person.id(),"采购",true,"确认两家店",roles),from.plusSeconds(70)));
-  var reader = new JdbcCustomerWorkbenchStore(fixture.jdbc);
+  var reader = new JdbcCustomerWorkbenchStore(fixture.jdbc,CLOCK);
   var legacy = reader.contacts(scope(),true,from,to,null,null,20).items().getFirst();
   var textStore = legacy.stores().stream().filter(row -> row.id().equals(a)).findFirst().orElseThrow();
   assertThat(textStore.roles()).isNull();

@@ -51,6 +51,19 @@ class CustomerWorkbenchCacheTest {
     }
     @AfterEach void clear(){ReflectionTestUtils.invokeMethod(AuthorizationContext.class,"clear");}
 
+    @Test void rejectsOutOfWindowCustomerReadsBeforeLoadingScopesOrCaches() {
+        var before=LocalDate.of(2025,12,31);
+        var tomorrow=day.plusDays(1);
+        var bad=com.rigour.shared.core.exception.BusinessException.class;
+        assertThatThrownBy(()->service.summary(before,day)).isInstanceOf(bad);
+        assertThatThrownBy(()->service.customers("PURCHASING",day,tomorrow,null,null,null,20)).isInstanceOf(bad);
+        assertThatThrownBy(()->service.nearby("COOPERATED",before,day,null,null,20,null)).isInstanceOf(bad);
+        assertThatThrownBy(()->service.contacts(true,day,tomorrow,null,null,20)).isInstanceOf(bad);
+        assertThatThrownBy(()->service.contacts(false,day,day.minusDays(1),null,null,20)).isInstanceOf(bad);
+        verifyNoInteractions(pools,data);
+        service.summary(before.plusDays(1),day);
+        verify(data).newContactCount(any(),eq(Instant.parse("2025-12-31T16:00:00Z")),eq(clock.instant()));
+    }
     @Test void cacheHitRechecksBothScopesButNeverLoadsDiscardedListRows() {
         var first=service.summary(day,day);var second=service.summary(day,day);
         assertThat(second).isEqualTo(first);assertThat(second.purchasing()).isEqualTo(7L);

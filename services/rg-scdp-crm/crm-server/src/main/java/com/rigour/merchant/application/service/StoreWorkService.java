@@ -10,6 +10,7 @@ import com.rigour.shared.core.exception.BusinessException;
 import com.rigour.shared.core.exception.RequestValidationException;
 import com.rigour.shared.context.AuthorizationDeniedException;
 import java.math.BigDecimal;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -110,10 +111,13 @@ public class StoreWorkService {
         return visits.review(scope,store,visit,c,clock.instant());
     }
     public List<Visit> visits(String store,String view) {
-        return pools.history(store,view,s->StoreDetailRead.visits(historyRows(store,s),view));
+        return pools.history(store,view,s->StoreDetailRead.visits(historyRows(store,s,view),view));
     }
-    private List<Visit> historyRows(String store,StoreScope scope){
+    private List<Visit> historyRows(String store,StoreScope scope,String view){
+        // Apply the mobile window before taking the newest 100. Leave management history intact.
+        var until="MINE".equals(view)?WorkbenchHistory.at(clock).untilExclusive():null;
         var facts=history.history(scope.access().tenantId(),store);
+        if(until!=null) facts=facts.stream().filter(f->inHistory(f.arrived(),until)).toList();
         var linked=facts.stream().map(com.rigour.merchant.api.v1.model.StoreHistoryFact::visitId)
                 .filter(java.util.Objects::nonNull).toList();
         var reviews=visits.historyReviews(scope,store,linked).stream().collect(
@@ -133,7 +137,11 @@ public class StoreWorkService {
         }
         // Preserve pre-capture CRM visits for tenants that still have them.
         rows.addAll(visits.standaloneHistory(scope,store));
-        return rows.stream().sorted(java.util.Comparator.comparing(Visit::visitedAt).thenComparing(Visit::id).reversed()).limit(100).toList();
+        return rows.stream().filter(v->until==null||inHistory(v.visitedAt(),until))
+                .sorted(java.util.Comparator.comparing(Visit::visitedAt).thenComparing(Visit::id).reversed()).limit(100).toList();
+    }
+    private static boolean inHistory(java.time.Instant at,java.time.Instant until){
+        return at!=null && !at.isBefore(WorkbenchHistory.START) && at.isBefore(until);
     }
     public OrderPermit authorize(String store,OrderAuthorization c){
         if(c==null)throw new RequestValidationException("订单授权参数不能为空");id(c.orderId());id(c.ownershipId());request(c.requestId());
