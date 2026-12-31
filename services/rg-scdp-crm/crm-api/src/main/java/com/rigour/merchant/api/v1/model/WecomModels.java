@@ -30,7 +30,13 @@ public final class WecomModels {
                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                          LocalDate addedOn,
                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                         Official official) {
+                         Official official,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+                         boolean reviewPending) {
+        public Person(String id,String contactId,String name,boolean linked,List<Store> stores,
+                      List<StoreContactModels.WecomRelation> relations,LocalDate addedOn,Official official){
+            this(id,contactId,name,linked,stores,relations,addedOn,official,false);
+        }
         public Person(String id,String contactId,String name,boolean linked,List<Store> stores,
                       List<StoreContactModels.WecomRelation> relations,LocalDate addedOn){
             this(id,contactId,name,linked,stores,relations,addedOn,null);

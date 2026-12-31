@@ -126,8 +126,16 @@ class JdbcWecomStoreLinkStoreTest {
         var s=seller("2");var reviewer=reviewer("1");
         var p=links.preview(s,at(other),now);
         var req=f.inTx(()->links.submit(s,command(p,key(),null),now));
+        var library=s.scopes().getLast();
+        assertThat(links.pending(library,List.of(identity,"1"))).containsExactly(identity);
+        assertThat(links.pending(library,List.of())).isEmpty();
+        assertThat(links.pending(library,List.of("1"))).isEmpty();
+        assertThat(links.pending(seller("3").scopes().getLast(),List.of(identity))).isEmpty();
+        assertThat(links.pending(reviewer.scopes().get(1),List.of(identity))).isEmpty();
+        assertThatThrownBy(()->links.pending(s.writer(),List.of(identity))).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->f.inTx(()->links.cancel(seller("3"),req.id(),now))).isInstanceOf(AuthorizationDeniedException.class);
         assertThat(f.inTx(()->links.cancel(s,req.id(),now)).state()).isEqualTo("CANCELLED");
+        assertThat(links.pending(library,List.of(identity))).isEmpty();
         assertThat(f.inTx(()->links.cancel(s,req.id(),now)).state()).isEqualTo("CANCELLED");
         var another=f.inTx(()->links.submit(s,command(p,key(),null),now));
         var reject=new Decision(key(),null,false,"门店不符",null);

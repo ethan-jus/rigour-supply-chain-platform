@@ -78,7 +78,7 @@ public class WecomService {
                     q.cursor()==null || q.cursor().isBlank()?null:q.cursor(),q.size());
             var page=customers.read(query,null);
             var result=store.project(mine,search,page);
-            return links==null?result:links.includeConfirmed(mine,result);
+            return links==null?result:links.includeStoreLinks(mine,result);
         }
         if(q.cursor()!=null && !q.cursor().isEmpty() && !id(q.cursor()))bad("企微分页参数无效");
         return store.list(mine,true,search,q.cursor(),q.size());

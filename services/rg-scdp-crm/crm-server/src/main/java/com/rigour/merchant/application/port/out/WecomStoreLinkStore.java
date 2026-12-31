@@ -6,6 +6,7 @@ import com.rigour.merchant.application.service.StoreScope;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public interface WecomStoreLinkStore {
     record Rights(StoreScope writer,List<StoreScope> scopes){
@@ -15,6 +16,7 @@ public interface WecomStoreLinkStore {
     }
     boolean fresh(StoreScope subject,Instant now);
     Map<String,List<Store>> confirmed(StoreScope library,List<String> identities);
+    Set<String> pending(StoreScope library,List<String> identities);
     Preview preview(Rights actor,Target target,Instant now);
     Receipt submit(Rights actor,Submit command,Instant now);
     Requests requests(Rights actor,boolean review,String cursor,int size);

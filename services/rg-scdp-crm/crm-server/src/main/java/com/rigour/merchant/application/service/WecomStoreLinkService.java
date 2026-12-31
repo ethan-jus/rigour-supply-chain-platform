@@ -63,19 +63,25 @@ public class WecomStoreLinkService {
                 active && store.fresh(read,clock.instant()));
     }
     // Even when a cross-store request has succeeded, private contact details remain owner-only.
-    WecomModels.Page includeConfirmed(StoreScope mine, WecomModels.Page page){
+    WecomModels.Page includeStoreLinks(StoreScope mine, WecomModels.Page page){
         if(!enabled || !mine.access().permissions().contains(LIBRARY) || !AuthorizationContext.hasPermission(LIBRARY))return page;
         var ids=page.items().stream().filter(WecomModels.Person::linked).map(WecomModels.Person::id).toList();
-        if(ids.isEmpty())return page;
+        var unlinked=mine.access().permissions().containsAll(SELLER) && SELLER.stream().allMatch(AuthorizationContext::hasPermission)
+                ?page.items().stream().filter(p->!p.linked()).map(WecomModels.Person::id).toList():List.<String>of();
+        if(ids.isEmpty() && unlinked.isEmpty())return page;
         var actions=List.of(LIBRARY);
         var library=PersonLinkService.readScopes(pools,actions).getFirst();
         StoreDetailRead.samePrincipal(mine,library);
         var confirmed=store.confirmed(library,ids);
+        var pending=store.pending(library,unlinked);
         var checked=PersonLinkService.readScopes(pools,actions).getFirst();
         StoreDetailRead.samePrincipal(library,checked);
         require(library.access().equals(checked.access()) && library.departmentMembers().equals(checked.departmentMembers()));
-        if(confirmed.isEmpty())return page;
+        if(confirmed.isEmpty() && pending.isEmpty())return page;
         var result=page.items().stream().map(person->{
+            if(!person.linked() && pending.contains(person.id()))
+                return new WecomModels.Person(person.id(),person.contactId(),person.name(),false,person.stores(),
+                        person.relations(),person.addedOn(),person.official(),true);
             if(!confirmed.containsKey(person.id()))return person;
             var stores=new LinkedHashMap<String,WecomModels.Store>();
             for(var shop:person.stores())stores.put(shop.id(),shop);

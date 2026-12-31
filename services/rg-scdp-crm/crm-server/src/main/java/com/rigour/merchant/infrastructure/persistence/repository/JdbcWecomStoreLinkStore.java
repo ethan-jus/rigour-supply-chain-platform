@@ -104,6 +104,24 @@ public class JdbcWecomStoreLinkStore implements WecomStoreLinkStore {
         }
         return result;
     }
+    /** One bounded lookup for this page. No status is exposed outside the applicant's current library. */
+    @Override @Transactional(readOnly=true)
+    public Set<String> pending(StoreScope library,List<String> identities){
+        require("crm:store:library-read".equals(library.access().action()));
+        if(identities.isEmpty())return Set.of();
+        var access=StoreScopeSql.compile(library);
+        var params=new ArrayList<Object>(List.of(library.access().tenantId(),library.access().userId(),
+                library.access().employeeId(),library.catalog().version()));
+        params.addAll(access.args());params.addAll(identities);
+        return Set.copyOf(db.queryForList("""
+                SELECT DISTINCT r.identity_id
+                  FROM crm_wecom_store_request r
+                  JOIN crm_store_summary q ON q.tenant_id=r.tenant_id AND q.store_id=r.store_id
+                 WHERE r.tenant_id=? AND r.actor_id=? AND r.employee_id=? AND r.state_code='PENDING'
+                   AND q.record_status='ACTIVE' AND q.admin_area_version=? AND (
+                """+access.sql()+") AND r.identity_id IN ("+String.join(",",Collections.nCopies(identities.size(),"?"))+
+                ")",String.class,params.toArray()));
+    }
     private Row shop(Rights a,String id,boolean review,boolean write){
         if(write){
             require(db.queryForList("SELECT id FROM crm_store_master WHERE tenant_id=? AND id=? FOR UPDATE",a.tenant(),id).size()==1);
