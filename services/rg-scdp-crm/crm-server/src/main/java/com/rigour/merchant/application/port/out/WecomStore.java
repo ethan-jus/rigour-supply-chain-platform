@@ -19,5 +19,6 @@ public interface WecomStore {
         return list(scope,mine,new Search(pending?"PENDING":"ALL","",null),cursor,size);
     }
     Page list(StoreScope scope,boolean mine,Search search,String cursor,int size);
+    Page project(StoreScope scope,Search search,com.rigour.merchant.api.v1.model.WecomCustomer.Page directory);
     void accept(Snapshot snapshot,Instant now);
 }

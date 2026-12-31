@@ -258,6 +258,16 @@ public class DirectoryCustomers implements WecomCustomerStore {
             lostBaseFrom+=" AND r.event_at<:end";
             params.put("end",day(q.addedTo()));
         }
+        if(mine && q.linkState()!=null){
+            if(!a.links())throw new AuthorizationDeniedException(READ);
+            baseFrom+=switch(q.linkState()){
+                case "LINKED" -> " AND "+JdbcWecomStore.LINKED;
+                case "PENDING" -> " AND NOT "+JdbcWecomStore.LINKED;
+                case "UNBOUND" -> " AND i.contact_id IS NULL";
+                case "NO_STORE" -> " AND i.contact_id IS NOT NULL AND NOT "+JdbcWecomStore.LINKED;
+                default -> throw new AuthorizationDeniedException(READ);
+            };
+        }
         String from=baseFrom+switch(q.relationState()){
             case "SALES" -> " AND r.kind='DIRECTORY_SALES'";
             case "OTHER" -> " AND r.kind='DIRECTORY_OTHER'";

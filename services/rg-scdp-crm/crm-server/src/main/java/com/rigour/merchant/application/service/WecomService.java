@@ -1,6 +1,7 @@
 package com.rigour.merchant.application.service;
 
 import com.rigour.merchant.api.v1.model.WecomModels.*;
+import com.rigour.merchant.api.v1.model.WecomCustomer;
 import com.rigour.merchant.application.port.out.WecomStore;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.exception.RequestValidationException;
@@ -13,7 +14,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class WecomService {
     private final StorePoolService pools; private final WecomStore store; private final Clock clock;
-    public WecomService(StorePoolService pools,WecomStore store,Clock clock){this.pools=pools;this.store=store;this.clock=clock;}
+    private final WecomCustomerService customers;
+    public WecomService(StorePoolService pools,WecomStore store,Clock clock){this(pools,store,clock,null);}
+    @org.springframework.beans.factory.annotation.Autowired
+    public WecomService(StorePoolService pools,WecomStore store,Clock clock,WecomCustomerService customers){
+        this.pools=pools;this.store=store;this.clock=clock;this.customers=customers;
+    }
     private StoreScope scope(String view){
         if(!Set.of("MINE","ALL").contains(Objects.toString(view,"")))bad("企微视图无效");
         var s=pools.scope("MINE".equals(view)?"crm:pool:private-read":"crm:store:manage");
@@ -51,12 +57,25 @@ public class WecomService {
     }
     public Page query(ContactQuery q){
         if(q==null || !Set.of("ALL","PENDING","LINKED","ADDED").contains(Objects.toString(q.filter(),""))
-                || q.size()<1 || q.size()>100 || q.cursor()!=null && !q.cursor().isEmpty() && !id(q.cursor()))
+                || !DirectoryPaging.valid(null,q.size(),q.cursor()))
             bad("企微筛选条件无效");
         var keyword=Objects.toString(q.keyword(),"").strip();
-        if(keyword.length()>100 || keyword.codePoints().anyMatch(Character::isISOControl))bad("企微搜索关键词无效");
+        if(keyword.length()>64 || keyword.codePoints().anyMatch(Character::isISOControl))bad("企微搜索关键词无效");
         var search=new WecomStore.Search(q.filter(),keyword,period(q.from(),q.to()));
-        return store.list(scope("MINE"),true,search,q.cursor(),q.size());
+        var mine=scope("MINE");
+        if(customers!=null && customers.supportsPersonalDirectory() && mine.access().permissions().containsAll(
+                Set.of(WecomCustomer.READ,"crm:store:wecom-status","crm:store:wecom-identity","crm:person:read"))){
+            boolean period="ADDED".equals(q.filter());
+            String link=Set.of("PENDING","LINKED").contains(q.filter())?q.filter():null;
+            // Use the CRM directory itself, including its field grants, note masking, signed cursor and recheck.
+            var query=new WecomCustomer.Query("MINE",keyword,link,"SALES",null,
+                    period?q.from():null,period?search.period().to().plusDays(1).toString():null,
+                    q.cursor()==null || q.cursor().isBlank()?null:q.cursor(),q.size());
+            var page=customers.read(query,null);
+            return store.project(mine,search,page);
+        }
+        if(q.cursor()!=null && !q.cursor().isEmpty() && !id(q.cursor()))bad("企微分页参数无效");
+        return store.list(mine,true,search,q.cursor(),q.size());
     }
     public Page list(String view,boolean pending,String cursor,int size){
         if(size<1||size>100||cursor!=null&&!cursor.isBlank()&&!id(cursor))bad("企微分页参数无效");

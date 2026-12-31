@@ -3,6 +3,8 @@ package com.rigour.merchant.infrastructure.persistence.repository;
 import static org.assertj.core.api.Assertions.*;
 import static com.rigour.merchant.infrastructure.persistence.repository.WecomDirectory.*;
 import com.rigour.merchant.api.v1.model.WecomCustomer.Query;
+import com.rigour.merchant.api.v1.model.WecomCustomer;
+import com.rigour.merchant.application.port.out.WecomStore;
 import com.rigour.merchant.application.service.StoreScope;
 import com.rigour.merchant.application.port.out.WecomCustomerStore.Access;
 import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
@@ -31,6 +33,43 @@ class DirectoryImportTest {
         return new Contact(uid,id,now-1000,name,"http://wx.qlogo.cn/img/0","手机138",List.of("标签"),null,1);
     }
     private Query query(String view,String kind){return new Query(view,null,null,kind,null,null,null,null,20);}
+
+    private void mobileDirectory(JdbcTemplate db,DirectoryCustomers reader){
+        var base=access("SELF");
+        var me=base.page();
+        var personal=new Access(me,me,Map.of("notes",me,"identity",me,"status",me,"person",me));
+        var pending=new Query("MINE",null,"PENDING","SALES",null,null,null,null,20);
+        assertThatThrownBy(()->reader.read(base,pending,null,null,now*1000))
+                .isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+        var result=reader.read(personal,pending,null,null,now*1000);
+        assertThat(result.total()).isOne();
+        assertThat(reader.read(personal,new Query("MINE",null,"LINKED","SALES",null,null,null,null,20),
+                null,null,now*1000).total()).isZero();
+        var official=new WecomCustomer.Page(result.items(),result.total(),"IDENTITY",now*1000,null,"READY",result.lastSuccess(),
+                result.expires(),new WecomCustomer.Capabilities(true,false),null,null,null,List.of(),null,true);
+        var day=Instant.ofEpochSecond(now-1000).atZone(com.rigour.shared.core.time.WorkbenchHistory.ZONE).toLocalDate();
+        var search=new WecomStore.Search("ADDED","",new WecomStore.Period(day,day));
+        var mobile=new JdbcWecomStore(db,null);
+        var person=mobile.project(me,search,official).items().getFirst();
+        assertThat(person.name()).isEqualTo("张");
+        assertThat(person.addedOn()).isEqualTo(day);
+        assertThat(person.official().addedAt()).isEqualTo(Instant.ofEpochSecond(now-1000));
+        assertThat(person.official().employeeName()).isEqualTo("甲");
+        assertThat(person.official().department()).isEqualTo("总部");
+        assertThat(person.official().tags()).containsExactly("标签");
+        assertThat(person.official().addWay()).isOne();
+        assertThat(person.official().remark()).isEqualTo(result.items().getFirst().myNoteSummary());
+        assertThat(person.relations()).isEmpty();
+        assertThat(JSON.writeValueAsString(person)).doesNotContain("externalUserId","avatar","userid","displayId");
+        var limited=new Access(me,me,Map.of("identity",me,"status",me,"person",me));
+        var interval=reader.read(limited,pending,null,null,now*1000).items().getFirst().visibleFollowSummary().getFirst();
+        assertThat(interval.remarkSummary()).isNull();
+        assertThat(interval.addWay()).isNull();
+        assertThat(interval.tags()).isEmpty();
+        var tomorrow=new WecomStore.Search("ADDED","",new WecomStore.Period(day.plusDays(1),day.plusDays(1)));
+        assertThatThrownBy(()->mobile.project(me,tomorrow,official))
+                .isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
+    }
 
     @org.junit.jupiter.api.Test void directoryOnlyUpgradesTrustedAvatarHosts(){
         for(String host:List.of("wx.qlogo.cn","mmhead.c2c.wechat.com","mmhead.hk.wechat.com")){
@@ -83,6 +122,7 @@ class DirectoryImportTest {
             assertThat(db.queryForObject("SELECT COUNT(*) FROM crm_wecom_identity WHERE avatar_url='https://wx.qlogo.cn/img/0'",Integer.class)).isEqualTo(3);
             var result=reader.read(all,q,null,null,now*1000);
             assertThat(result.total()).isEqualTo(4L);
+            mobileDirectory(db,reader);
             var last=reader.read(all,new Query("ALL",null,null,"ACTIVE",null,null,null,null,1,4),null,null,now*1000);
             assertThat(last.total()).isEqualTo(4L);
             assertThat(last.items()).containsExactly(result.items().getLast());

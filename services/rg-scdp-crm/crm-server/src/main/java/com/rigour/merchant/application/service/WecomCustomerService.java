@@ -141,6 +141,9 @@ public class WecomCustomerService {
             return "wecom-customer-v1/"+HexFormat.of().formatHex(h.digest());
         } catch(NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
+    boolean supportsPersonalDirectory(){
+        return enabled && store.directory() && !key.isBlank();
+    }
     public Page read(Query input,String detail){
         var actor=AuthorizationContext.requireCurrent();
         boolean success=false;

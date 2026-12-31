@@ -14,18 +14,31 @@ public final class WecomModels {
             this(id, name, role, null);
         }
     }
+    public record Official(String employeeName,String department,Instant addedAt,Integer addWay,String remark,
+                           List<String> tags,String state) {
+        @Override public String toString(){return "[personal WeCom follow]";}
+    }
     public record Person(String id,String contactId,String name,boolean linked,List<Store> stores,
                          List<StoreContactModels.WecomRelation> relations,
                          @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                         LocalDate addedOn) {
+                         LocalDate addedOn,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         Official official) {
+        public Person(String id,String contactId,String name,boolean linked,List<Store> stores,
+                      List<StoreContactModels.WecomRelation> relations,LocalDate addedOn){
+            this(id,contactId,name,linked,stores,relations,addedOn,null);
+        }
         public Person(String id,String contactId,String name,boolean linked,List<Store> stores,
                       List<StoreContactModels.WecomRelation> relations){
             this(id,contactId,name,linked,stores,relations,null);
         }
+        @Override public String toString(){return "[personal WeCom contact]";}
     }
     public record Page(long total,List<Person> items,String nextCursor) {}
     // Search terms go in the body. A mobile query never accepts a seller or tenant ID.
-    public record ContactQuery(String filter,String keyword,String from,String to,String cursor,int size) {}
+    public record ContactQuery(String filter,String keyword,String from,String to,String cursor,int size) {
+        @Override public String toString(){return "[personal WeCom query]";}
+    }
     // NOT_CONNECTED describes the requested scope. An empty personal scope cannot tell
     // whether the tenant has other snapshots, or whether credentials are configured.
     public record Summary(String dataStatus,Instant syncedAt,Long activeContacts,Long linkedContacts,
