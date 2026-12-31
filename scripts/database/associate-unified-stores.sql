@@ -24,9 +24,16 @@ CREATE TEMPORARY TABLE reviewed_same_store (
     binding_hex CHAR(32) UNIQUE NOT NULL, link_revision BIGINT NOT NULL,
     KEY ix_reviewed_store(store_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+-- 同一旧客户下的其他订货宝客户 ID 逐条列明，未列全、被转绑或状态有变均拒绝。
+CREATE TEMPORARY TABLE reviewed_bindings (
+    customer_id BIGINT NOT NULL, binding_hex CHAR(32) PRIMARY KEY,
+    binding_revision BIGINT NOT NULL, KEY ix_reviewed_customer(customer_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 -- APPROVED_ROWS
+-- REVIEWED_BINDINGS
 -- REVIEWED_SAME_STORE_ROWS
 SET @n=(SELECT COUNT(*) FROM approved);
+SET @extra=(SELECT COUNT(*) FROM reviewed_bindings);
 SET @orders=(SELECT SUM(order_count) FROM approved);
 INSERT INTO checks_passed VALUES ('input',@n BETWEEN 1 AND 100 AND IS_UUID(@tenant)
     AND IS_UUID(@batch) AND CHAR_LENGTH(@operator) BETWEEN 1 AND 36);
@@ -64,12 +71,35 @@ INSERT INTO checks_passed SELECT 'reviewed accounts',COUNT(*)=@reviewed FROM rev
 SELECT COUNT(*) INTO @prior_orders FROM approved a JOIN rigour_order.order_customer_store_link k
   ON k.tenant_id=@m AND k.store_id=a.store_id AND k.status='ACTIVE';
 INSERT INTO checks_passed VALUES ('reviewed projections',@prior_orders=@reviewed);
+-- 在同一事务内锁定主体的全量客户绑定，避免漏掉后加的账号。
+SELECT COUNT(*) INTO @all_bindings FROM approved a
+STRAIGHT_JOIN crm_customer c ON c.tenant_id=@t AND c.id=a.customer_id
+STRAIGHT_JOIN crm_source_binding b FORCE INDEX(idx_crm_source_binding_target)
+ ON b.tenant_id=@b AND b.target_id=c.party_id AND b.target_type='PARTY'
+ AND b.source_system='DINGHUOBAO' AND b.source_object_type='CUSTOMER' AND b.deleted=0
+FOR UPDATE;
+INSERT INTO checks_passed VALUES ('locked customer bindings',@all_bindings=@n+@extra);
+SELECT COUNT(*) INTO @extra_matched FROM reviewed_bindings x
+JOIN approved a ON a.customer_id=x.customer_id AND a.binding_hex<>x.binding_hex
+JOIN crm_customer c ON c.tenant_id=@t AND c.id=x.customer_id
+JOIN crm_source_binding p ON p.tenant_id=@b AND p.id=UNHEX(a.binding_hex) AND p.primary_customer_source_id IS NULL
+JOIN crm_source_binding b ON b.tenant_id=@b AND b.id=UNHEX(x.binding_hex) AND b.target_id=c.party_id
+    AND b.connector_id=p.connector_id AND BINARY b.primary_customer_source_id=BINARY p.source_object_id
+    AND b.deleted=0 AND b.revision=x.binding_revision AND b.target_type='PARTY'
+    AND b.source_object_type='CUSTOMER' AND b.source_system='DINGHUOBAO' AND b.source_status IN ('A','T')
+    AND b.binding_status='RESOLVED' AND b.source_presence='PRESENT' AND CHAR_LENGTH(TRIM(b.source_code))>0
+    AND CHAR_LENGTH(TRIM(b.source_object_id))>0
+    AND BINARY b.source_object_id=BINARY COALESCE(b.source_fields_json->>'$.clientGUID',b.source_fields_json->>'$.clientGuid')
+WHERE CHAR_LENGTH(TRIM(a.proof))>=12
+    AND NOT EXISTS (SELECT 1 FROM crm_source_store_link l WHERE l.tenant_id=@m AND l.binding_id=b.id AND l.status='ACTIVE')
+FOR UPDATE;
+INSERT INTO checks_passed VALUES ('verified additional bindings',@extra_matched=@extra);
 -- 新增的来源、客户、门店在本批中均只能出现一次。任何清单以外的存量映射都阻止写入。
 
 SELECT COUNT(*) INTO @matched FROM approved a
 JOIN crm_customer c ON c.tenant_id=@t AND c.id=a.customer_id AND c.deleted=0 AND c.status_code='ACTIVE' AND c.revision=a.customer_revision
 JOIN crm_source_binding b ON b.tenant_id=@b AND b.id=UNHEX(a.binding_hex) AND b.target_id=c.party_id
-    AND b.deleted=0 AND b.revision=a.binding_revision AND b.target_type='PARTY'
+    AND b.primary_customer_source_id IS NULL AND b.deleted=0 AND b.revision=a.binding_revision AND b.target_type='PARTY'
     AND b.source_object_type='CUSTOMER' AND b.source_system='DINGHUOBAO' AND b.source_status IN ('A','T')
     AND b.binding_status='RESOLVED' AND b.source_presence='PRESENT' AND CHAR_LENGTH(TRIM(b.source_code))>0
     AND CHAR_LENGTH(TRIM(b.source_object_id))>0
@@ -83,7 +113,8 @@ WHERE ((q.pool_type='PUBLIC' AND q.owner_employee_id IS NULL AND q.current_owner
     OR (q.pool_type='PRIVATE' AND z.owner_employee_id=q.owner_employee_id AND z.hold_reason IS NULL AND z.ended_at IS NULL
         AND z.started_at<=UTC_TIMESTAMP(6) AND z.deadline_at>UTC_TIMESTAMP(6) AND q.deadline_at>UTC_TIMESTAMP(6)))
     AND (SELECT COUNT(*) FROM crm_source_binding x WHERE x.tenant_id=@b AND x.target_id=c.party_id
-        AND x.deleted=0 AND x.source_system='DINGHUOBAO' AND x.source_object_type='CUSTOMER')=1
+        AND x.deleted=0 AND x.source_system='DINGHUOBAO' AND x.source_object_type='CUSTOMER')
+        =1+(SELECT COUNT(*) FROM reviewed_bindings d WHERE d.customer_id=c.id)
     AND (SELECT COUNT(*) FROM crm_customer x WHERE x.tenant_id=@t AND x.party_id=c.party_id AND x.deleted=0)=1
     AND NOT EXISTS (SELECT 1 FROM crm_source_store_link l WHERE l.tenant_id=@m AND l.status='ACTIVE'
         AND (l.binding_id=b.id OR l.customer_id=c.id
@@ -124,9 +155,16 @@ SELECT @m,l.id,1,JSON_OBJECT('orders',COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT
     'unpaid',o.unpaid_amount,'code',o.customer_code_snapshot,'owner',o.owner_employee_code,'region',o.region_code,
     'department',o.register_department_id,'store',o.store_id)) FROM rigour_order.order_sales_order o
     WHERE o.tenant_id=@ot AND o.customer_id=l.customer_id),JSON_ARRAY())),
-    JSON_OBJECT('store',l.store_id,'batch',@batch,'customer',l.customer_id,'binding',HEX(l.binding_id),'source',l.source_object_id),
+    JSON_OBJECT('store',l.store_id,'batch',@batch,'customer',l.customer_id,'binding',HEX(l.binding_id),'source',l.source_object_id,
+      'accounts',COALESCE((SELECT JSON_ARRAYAGG(JSON_OBJECT('binding',HEX(u.id),'source',u.source_object_id,
+          'code',u.source_code,'revision',u.revision)) FROM reviewed_bindings x
+          JOIN crm_source_binding u ON u.tenant_id=@b AND u.id=UNHEX(x.binding_hex)
+          WHERE x.customer_id=l.customer_id),JSON_ARRAY())),
     @operator,l.approval_reason,UTC_TIMESTAMP(6)
 FROM crm_source_store_link l WHERE tenant_id=@m AND run_id=@batch;
+INSERT INTO checks_passed SELECT 'additional id audit',SUM(JSON_LENGTH(z.after_value,'$.accounts'))=@extra
+ FROM crm_source_store_link l JOIN crm_source_store_change z ON z.tenant_id=l.tenant_id AND z.link_id=l.id AND z.revision=1
+ WHERE l.tenant_id=@m AND l.run_id=@batch;
 INSERT INTO rigour_order.order_customer_store_link(tenant_id,customer_id,link_id,batch_id,store_id,store_name,
     effective_from,effective_to,status)
 SELECT @m,l.customer_id,l.id,l.run_id,l.store_id,s.name,l.effective_from,l.effective_to,l.status

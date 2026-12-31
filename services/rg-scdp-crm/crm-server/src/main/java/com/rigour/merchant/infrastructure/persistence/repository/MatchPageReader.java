@@ -86,7 +86,18 @@ final class MatchPageReader {
                            SELECT 1 FROM crm_source_store_link l JOIN crm_match_candidate k
                               ON k.tenant_id=l.tenant_id AND k.store_id=l.store_id AND k.source_id=x.id
                               AND FIND_IN_SET('LINK',k.reasons)>0
-                           WHERE l.tenant_id=x.tenant_id AND l.binding_id=x.binding_id AND l.status='ACTIVE'
+                           WHERE l.tenant_id=x.tenant_id AND l.status='ACTIVE'
+                             AND (l.binding_id=x.binding_id OR (l.match_source_id IS NULL AND EXISTS (
+                                 SELECT 1 FROM crm_source_binding p JOIN crm_customer h
+                                   ON h.tenant_id=l.tenant_id COLLATE utf8mb4_0900_ai_ci AND h.id=l.customer_id
+                                   AND h.party_id=b.target_id AND h.deleted=0
+                                 WHERE p.tenant_id=b.tenant_id AND p.id=l.binding_id AND p.target_id=b.target_id
+                                   AND p.connector_id=b.connector_id AND l.connector_id=p.connector_id
+                                   AND p.deleted=0 AND p.binding_status='RESOLVED' AND p.source_presence='PRESENT'
+                                   AND p.primary_customer_source_id IS NULL AND BINARY p.source_object_id=BINARY l.source_object_id
+                                   AND BINARY b.primary_customer_source_id=BINARY p.source_object_id AND b.source_status IN ('A','T')
+                                   AND BINARY b.source_object_id=BINARY COALESCE(b.source_fields_json->>'$.clientGUID',b.source_fields_json->>'$.clientGuid')
+                             )))
                              AND (l.branch_key='' OR l.branch_key=x.branch_key)
                              AND l.effective_from<=x.transaction_ms AND l.effective_to>x.transaction_ms
                        )),1,0) current_source

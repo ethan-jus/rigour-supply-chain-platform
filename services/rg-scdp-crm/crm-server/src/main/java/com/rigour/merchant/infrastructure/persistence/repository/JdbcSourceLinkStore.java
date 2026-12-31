@@ -54,10 +54,16 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
 
     private static final String ACTIVE = """
             FROM crm_source_store_link l
-            JOIN crm_source_binding b ON b.tenant_id=UUID_TO_BIN(l.tenant_id) AND b.id=l.binding_id
-                AND b.connector_id=l.connector_id AND BINARY b.source_object_id=BINARY l.source_object_id
-            JOIN crm_customer c ON c.tenant_id=l.tenant_id COLLATE utf8mb4_0900_ai_ci AND c.id=l.customer_id
-                AND c.party_id=b.target_id AND c.deleted=0
+            JOIN crm_customer c ON c.tenant_id=l.tenant_id COLLATE utf8mb4_0900_ai_ci AND c.id=l.customer_id AND c.deleted=0
+            JOIN crm_source_binding p ON p.tenant_id=UUID_TO_BIN(l.tenant_id) AND p.id=l.binding_id
+                AND p.target_id=c.party_id AND p.connector_id=l.connector_id AND BINARY p.source_object_id=BINARY l.source_object_id
+                AND p.source_system='DINGHUOBAO' AND p.source_object_type='CUSTOMER' AND p.target_type='PARTY'
+                AND p.deleted=0 AND p.binding_status='RESOLVED' AND p.source_presence='PRESENT'
+            JOIN crm_source_binding b ON b.tenant_id=p.tenant_id AND b.target_type='PARTY'
+                AND b.target_id=p.target_id AND b.connector_id=p.connector_id
+                AND (b.id=p.id OR (l.match_source_id IS NULL AND p.primary_customer_source_id IS NULL
+                    AND BINARY b.primary_customer_source_id=BINARY p.source_object_id AND b.source_status IN ('A','T')
+                    AND BINARY b.source_object_id=BINARY COALESCE(b.source_fields_json->>'$.clientGUID',b.source_fields_json->>'$.clientGuid')))
             JOIN crm_store_master s ON s.tenant_id=l.tenant_id AND s.id=l.store_id
             JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                 AND q.admin_area_code=s.admin_area_code AND q.admin_area_version=s.admin_area_version
@@ -70,7 +76,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
         return db.query("""
                 SELECT l.store_id,l.effective_from,l.effective_to,l.branch_key
                 """ + ACTIVE + """
-                AND q.city_code='610100' AND l.binding_id=UUID_TO_BIN(?) AND l.effective_from<=? AND l.effective_to>?
+                AND q.city_code='610100' AND b.id=UUID_TO_BIN(?) AND l.effective_from<=? AND l.effective_to>?
                 AND (l.branch_key='' OR ?='' OR l.branch_key=?)
                 """, (r,i) -> new StoreMatcher.Link(r.getLong(1),r.getLong(2),r.getLong(3),true,
                         r.getString(4).isEmpty() || r.getString(4).equals(ref.branch())),
@@ -80,10 +86,12 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
     private record Link(String customerId, String code, String originalCode, String number, String originalNumber,
                         Target target, Interval interval, Long synced, String sourceObjectId) {}
 
-    private List<Link> visible(String tenant, List<StoreScope> scopes, String storeId) {
+    private List<Link> visible(String tenant, List<StoreScope> scopes, String storeId, boolean includeAccounts) {
         var args = new ArrayList<Object>();
         args.add(tenant);
         var filter = new StringBuilder();
+        // 订单历史和权限目录按主关联计数，只有来源展示和按订货宝编号检索需要展开其他账号。
+        if (!includeAccounts) filter.append(" AND b.id=l.binding_id");
         if (storeId != null) {
             filter.append(" AND l.store_id=?");
             args.add(storeId);
@@ -95,9 +103,9 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
             args.addAll(predicate.args());
         }
         return db.query("""
-                SELECT l.customer_id,c.customer_code,l.customer_code,b.source_code,l.source_code,
-                       s.id,s.name,s.address,l.effective_from,l.effective_to,l.branch_key,b.synced_at,l.source_object_id
-                """ + ACTIVE + filter + " ORDER BY l.customer_id,l.source_code,l.effective_from,l.id",
+                SELECT l.customer_id,c.customer_code,l.customer_code,b.source_code,IF(b.id=l.binding_id,l.source_code,b.source_code),
+                       s.id,s.name,s.address,l.effective_from,l.effective_to,l.branch_key,b.synced_at,b.source_object_id
+                """ + ACTIVE + filter + " ORDER BY l.customer_id,b.source_code,l.effective_from,l.id,b.id",
                 (r,i) -> new Link(r.getString(1), r.getString(2), r.getString(3), r.getString(4), r.getString(5),
                         new Target(r.getString(1), r.getString(6), r.getString(7), r.getString(8)),
                         new Interval(r.getString(6), r.getLong(9), r.getLong(10), r.getString(11)),
@@ -117,7 +125,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
     }
 
     public List<Entry> sources(String tenant, String storeId, List<History> history) {
-        return visible(tenant, List.of(), storeId).stream().map(l ->
+        return visible(tenant, List.of(), storeId,true).stream().map(l ->
                 new Entry("订货宝", l.number(), l.code(), historical(history,l), l.interval().branch(), "ACTIVE",
                         l.interval().fromMs(), l.interval().untilMs(), l.synced(),l.sourceObjectId())).toList();
     }
@@ -125,7 +133,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
     public List<Target> lookup(List<StoreScope> scopes, String code, String sourceCode, Set<String> customers,
                                List<History> history) {
         String tenant = scopes.getFirst().access().tenantId();
-        return visible(tenant,scopes,null).stream().filter(l ->
+        return visible(tenant,scopes,null,sourceCode!=null).stream().filter(l ->
                 customers.contains(l.customerId()) || code != null && (code.equals(l.code()) || historical(history,l).contains(code))
                 || sourceCode != null && (sourceCode.equals(l.number()) || sourceCode.equals(l.originalNumber())))
                 .map(Link::target).distinct().toList();
@@ -136,7 +144,7 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
         String region = region(tenant);
         boolean all = scopes.stream().allMatch(StoreScope::unrestricted);
         var intervals = new HashMap<String,List<Interval>>();
-        for (var l : visible(tenant,scopes,null))
+        for (var l : visible(tenant,scopes,null,false))
             intervals.computeIfAbsent(l.customerId(), ignored -> new ArrayList<>()).add(l.interval());
         var accounts = new HashMap<String,Account>();
         db.query("""
@@ -192,7 +200,9 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
                 WHERE x.tenant_id=? AND x.id IN (%s)
                 """.formatted(String.join(",",Collections.nCopies(ids.size(),"?"))) + APPROVABLE + """
                 AND NOT EXISTS (SELECT 1 FROM crm_source_store_link l
-                    WHERE l.tenant_id=x.tenant_id AND l.binding_id=x.binding_id AND l.status='ACTIVE'
+                    WHERE l.tenant_id=x.tenant_id AND l.status='ACTIVE'
+                    AND (l.binding_id=x.binding_id OR (l.match_source_id IS NULL AND l.connector_id=b.connector_id
+                        AND BINARY l.source_object_id=BINARY b.primary_customer_source_id))
                     AND (l.branch_key='' OR x.branch_key='' OR l.branch_key=x.branch_key)
                     AND l.effective_from<x.until_ms AND l.effective_to>x.from_ms)
                 """, (RowCallbackHandler) r -> result.computeIfAbsent(r.getString(1),ignored -> new ArrayList<>())
@@ -293,9 +303,12 @@ public class JdbcSourceLinkStore implements SourceLinkStore {
 
     private void approve(String tenant, String actor, Source source, Decision command, List<History> history) {
         Integer overlaps = db.queryForObject("""
-                SELECT COUNT(*) FROM crm_source_store_link
-                WHERE tenant_id=? AND binding_id=UUID_TO_BIN(?) AND status='ACTIVE'
-                AND (branch_key='' OR ?='' OR branch_key=?) AND effective_from<? AND effective_to>?
+                SELECT COUNT(*) FROM crm_source_store_link l
+                JOIN crm_source_binding b ON b.tenant_id=UUID_TO_BIN(l.tenant_id)
+                WHERE l.tenant_id=? AND l.status='ACTIVE' AND b.id=UUID_TO_BIN(?)
+                AND (l.binding_id=b.id OR (l.match_source_id IS NULL AND l.connector_id=b.connector_id
+                    AND BINARY l.source_object_id=BINARY b.primary_customer_source_id))
+                AND (l.branch_key='' OR ?='' OR l.branch_key=?) AND l.effective_from<? AND l.effective_to>?
                 """, Integer.class,tenant,source.binding(),source.branch(),source.branch(),source.until(),source.from());
         check(Objects.equals(overlaps,0));
         String link = UUID.randomUUID().toString();

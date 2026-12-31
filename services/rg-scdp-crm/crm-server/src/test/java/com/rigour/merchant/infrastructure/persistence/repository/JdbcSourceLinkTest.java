@@ -122,6 +122,44 @@ class JdbcSourceLinkTest {
         assertThat(links.sources(tenant,store,history)).isEmpty();
     }
 
+    @Test void oneOrderMappingCanExposeOnlyItsVerifiedDhbAccounts() {
+        var a = ref("DHB-A");
+        decide(command(run(a).getFirst()));
+        var b = ref("DHB-B");
+        ref("DHB-UNREVIEWED");
+        jdbc.update("UPDATE crm_source_store_link SET match_source_id=NULL WHERE tenant_id=?",tenant);
+        jdbc.update("""
+                UPDATE crm_source_binding b JOIN crm_source_store_link l ON b.tenant_id=UUID_TO_BIN(l.tenant_id)
+                SET b.connector_id=l.connector_id,b.primary_customer_source_id=l.source_object_id
+                WHERE l.tenant_id=? AND b.id=UUID_TO_BIN(?)
+                """,tenant,b.binding().toString());
+        assertThat(links.sources(tenant,store,history)).extracting(Entry::sourceObjectId)
+                .containsExactly(a.binding().toString(), b.binding().toString());
+        assertThat(links.directory(access).accounts().get(customer).links()).hasSize(1);
+        assertThat(links.lookup(access,null,"DHB-B",Set.of(),history)).extracting(Target::storeId).containsExactly(store);
+        assertThat(links.lookup(access,null,"DHB-UNREVIEWED",Set.of(),history)).isEmpty();
+        assertThat(links.sources(UUID.randomUUID().toString(),store,history)).isEmpty();
+        assertThat(links.sources(tenant,"0",history)).isEmpty();
+        assertThat(JdbcSourceLinkStore.verified(jdbc,tenant,b)).hasSize(1);
+        assertThat(run(b)).extracting(Row::reason).containsOnly("VERIFIED_LINK");
+        jdbc.update("UPDATE crm_source_binding SET source_code='NEW' WHERE tenant_id=UUID_TO_BIN(?) AND id=UUID_TO_BIN(?)",
+                tenant,b.binding().toString());
+        assertThat(links.lookup(access,null,"NEW",Set.of(),history)).hasSize(1);
+        assertThat(links.sources(tenant,store,history)).extracting(Entry::sourceObjectId).contains(b.binding().toString());
+        jdbc.update("UPDATE crm_source_binding SET target_id=UUID_TO_BIN(UUID()) WHERE tenant_id=UUID_TO_BIN(?) AND id=UUID_TO_BIN(?)",
+                tenant,b.binding().toString());
+        assertThat(links.sources(tenant,store,history)).extracting(Entry::sourceCode).containsExactly("DHB-A");
+        jdbc.update("UPDATE crm_source_binding SET target_id=UUID_TO_BIN(?),source_object_id='changed' WHERE tenant_id=UUID_TO_BIN(?) AND id=UUID_TO_BIN(?)",
+                party.toString(),tenant,b.binding().toString());
+        assertThat(links.lookup(access,null,"NEW",Set.of(),history)).isEmpty();
+        jdbc.update("UPDATE crm_source_binding SET source_object_id=? WHERE tenant_id=UUID_TO_BIN(?) AND id=UUID_TO_BIN(?)",
+                b.binding().toString(),tenant,b.binding().toString());
+        assertThat(links.sources(tenant,store,history)).hasSize(2);
+        jdbc.update("UPDATE crm_source_store_link SET status='REVOKED' WHERE tenant_id=?",tenant);
+        assertThat(links.sources(tenant,store,history)).isEmpty();
+        assertThat(links.lookup(access,null,"NEW",Set.of(),history)).isEmpty();
+    }
+
     @Test void twoNumbersRemainIndependentAndExactSearchUsesOrderTime() {
         var a = ref("DHB-A");
         var b = ref("DHB-B");
