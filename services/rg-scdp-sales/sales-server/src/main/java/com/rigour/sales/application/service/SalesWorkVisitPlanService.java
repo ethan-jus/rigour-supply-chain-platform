@@ -20,6 +20,7 @@ import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -67,9 +68,15 @@ public class SalesWorkVisitPlanService {
         this.scopes=scopes;
     }
 
+    // Past appointments share the history start. Future appointments remain schedulable.
+    private static void checkPlanDay(LocalDate date) {
+        if (date == null) throw invalid("计划日期不能为空");
+        if (date.isBefore(WorkbenchHistory.FIRST_DAY)) throw invalid("计划日期不能早于2026年1月1日");
+    }
+
     public VisitPlanListView ownPlans(LocalDate date) {
         CallerIdentity caller = requireCaller("sales:visit-plan:own:read");
-        if (date == null) throw invalid("计划日期不能为空");
+        checkPlanDay(date);
         Instant at = clock.instant();
         var identity = contextService.resolveIdentity(caller, at);
         List<VisitPlanView> items = repository.findOwnPlans(
@@ -81,7 +88,7 @@ public class SalesWorkVisitPlanService {
 
     public VisitPlanSummaryView ownPlanSummary(LocalDate date) {
         CallerIdentity caller = requireCaller("sales:visit-plan:own:read");
-        if (date == null) throw invalid("计划日期不能为空");
+        checkPlanDay(date);
         var identity = contextService.resolveIdentity(caller, clock.instant());
         var counts = repository.countOwnPendingPlans(caller.tenantId(), identity.profile().id(), date);
         return new VisitPlanSummaryView(date, counts.pendingCount(), counts.pendingVisitCount());

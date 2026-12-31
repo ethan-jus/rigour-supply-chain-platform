@@ -12,14 +12,10 @@ public interface SalesWorkVisitRepository {
 
     Optional<VisitSnapshot> findVisit(UUID tenantId, UUID salesProfileId, UUID visitId);
 
-    List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, int limit, int offset);
-
-    List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, LocalDate businessDate,
+    List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, LocalDate from, LocalDate to,
                                    int limit, int offset);
 
-    long countVisits(UUID tenantId, UUID salesProfileId);
-
-    long countVisits(UUID tenantId, UUID salesProfileId, LocalDate businessDate);
+    long countVisits(UUID tenantId, UUID salesProfileId, LocalDate from, LocalDate to);
 
     List<VisitSnapshot> findActivityVisits(UUID tenantId, UUID salesProfileId, LocalDate from,
                                             LocalDate to, String kind, int limit, int offset);

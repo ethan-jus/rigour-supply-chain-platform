@@ -45,60 +45,18 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
     }
 
     @Override
-    public List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, int limit, int offset) {
-        return jdbc.query("""
-                SELECT id, work_day_id, sales_profile_id, target_type, customer_id, store_id,
-                       status, checked_in_at, checked_out_at, visit_policy_version_id, created_at,
-                       contact_outcome, kp_name, kp_phone, intention_level, result_note, result_submitted_at,
-                       submitted_at, finalized_at, final_reason_code
-                  FROM sales_visit
-                 WHERE tenant_id=? AND sales_profile_id=?
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT ? OFFSET ?
-                """, (rs, row) -> visit(rs), bin(tenantId), bin(salesProfileId), limit, offset);
-    }
-
-    @Override
-    public List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, LocalDate businessDate,
+    public List<VisitSnapshot> findVisits(UUID tenantId, UUID salesProfileId, LocalDate from, LocalDate to,
                                           int limit, int offset) {
-        return jdbc.query("""
-                SELECT visit.id, visit.work_day_id, visit.sales_profile_id, visit.target_type,
-                       visit.customer_id, visit.store_id, visit.status, visit.checked_in_at,
-                       visit.checked_out_at, visit.visit_policy_version_id, visit.created_at,
-                       visit.contact_outcome, visit.kp_name, visit.kp_phone, visit.intention_level, visit.result_note,
-                       visit.result_submitted_at, visit.submitted_at, visit.finalized_at,
-                       visit.final_reason_code
-                  FROM sales_visit visit
-                  JOIN sales_work_day work_day
-                    ON work_day.tenant_id=visit.tenant_id AND work_day.id=visit.work_day_id
-                 WHERE visit.tenant_id=? AND visit.sales_profile_id=?
-                   AND work_day.business_date=?
-                 ORDER BY visit.created_at DESC, visit.id DESC
-                 LIMIT ? OFFSET ?
-                """, (rs, row) -> visit(rs), bin(tenantId), bin(salesProfileId),
-                java.sql.Date.valueOf(businessDate), limit, offset);
+        // The legacy list is ordered by creation time, while activity drill-downs use check-in time.
+        return jdbc.query("SELECT visit.*" + activityWhere("all")
+                + " ORDER BY visit.created_at DESC, visit.id DESC LIMIT ? OFFSET ?",
+                (rs, row) -> visit(rs), bin(tenantId), bin(salesProfileId),
+                java.sql.Date.valueOf(from), java.sql.Date.valueOf(to), limit, offset);
     }
 
     @Override
-    public long countVisits(UUID tenantId, UUID salesProfileId) {
-        Long count = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM sales_visit
-                 WHERE tenant_id=? AND sales_profile_id=?
-                """, Long.class, bin(tenantId), bin(salesProfileId));
-        return count == null ? 0L : count;
-    }
-
-    @Override
-    public long countVisits(UUID tenantId, UUID salesProfileId, LocalDate businessDate) {
-        Long count = jdbc.queryForObject("""
-                SELECT COUNT(*)
-                  FROM sales_visit visit
-                  JOIN sales_work_day work_day
-                    ON work_day.tenant_id=visit.tenant_id AND work_day.id=visit.work_day_id
-                 WHERE visit.tenant_id=? AND visit.sales_profile_id=?
-                   AND work_day.business_date=?
-                """, Long.class, bin(tenantId), bin(salesProfileId), java.sql.Date.valueOf(businessDate));
-        return count == null ? 0L : count;
+    public long countVisits(UUID tenantId, UUID salesProfileId, LocalDate from, LocalDate to) {
+        return countActivityVisits(tenantId, salesProfileId, from, to, "all");
     }
 
     private static String activityWhere(String kind) {

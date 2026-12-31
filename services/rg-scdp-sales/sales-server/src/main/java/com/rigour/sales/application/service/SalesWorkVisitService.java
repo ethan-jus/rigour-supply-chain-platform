@@ -522,11 +522,14 @@ public class SalesWorkVisitService {
     public VisitPageView visits(LocalDate date, int page, int pageSize) {
         CallerIdentity caller = requireCaller("sales:visit:own:read");
         validatePage(page, pageSize);
+        var history = WorkbenchHistory.at(clock);
+        LocalDate from = date == null ? WorkbenchHistory.FIRST_DAY : date;
+        LocalDate to = date == null ? history.today() : date;
+        history.requireRange(from, to);
         SalesWorkContextService.SalesIdentity identity = contextService.resolveIdentity(caller, clock.instant());
         int offset = Math.multiplyExact(page - 1, pageSize);
-        List<VisitSnapshot> visits = date == null
-                ? visitRepository.findVisits(caller.tenantId(), identity.profile().id(), pageSize, offset)
-                : visitRepository.findVisits(caller.tenantId(), identity.profile().id(), date, pageSize, offset);
+        List<VisitSnapshot> visits = visitRepository.findVisits(
+                caller.tenantId(), identity.profile().id(), from, to, pageSize, offset);
         List<VisitTargetSnapshot> snapshots = visitRepository.findTargetSnapshots(caller.tenantId(),
                 visits.stream().map(VisitSnapshot::id).toList());
         Map<UUID, VisitTargetSnapshot> snapshotByVisit = new java.util.HashMap<>();
@@ -538,9 +541,7 @@ public class SalesWorkVisitService {
                         visitType(caller.tenantId(), identity.profile().id(), visit), reviewStatus(visit)))
                 .toList();
         return new VisitPageView(items, page, pageSize,
-                date == null
-                        ? visitRepository.countVisits(caller.tenantId(), identity.profile().id())
-                        : visitRepository.countVisits(caller.tenantId(), identity.profile().id(), date));
+                visitRepository.countVisits(caller.tenantId(), identity.profile().id(), from, to));
     }
 
     public VisitPageView activityVisits(LocalDate from, LocalDate to, String kind, int page, int pageSize) {

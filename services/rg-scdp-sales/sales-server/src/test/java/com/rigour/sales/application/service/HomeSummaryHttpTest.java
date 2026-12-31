@@ -10,6 +10,9 @@ import com.rigour.sales.api.SalesVisitWorkbenchController;
 import com.rigour.sales.api.SalesWorkVisitPlanController;
 import com.rigour.sales.api.v1.SalesWorkApi;
 import com.rigour.sales.application.port.out.CrmStoreVisitClient;
+import com.rigour.sales.application.port.out.SalesWorkAttendanceRepository;
+import com.rigour.sales.application.port.out.SalesWorkVisitRepository;
+import com.rigour.sales.application.port.out.SalesWorkQueryRepository.FieldPolicy;
 import com.rigour.sales.application.port.out.SalesWorkQueryRepository.SalesProfile;
 import com.rigour.sales.application.port.out.SalesWorkVisitPlanRepository;
 import com.rigour.sales.infrastructure.persistence.JdbcSalesWorkVisitPlanRepository;
@@ -55,6 +58,65 @@ class HomeSummaryHttpTest {
         verifyNoInteractions(crm);
         visits.overview(LocalDate.of(2026, 1, 1), date);
         verify(crm).ownVisitOverview(LocalDate.of(2026, 1, 1), date);
+    }
+
+    @Test void personalHistoryRoutesRejectOutOfBoundsBeforeReadingAProfileOrLocation() {
+        authorize("sales:context:read","sales:track:own:read","sales:visit:own:read","sales:visit-plan:own:read");
+        var audit = new SalesFieldworkReviewService(null,null,context,null,null,clock);
+        var repo = mock(SalesWorkAttendanceRepository.class);
+        var work = new SalesWorkAttendanceService(context,repo,null,null,null,null,null,clock,
+                null,null,null,null,null,null);
+        var records = new SalesWorkVisitService(context,repo,null,null,null,null,null,null,null,null,null,
+                clock,null,null,null);
+        var schedule = plans(mock(SalesWorkVisitPlanRepository.class));
+        var bad = com.rigour.shared.core.exception.BusinessException.class;
+        var old = LocalDate.of(2025,12,31);
+        for (var day : List.of(old,date.plusDays(1))) {
+            assertThatThrownBy(() -> audit.own(day)).isInstanceOf(bad);
+            assertThatThrownBy(() -> work.workDay(day)).isInstanceOf(bad);
+            assertThatThrownBy(() -> work.track(day)).isInstanceOf(bad);
+            assertThatThrownBy(() -> work.ownPunches(day)).isInstanceOf(bad);
+            assertThatThrownBy(() -> records.visits(day,1,20)).isInstanceOf(bad);
+            assertThatThrownBy(() -> work.attendanceMonth(day.toString().substring(0,7))).isInstanceOf(bad);
+        }
+        assertThatThrownBy(() -> schedule.ownPlans(old)).isInstanceOf(bad);
+        assertThatThrownBy(() -> schedule.ownPlanSummary(old)).isInstanceOf(bad);
+        verifyNoInteractions(repo,context);
+    }
+
+    @Test void undatedAndDatedVisitsHaveMatchingCountBoundsAndAppointmentsAllowTomorrow() {
+        authorize("sales:visit:own:read","sales:visit-plan:own:read");
+        when(context.resolveIdentity(any(),any())).thenReturn(new SalesWorkContextService.SalesIdentity(
+                null,new SalesProfile(profile,UUID.randomUUID(),"E1",null,"ACTIVE")));
+        var repo=mock(SalesWorkVisitRepository.class);
+        var records=new SalesWorkVisitService(context,null,repo,null,null,null,null,null,null,null,null,
+                clock,null,null,null);
+        var start=LocalDate.of(2026,1,1);
+        records.visits(2,20);
+        verify(repo).findVisits(tenant,profile,start,date,20,20);
+        verify(repo).countVisits(tenant,profile,start,date);
+        records.visits(start,1,20);
+        verify(repo).findVisits(tenant,profile,start,start,20,0);
+        verify(repo).countVisits(tenant,profile,start,start);
+        var appointments=mock(SalesWorkVisitPlanRepository.class);
+        plans(appointments).ownPlans(date.plusDays(1));
+        verify(appointments).findOwnPlans(tenant,profile,date.plusDays(1));
+    }
+
+    @Test void currentMonthAttendanceKeepsCalendarDaysButDoesNotReadFutureFacts() {
+        authorize("sales:context:read");
+        var appClock=Clock.fixed(java.time.Instant.parse("2026-12-14T16:00:00Z"),java.time.ZoneOffset.UTC);
+        var repo=mock(SalesWorkAttendanceRepository.class);
+        var work=new SalesWorkAttendanceService(context,repo,null,null,null,null,null,appClock,
+                null,null,null,null,null,null);
+        var policy=mock(FieldPolicy.class);
+        when(policy.timezoneId()).thenReturn("Asia/Shanghai");
+        when(policy.businessDayCutoff()).thenReturn(java.time.LocalTime.MIDNIGHT);
+        when(context.resolveIdentity(any(),any())).thenReturn(new SalesWorkContextService.SalesIdentity(
+                null,new SalesProfile(profile,UUID.randomUUID(),"E1",null,"ACTIVE")));
+        when(context.resolvePolicy(eq(tenant),any(),any())).thenReturn(policy);
+        work.attendanceMonth("2026-12");
+        verify(repo).findWorkDays(tenant,profile,date.withDayOfMonth(1),date.withDayOfMonth(15));
     }
 
     @Test void distinctReadPermissionsAreCheckedBeforeResolvingOrFetchingAnything() {

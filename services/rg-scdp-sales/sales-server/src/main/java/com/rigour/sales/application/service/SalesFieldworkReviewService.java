@@ -10,6 +10,7 @@ import com.rigour.shared.context.AuthorizationDeniedException;
 import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.core.exception.RequestValidationException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -39,6 +40,7 @@ public class SalesFieldworkReviewService {
     public List<Case> own(LocalDate date) {
         var caller=SalesWorkContextService.requireTenantCaller();
         AuthorizationContext.requirePermission("sales:context:read");
+        WorkbenchHistory.at(clock).requireRange(date,date);
         var identity=context.resolveIdentity(caller,clock.instant());
         return days.findWorkDay(caller.tenantId(),identity.profile().id(),date)
                 .map(day->cases.byDay(caller.tenantId(),day.id()).stream().filter(item -> !privateDeviceCase(item.kind())).toList()).orElse(List.of());

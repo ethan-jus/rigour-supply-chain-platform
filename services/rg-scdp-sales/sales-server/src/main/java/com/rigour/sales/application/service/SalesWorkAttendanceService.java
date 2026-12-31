@@ -39,6 +39,7 @@ import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.core.api.ApiErrorDetail;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import com.rigour.shared.outbox.OutboxMessage;
 import com.rigour.shared.outbox.OutboxStore;
 
@@ -576,7 +577,7 @@ public class SalesWorkAttendanceService {
 
     public WorkDayView workDay(LocalDate date) {
         CallerIdentity caller = requireCaller("sales:context:read");
-        if (date == null) throw badRequest("业务日期不能为空");
+        WorkbenchHistory.at(clock).requireRange(date, date);
         SalesWorkContextService.SalesIdentity identity =
                 contextService.resolveIdentity(caller, clock.instant());
         return view(
@@ -595,14 +596,16 @@ public class SalesWorkAttendanceService {
         } catch (RuntimeException error) {
             throw badRequest("month必须使用yyyy-MM格式");
         }
+        var history = WorkbenchHistory.at(clock);
+        LocalDate from = month.atDay(1);
+        history.requireRange(from, from);
         SalesWorkContextService.SalesIdentity identity =
                 contextService.resolveIdentity(caller, clock.instant());
         FieldPolicy currentPolicy =
                 contextService.resolvePolicy(
                         caller.tenantId(), identity.profile(), clock.instant());
         LocalDate today = businessDate(clock.instant(), currentPolicy);
-        LocalDate from = month.atDay(1);
-        LocalDate to = month.atEndOfMonth();
+        LocalDate to = month.atEndOfMonth().isAfter(history.today()) ? history.today() : month.atEndOfMonth();
         Map<LocalDate, WorkDaySnapshot> recorded = new java.util.HashMap<>();
         for (WorkDaySnapshot row :
                 repository.findWorkDays(caller.tenantId(), identity.profile().id(), from, to)) {
@@ -657,7 +660,7 @@ public class SalesWorkAttendanceService {
     /** 本人当日轨迹：定位点 + 签到/签退打点；仅限本人工作日，精确位置不出租户。 */
     public WorkDayTrackView track(LocalDate date) {
         CallerIdentity caller = requireCaller("sales:track:own:read");
-        if (date == null) throw badRequest("业务日期不能为空");
+        WorkbenchHistory.at(clock).requireRange(date, date);
         SalesWorkContextService.SalesIdentity identity =
                 contextService.resolveIdentity(caller, clock.instant());
         return buildTrack(caller.tenantId(), identity.profile().id(), date, false);
@@ -675,6 +678,7 @@ public class SalesWorkAttendanceService {
 
     AuthorizedPunches ownPunches(LocalDate date) {
         var caller = requireCaller("sales:track:own:read");
+        WorkbenchHistory.at(clock).requireRange(date, date);
         var profile = contextService.resolveIdentity(caller,clock.instant()).profile().id();
         return authorizedPunches(caller.tenantId(),profile,date);
     }
