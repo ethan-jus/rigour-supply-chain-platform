@@ -1803,6 +1803,15 @@ class SalesWorkVisitIntegrationTests {
         var discarded=new com.rigour.sales.api.v1.model.SalesWorkApiModels.DiscardRecordingClipCommand("cancelled-tail",1000L,cancelled.checkedInAt(),cancelled.checkedInAt().plusSeconds(1),"TOO_SHORT");
         recordingService.discardClip(capture,discarded);
         assertThat(visitService.visit(capture).status()).isEqualTo("CANCELLED");
+        // The read-only history must retain material that synced after cancellation,
+        // while the discarded tail must not be counted as a second recording.
+        var savedPhotos = evidenceService.evidence(capture);
+        assertThat(savedPhotos.storefrontPhotoCount()).isOne();
+        assertThat(savedPhotos.photos()).hasSize(1);
+        var savedAudio = recordingService.recordings(capture);
+        assertThat(savedAudio.clipCount()).isOne();
+        assertThat(savedAudio.clips()).hasSize(1);
+        assertThat(visitService.activitySummary(today.minusDays(1),today).totalVisitCount()).isZero();
         assertThatThrownBy(()->visitService.submitVisitResult(capture,new VisitResultCommand("CONTACTED",null,null,null,null))).isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);
     }
 
