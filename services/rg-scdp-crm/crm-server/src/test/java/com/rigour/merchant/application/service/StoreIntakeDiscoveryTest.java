@@ -141,16 +141,59 @@ class StoreIntakeDiscoveryTest {
         verify(tickets,times(2)).issue(any(),any());
     }
     @Test void nearbyCategoryNeverExpandsBrandsOrRegionLookups() {
+        var diner=new Poi("T1","东街西餐厅","一路8号",null,null,"110101",BigDecimal.ONE,BigDecimal.ONE,"TIANDITU");
         for (var term:List.of("饭店","饭馆","餐馆","餐厅")) {
-            assertThat(StoreSearchTerm.of(term).matchesNearby("东街西餐厅","一路8号")).isTrue();
-            assertThat(StoreSearchTerm.of(term).matchesNearby("某球馆",term+"东侧")).isFalse();
+            assertThat(StoreSearchTerm.of(term).matchesNearby(diner)).isTrue();
+            assertThat(StoreSearchTerm.of(term).matchesNearby(new Poi("B1","某球馆",term+"东侧",null,null,
+                    "110101",BigDecimal.ONE,BigDecimal.ONE))).isFalse();
         }
-        assertThat(StoreSearchTerm.of("天坛饭店").matchesNearby("天坛餐厅","一路8号")).isFalse();
+        assertThat(StoreSearchTerm.of("天坛饭店").matchesNearby(new Poi("A","天坛餐厅","一路8号",null,null,
+                "110101",BigDecimal.ONE,BigDecimal.ONE))).isFalse();
         when(pois.search("t","饭店","110101")).thenReturn(List.of(
                 new Poi("A1","天坛餐厅","一路8号",null,null,"110101",BigDecimal.ONE,BigDecimal.ONE)));
         assertThat(service.discover(new IntakeQuery("饭店","110101",null,null,null,null)).items()).isEmpty();
         verify(pois).search("t","饭店","110101");
         verifyNoMoreInteractions(pois);
+    }
+    @Test void restaurantCategoryUsesActualProviderWithoutAlteringBrandOrAdmission() {
+        var tickets=mock(StoreCandidateTickets.class);
+        when(tickets.issue(any(),any())).thenAnswer(i -> i.getArgument(1));
+        var lookup=new StorePoolService(references,null,store,pois,null,null,tickets);
+        var batch=new ArrayList<Poi>();
+        for(int i=0;i<20;i++) batch.add(new Poi("T"+i,i==0?"南门涮肉（测试店）":"小馆"+i,"街"+i+"号",null,null,
+                "110101",new BigDecimal("116.4"),new BigDecimal("39.9"),"TIANDITU",null,i<17?"110101":"110102"));
+        when(pois.discover("t","饭店","110101",116.4,39.9,3000)).thenReturn(batch);
+        var hits=lookup.discover(new IntakeQuery("饭店","110101",116.4,39.9,"GCJ02",3000),true,true).items();
+        assertThat(hits).hasSize(20).allSatisfy(hit->{
+            assertThat(hit.state()).isEqualTo("NEW");
+            assertThat(hit.poi().provider()).isEqualTo("TIANDITU");
+            assertThat(hit.poi().tiandituTypeCode()).isNull();
+            assertThat(hit.poi().typeCode()).isNull();
+        });
+        verify(tickets,times(20)).issue(any(),argThat(p->p.tiandituTypeCode()==null && p.typeCode()==null));
+        when(pois.discover("t","南门涮肉","110101",116.4,39.9,3000)).thenReturn(batch);
+        var branded=lookup.discover(new IntakeQuery("南门涮肉","110101",116.4,39.9,"GCJ02",3000),true,true).items();
+        assertThat(branded).extracting(c->c.poi().id()).containsExactly("T0");
+        verify(pois).discover("t","饭店","110101",116.4,39.9,3000);
+        verify(pois).discover("t","南门涮肉","110101",116.4,39.9,3000);
+        verifyNoMoreInteractions(pois);
+    }
+    @Test void diningCodesAreProviderSpecificAndNoNearbyAddressOnlyMatch() {
+        var term=StoreSearchTerm.of("餐厅");
+        for(String type:List.of("050117","050201","050300","060100;050101","010100|050100")) {
+            assertThat(term.matchesNearby(new Poi("A","南门涮肉","门牌",null,type,
+                    "110101",BigDecimal.ONE,BigDecimal.ONE))).isTrue();
+        }
+        for(String type:List.of("110101","050600","050700","060000","150000")) {
+            assertThat(term.matchesNearby(new Poi("A","餐厅旁便利店","餐厅旁",null,type,
+                    "110101",BigDecimal.ONE,BigDecimal.ONE))).isFalse();
+        }
+        for(String type:List.of("210301","220100","190113","050117")) {
+            assertThat(term.matchesNearby(new Poi("T","餐厅旁营业厅","餐厅旁",null,null,
+                    "110101",BigDecimal.ONE,BigDecimal.ONE,"TIANDITU",null,type))).isFalse();
+        }
+        assertThat(term.matchesNearby(new Poi("T","快食铺","一路口",null,null,
+                "110101",BigDecimal.ONE,BigDecimal.ONE,"TIANDITU",null,"110200"))).isTrue();
     }
     @Test void nearbyUsesCurrentRadiusAndAreaAndCollapsesDuplicatePoiIds() {
         when(references.access("crm:lead:create")).thenReturn(new StoreAccessView("t","u","crm:lead:create",1,"e","E","销售","d",
@@ -161,6 +204,26 @@ class StoreIntakeDiscoveryTest {
         when(pois.around("t","",116.4,39.9,100)).thenReturn(List.of(outsideRadius,outsideArea,valid,valid));
         assertThat(service.discover(new IntakeQuery("","110101",116.4,39.9,"GCJ02",100)).items())
                 .extracting(IntakeCandidate::poi).containsExactly(valid);
+    }
+    @Test void viewportIsFilteredByScopeAndExactCircleThenNearestTwentyAreIssuedTickets() {
+        var tickets=mock(StoreCandidateTickets.class);
+        when(tickets.issue(any(),any())).thenAnswer(i -> i.getArgument(1));
+        var lookup=new StorePoolService(references,null,store,pois,null,null,tickets);
+        var batch=new ArrayList<Poi>();
+        for (int i=24;i>0;i--) batch.add(new Poi("T"+i,"南门涮肉（"+i+"分店）","一路"+i+"号",null,null,
+                "110101",BigDecimal.valueOf(116.4+i/1000d),BigDecimal.valueOf(39.9),"TIANDITU"));
+        batch.add(new Poi("NEAR","南门涮肉","无权限",null,null,"110102",
+                BigDecimal.valueOf(116.4),BigDecimal.valueOf(39.9),"TIANDITU"));
+        batch.add(new Poi("CORNER","南门涮肉","矩形角落",null,null,"110101",
+                BigDecimal.valueOf(116.43),BigDecimal.valueOf(39.925),"TIANDITU"));
+        batch.add(batch.get(23));
+        when(pois.discover("t","南门涮肉","",116.4,39.9,3000)).thenReturn(batch);
+        var items = lookup.discover(new IntakeQuery("南门涮肉","",116.4,39.9,"GCJ02",3000),true,true).items();
+        assertThat(items).hasSize(20);
+        for(int i=0;i<20;i++) assertThat(items.get(i).poi().id()).isEqualTo("T"+(i+1));
+        verify(tickets,times(20)).issue(any(),any());
+        verify(pois).discover("t","南门涮肉","",116.4,39.9,3000);
+        verifyNoMoreInteractions(pois);
     }
     @Test void invalidOrForbiddenSearchDoesNotConsumeExternalQuota() {
         assertThatThrownBy(()->service.discover(new IntakeQuery("台球","110102",116.4,39.9,"GCJ02",3000)))

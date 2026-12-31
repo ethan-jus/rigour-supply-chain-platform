@@ -17,7 +17,9 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,6 +40,10 @@ import tools.jackson.databind.ObjectMapper;
 public class TiandituClient implements StoreMapBackup {
     private static final Logger log = LoggerFactory.getLogger(TiandituClient.class);
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    // 短词和热门类别通常有大量匹配，周边接口会优先返回最近的门店。
+    private static final Set<String> NEARBY_CATEGORIES = Set.of(
+            "台球厅", "台球馆", "自助台球", "台球俱乐部", "桌球厅", "桌球馆", "棋牌室", "斯诺克",
+            "中餐馆", "西餐厅", "快餐店", "火锅店", "咖啡店", "便利店", "餐饮服务");
     private final String key;
     private final boolean enabled;
     private final RestClient client;
@@ -91,16 +97,28 @@ public class TiandituClient implements StoreMapBackup {
         params.put("show", 2); // 一次取回区县码，禁止对每个候选再反查地址。
         params.put("level", 12);
         params.put("start", 0);
-        params.put("count", 20);
+        int count = 20;
         if (longitude == null) {
             params.put("queryType", 12);
             params.put("specify", "156" + areaCode);
         } else {
             var center = geographic(longitude, latitude);
-            params.put("queryType", 3);
-            params.put("pointLonlat", center.longitude().toPlainString() + "," + center.latitude().toPlainString());
-            params.put("queryRadius", radius);
+            // 实测周边接口会漏掉圆内相邻区县的分店。具体店名改用一次视野检索，
+            // 先多取同一页的候选，再由 CRM 在授权范围、实际圆形半径内按距离取前 20。
+            String term = keyword.strip();
+            String bounds = term.length() >= 3 && !NEARBY_CATEGORIES.contains(term)
+                    ? searchBounds(center, radius) : null;
+            if (bounds != null) {
+                params.put("queryType", 2);
+                params.put("mapBound", bounds);
+                count = 50;
+            } else {
+                params.put("queryType", 3);
+                params.put("pointLonlat", center.longitude().toPlainString() + "," + center.latitude().toPlainString());
+                params.put("queryRadius", radius);
+            }
         }
+        params.put("count", count);
         var root = fetch(searches, params);
         var rows = root.path("pois");
         if (root.path("count").asInt(-1) == 0 && (!rows.isArray() || rows.isEmpty())) return List.of();
@@ -122,13 +140,26 @@ public class TiandituClient implements StoreMapBackup {
                 if (lon.signum() <= 0 || lat.signum() <= 0) continue;
                 var gcj = GpsCoordinates.toGcj02(lon, lat);
                 // 天地图类型码不是高德行业字典编码，不可直接映射为 POI_<typeCode>。
+                String category = text(row, "typeCode");
                 if (seen.add(id)) result.add(new Poi(id, name, address, null, null, code,
-                        gcj.longitude(), gcj.latitude(), "TIANDITU"));
-                if (result.size() == 20) break;
+                        gcj.longitude(), gcj.latitude(), "TIANDITU", null,
+                        longitude != null && category.matches("[0-9]{6}") ? category : null));
+                if (result.size() == count) break;
             } catch (IllegalArgumentException ignored) { /* 畸形候选不影响其他门店。 */ }
         }
         if (result.isEmpty()) throw new Unavailable(Failure.INVALID_RESPONSE);
         return List.copyOf(result);
+    }
+
+    private static String searchBounds(GpsCoordinates.Coordinates center, int meters) {
+        double lng = center.longitude().doubleValue(), lat = center.latitude().doubleValue();
+        // 外接矩形给坐标系转换和小数舍入留 1% 余量。最终半径仍以原 GCJ02 中心为准。
+        double dy = Math.toDegrees(meters * 1.01 / 6371008.8);
+        double edge = Math.abs(lat) + dy;
+        if (edge >= 90) return null;
+        double dx = dy / Math.cos(Math.toRadians(edge));
+        if (Math.abs(lng) + dx >= 180) return null;
+        return String.format(Locale.ROOT, "%.6f,%.6f,%.6f,%.6f", lng - dx, lat - dy, lng + dx, lat + dy);
     }
 
     private static boolean decimal(String value) { return value.matches("[0-9]{1,3}(\\.[0-9]{1,15})?"); }

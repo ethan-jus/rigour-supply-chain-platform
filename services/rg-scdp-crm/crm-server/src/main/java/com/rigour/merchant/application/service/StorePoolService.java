@@ -467,15 +467,20 @@ public class StorePoolService {
             if (similar!=null) {
                 if (!area.equals(p.areaCode()) || similar.rank(p.name())==Integer.MAX_VALUE) continue;
             } else {
-                boolean match=lng==null ? search.matches(p.name(),p.address()) : search.matchesNearby(p.name(),p.address());
+                boolean match=lng==null ? search.matches(p.name(),p.address()) : search.matchesNearby(p);
                 if (!match) continue;
                 if (!area.isEmpty() && access.ancestry(p.areaCode()).stream().noneMatch(a->area.equals(a.code()))) continue;
             }
             // 上游周边候选可能命中相邻缓存网格，必须按本次实际中心再次检查半径。
             if (lng!=null && distance(lng,lat,p.longitude().doubleValue(),p.latitude().doubleValue())>radius) continue;
             if (direct && !eligible(access,p)) continue;
-            if (seen.add(p.provider()+":"+p.id())) candidates.add(p);
-            if (candidates.size()==20) break;
+            if (seen.add(p.provider()+":"+p.id())) candidates.add(p.withoutSearchMetadata());
+            if (lng==null && candidates.size()==20) break;
+        }
+        // 天地图视野检索按相关性返回。先过滤范围、归属权限和重复项，避免在第 20 条截掉近店。
+        if (lng!=null) {
+            candidates.sort(Comparator.comparingDouble(p -> distance(lng,lat,p.longitude().doubleValue(),p.latitude().doubleValue())));
+            if (candidates.size()>20) candidates.subList(20,candidates.size()).clear();
         }
         if (similar!=null) candidates.sort(Comparator.comparingInt(p -> similar.rank(p.name())));
         return candidates;

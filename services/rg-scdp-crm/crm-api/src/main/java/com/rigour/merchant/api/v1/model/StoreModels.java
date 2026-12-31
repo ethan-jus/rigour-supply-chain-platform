@@ -151,10 +151,20 @@ public final class StoreModels {
     public record Resubmit(long revision, LeadCommand proposal) {}
     public record StorefrontReviewRequest(String requestId, long revision) {}
     public record Location(String areaCode, BigDecimal longitude, BigDecimal latitude, String coordinateSystem) {}
-    /** 候选位置统一为 GCJ-02。地图身份由 provider 和 id 共同确定，ticket 仅在授权搜索时签发。 */
+    /** 候选位置统一为 GCJ-02。地图身份由 provider 和 id 共同确定，ticket 仅在授权搜索时签发。
+     * tiandituTypeCode 仅供集成服务向 CRM 传递搜索分类，不能作为高德 typeCode 或门店行业编码。 */
     public record Poi(String id, String name, String address, String publicPhone, String typeCode,
             String areaCode, BigDecimal longitude, BigDecimal latitude, String provider,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String ticket) {
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String ticket,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String tiandituTypeCode) {
+        public Poi(String id, String name, String address, String publicPhone, String typeCode,
+                   String areaCode, BigDecimal longitude, BigDecimal latitude, String provider, String ticket) {
+            this(id, name, address, publicPhone, typeCode, areaCode, longitude, latitude, provider, ticket, null);
+        }
+        public Poi withoutSearchMetadata() {
+            return tiandituTypeCode == null ? this : new Poi(id, name, address, publicPhone, typeCode,
+                    areaCode, longitude, latitude, provider, ticket);
+        }
         public Poi(String id, String name, String address, String publicPhone, String typeCode,
                    String areaCode, BigDecimal longitude, BigDecimal latitude, String provider) {
             this(id, name, address, publicPhone, typeCode, areaCode, longitude, latitude, provider, null);

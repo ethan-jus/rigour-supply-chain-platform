@@ -1,5 +1,6 @@
 package com.rigour.merchant.application.service;
 
+import com.rigour.merchant.api.v1.model.StoreModels.Poi;
 import java.text.Normalizer;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -12,6 +13,9 @@ public record StoreSearchTerm(String text, List<String> brands, boolean billiard
     public static final String VENUE = "台球|桌球|球房|球厅|斯诺克|撞球";
     private static final Pattern VENUE_NAME = Pattern.compile(VENUE);
     private static final List<String> DINING_TERMS = List.of("饭店", "饭馆", "餐厅", "餐馆");
+    // 只取餐馆、快餐。天地图的 110101 等与高德分类含义不同，不能混用。
+    private static final List<String> TIANDITU_DINING = List.of("110101", "110102", "110200");
+    private static final Pattern AMAP_DINING = Pattern.compile("050[1-3][0-9]{2}");
     private static final Pattern SUFFIX = Pattern.compile("(?:(?:台球|桌球)(?:馆|厅|房)?|棋牌|俱乐部|球房|球厅|会所|娱乐中心|斯诺克|撞球)+$");
     private static final Pattern TRAILING_BRANCH = Pattern.compile("^(.+?)\\(([^()]{1,40})\\)$");
     private static final String STANDARD = "零一二三四五六七八九十";
@@ -58,10 +62,23 @@ public record StoreSearchTerm(String text, List<String> brands, boolean billiard
         return new StoreSearchTerm(text, List.copyOf(brands), venue, pattern, branch);
     }
 
-    /** 仅周边找店的纯类别词使用同义名称，复用地图本批结果。门牌中提及附近餐厅不代表本店是餐厅。 */
-    boolean matchesNearby(String name, String address) {
-        if (!DINING_TERMS.contains(text)) return matches(name, address);
-        String title = stripPunctuation(LeadMapCheck.normalized(name));
+    /** 周边搜餐饮类别时优先使用地图分类。具体店名仍按原词匹配，不因同为餐馆而扩大搜索。 */
+    boolean matchesNearby(Poi poi) {
+        if (!DINING_TERMS.contains(text)) return matches(poi.name(), poi.address());
+        if ("TIANDITU".equals(poi.provider()) && poi.tiandituTypeCode() != null) {
+            return TIANDITU_DINING.contains(poi.tiandituTypeCode());
+        }
+        if ("AMAP".equals(poi.provider()) && poi.typeCode() != null) {
+            boolean classified = false;
+            for (String raw : poi.typeCode().split("[;|]")) {
+                String code = raw.strip();
+                if (AMAP_DINING.matcher(code).matches()) return true;
+                if (code.matches("[0-9]{6}") && !code.equals("050000")) classified = true;
+            }
+            if (classified) return false;
+        }
+        // 老版集成服务或未细分的候选只按标题兜底，地址中写着“饭店旁”不能入选。
+        String title = stripPunctuation(LeadMapCheck.normalized(poi.name()));
         return DINING_TERMS.stream().anyMatch(title::contains);
     }
 

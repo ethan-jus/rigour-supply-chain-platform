@@ -37,6 +37,16 @@ class HttpStorePoiClientTest {
         assertThat(signer.verify(request)).isTrue();
         assertThat(request.getHeader(RequestHeaders.PERMISSIONS)).isEqualTo("integration:amap:read");
     }
+    @Test void optionalSearchCodeCrossesInternalHttpAndIsAbsentFromAdmission() {
+        status=200;body="""
+          {"code":"OK","data":[{"id":"T1","name":"南门涮肉","address":"一路8号","provider":"TIANDITU","tiandituTypeCode":"110101","areaCode":"110101","longitude":116.4,"latitude":39.9}]}
+          """;
+        var poi=client.discover(UUID.randomUUID().toString(),"饭店","110101",116.4,39.9,3000).getFirst();
+        assertThat(poi.tiandituTypeCode()).isEqualTo("110101");
+        assertThat(poi.typeCode()).isNull();
+        var mapper=new tools.jackson.databind.ObjectMapper();
+        assertThat(mapper.writeValueAsString(poi.withoutSearchMetadata())).doesNotContain("tiandituTypeCode");
+    }
     @Test void dualProviderUsesDedicatedScopeAndPreservesOnlySafeFailureDetails() {
         String tenant=UUID.randomUUID().toString();
         status=200;body="""
