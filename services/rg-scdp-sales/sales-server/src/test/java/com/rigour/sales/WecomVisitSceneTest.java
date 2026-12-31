@@ -29,8 +29,15 @@ class WecomVisitSceneTest {
                     :new DriverManagerDataSource(url,"root","");
             Flyway.configure().dataSource(source).locations("classpath:db/migration").target("59").load().migrate();
             var migrations=Flyway.configure().dataSource(source).locations("classpath:db/migration").load();
-            assertThat(migrations.migrate().migrationsExecuted).isEqualTo(3);
+            migrations.migrate();
             migrations.validate();
+            // 从离线签退升级，逐项核对企微场景、投递、回执和打卡地址迁移，允许后续版本继续追加。
+            assertThat(migrations.info().pending()).isEmpty();
+            assertThat(new JdbcTemplate(source).queryForList("""
+                    SELECT script FROM flyway_schema_history
+                     WHERE success=1 AND version IN ('60','61','62','63') ORDER BY installed_rank
+                    """,String.class)).containsExactly("V60__wecom_visit_selection.sql","V61__person_link_delivery.sql",
+                            "V62__match_effect_inbox.sql","V63__punch_address_history.sql");
             assertThat(migrations.migrate().migrationsExecuted).isZero();
             try(var session=new SingleConnectionDataSource(source.getConnection(),true)){
                 var db=new JdbcTemplate(session);
