@@ -122,11 +122,19 @@ public final class StoreModels {
             this(poi,state,storeId,distanceMeters,null);
         }
     }
+    /** 补充公海行已有的展示和认领信息，受保护门店和待审提报不返回。 */
+    public record PublicCard(long revision, String businessStatus, Instant cooldownUntil, String claimBlockedReason,
+                             String provinceName, String cityName, String countyName) {}
     /** 仅可查看详情的公海或本人档案可返回坐标，供客户端本地计算距离。 */
     public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt, String creationSource,
-            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Location location) {
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Location location,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) PublicCard publicCard) {
         public SearchMatch {
             if (storeId == null || storeId.isBlank() || !("PUBLIC".equals(state) || "MINE".equals(state))) location = null;
+            if (storeId == null || storeId.isBlank() || !"PUBLIC".equals(state)) publicCard = null;
+        }
+        public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership,Instant releasedAt,String creationSource,Location location) {
+            this(name,address,areaCode,state,storeId,poiId,ownership,releasedAt,creationSource,location,null);
         }
         public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership,Instant releasedAt,String creationSource) {
             this(name,address,areaCode,state,storeId,poiId,ownership,releasedAt,creationSource,null);

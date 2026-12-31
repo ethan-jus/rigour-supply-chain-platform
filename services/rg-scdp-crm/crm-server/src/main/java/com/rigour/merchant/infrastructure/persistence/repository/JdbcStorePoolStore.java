@@ -463,22 +463,35 @@ public class JdbcStorePoolStore implements StorePoolStore {
         var rows=jdbc.query(select(scope)+" WHERE "+f.sql()+" AND q.store_id=?",(rs,n)->row(scope,rs),args.toArray());
         if(rows.isEmpty())throw new AuthorizationDeniedException("store-not-visible");return rows.getFirst();
     }
+    private static String claimBlocked(StoreScope scope, ResultSet rs, Instant cooldown) throws SQLException {
+        if (!"ACTIVE".equals(rs.getString("record_status"))) return "门店档案非正常状态，不能认领";
+        if (Set.of("TEMP_CLOSED","CLOSED").contains(rs.getString("business_status"))) return "门店已停业或暂停营业，不能认领";
+        if (!"PUBLIC".equals(rs.getString("pool_type"))) return "门店已被认领";
+        if (scope.access().employeeId() == null) return "账号尚未关联有效员工";
+        if (cooldown != null && cooldown.isAfter(Instant.now())) return "本人冷却中";
+        if (rs.getBigDecimal("longitude") == null || rs.getBigDecimal("latitude") == null
+                || "PENDING_COUNTY".equals(rs.getString("area_resolution"))) return "门店资料待完善";
+        return null;
+    }
+    private static PublicCard publicCard(StoreScope scope, ResultSet rs) throws SQLException {
+        var nodes = scope.nodes();
+        var province = nodes.get(Objects.toString(rs.getString("province_code"), ""));
+        var city = nodes.get(Objects.toString(rs.getString("city_code"), ""));
+        var county = nodes.get(Objects.toString(rs.getString("county_code"), ""));
+        var cooldown = instant(rs, "cooldown_until");
+        return new PublicCard(rs.getLong("summary_revision"), rs.getString("business_status"), cooldown,
+                claimBlocked(scope, rs, cooldown), province == null ? null : province.name(),
+                city == null ? null : city.name(), county == null ? null : county.name());
+    }
     private Row row(StoreScope scope,ResultSet rs)throws SQLException {
-        var nodes=scope.nodes();String province=rs.getString("province_code"),city=rs.getString("city_code"),county=rs.getString("county_code");
-        var cooldown=instant(rs,"cooldown_until");String blocked=null;
-        if(!"ACTIVE".equals(rs.getString("record_status")))blocked="门店档案非正常状态，不能认领";
-        else if(Set.of("TEMP_CLOSED","CLOSED").contains(rs.getString("business_status")))blocked="门店已停业或暂停营业，不能认领";
-        else if(!"PUBLIC".equals(rs.getString("pool_type")))blocked="门店已被认领";
-        else if(scope.access().employeeId()==null)blocked="账号尚未关联有效员工";
-        else if(cooldown!=null&&cooldown.isAfter(Instant.now()))blocked="本人冷却中";
-        else if(rs.getBigDecimal("longitude")==null||rs.getBigDecimal("latitude")==null||"PENDING_COUNTY".equals(rs.getString("area_resolution")))blocked="门店资料待完善";
+        var card = publicCard(scope, rs);
         String ownerId=rs.getString("owner_employee_id");
         String ownerName=Objects.equals(ownerId,scope.access().employeeId())?scope.access().employeeName():rs.getString("owner_employee_code");
         return new Row(rs.getString("id"),rs.getString("name"),rs.getString("address"),rs.getString("public_phone"),rs.getString("store_type_code"),rs.getString("primary_poi"),instant(rs,"created_at"),rs.getString("created_by"),instant(rs,"updated_at"),rs.getString("updated_by"),rs.getString("admin_area_code"),
-                nodes.containsKey(province)?nodes.get(province).name():null,nodes.containsKey(city)?nodes.get(city).name():null,nodes.containsKey(county)?nodes.get(county).name():null,
+                card.provinceName(),card.cityName(),card.countyName(),
                 rs.getString("geo_region_code"),rs.getBigDecimal("longitude"),rs.getBigDecimal("latitude"),rs.getString("coordinate_system"),rs.getString("record_status"),rs.getString("pool_type"),ownerId,ownerName,
                 rs.getString("cooperation_status"),rs.getString("customer_tier"),rs.getString("tier_unrated_reason"),rs.getString("effective_activity"),rs.getString("potential_level"),
-                instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),cooldown,blocked,rs.getLong("summary_revision"),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),rs.getString("business_status"),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"),rs.getLong("total_visit_count"),instant(rs,"latest_visit_at"),
+                instant(rs,"last_visit_at"),instant(rs,"last_order_at"),rs.getString("phase"),instant(rs,"deadline_at"),card.cooldownUntil(),card.claimBlockedReason(),card.revision(),rs.getString("current_ownership_id"),rs.getString("hold_reason"),instant(rs,"hold_until"),rs.getObject("valid_visit_count")==null?null:rs.getLong("valid_visit_count"),card.businessStatus(),rs.getString("business_status_reason"),instant(rs,"first_cooperated_at"),instant(rs,"last_submitted_visit_at"),rs.getString("last_submitted_visit_status"),rs.getLong("total_visit_count"),instant(rs,"latest_visit_at"),
                 rs.getString("revision"),rs.getString("summary_revision"),rs.getString("live_revision"),scope.access().version(),rs.getString("display_source"));
     }
     private static Instant instant(ResultSet rs,String name)throws SQLException {Timestamp t=rs.getTimestamp(name);return t==null?null:t.toInstant();}
@@ -998,6 +1011,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
         String areas = String.join(",", Collections.nCopies(codes.size(), "?"));
         var args = new ArrayList<Object>();
         String tenant = scope.access().tenantId();
+        Collections.addAll(args, tenant, scope.access().employeeId());
         Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
         String nameMatch = publicNameMatch(keyword,args);
         Collections.addAll(args, tenant, scope.catalog().version()); args.addAll(codes);
@@ -1005,20 +1019,23 @@ public class JdbcStorePoolStore implements StorePoolStore {
         Collections.addAll(args, keyword, keyword, (page - 1L) * 20);
         // Include held accounts even without an AMAP identity. Held stores expose an ownership summary without granting detail access.
         String sql = """
-                SELECT m.* FROM (
+                SELECT m.*, (SELECT MAX(c.cooldown_until) FROM crm_store_ownership c
+                    WHERE c.tenant_id=? AND c.store_id=m.id AND c.owner_employee_id=? AND m.pool_type='PUBLIC') cooldown_until FROM (
                   SELECT s.id,s.name,s.address,s.admin_area_code area,q.pool_type,q.owner_employee_id,
                     s.record_status,s.business_status,q.owner_employee_code,o.deadline_at,o.hold_reason,
                     (SELECT MIN(i.external_id) FROM crm_store_identity i WHERE i.tenant_id=s.tenant_id AND i.store_id=s.id
                       AND i.provider_code='AMAP' AND i.identity_scope='CN' AND i.status_code='ACTIVE') poi,
                     CASE WHEN q.pool_type='PUBLIC' THEN (SELECT MAX(prev.ended_at) FROM crm_store_ownership prev
                       WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at,%s AS creation_source,
-                    s.longitude,s.latitude,s.coordinate_system
+                    s.longitude,s.latitude,s.coordinate_system,s.area_resolution,q.revision summary_revision,
+                    q.province_code,q.city_code,q.county_code
                   FROM crm_store_master s LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                   LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id AND o.store_id=q.store_id AND o.ended_at IS NULL
                   WHERE s.tenant_id=? AND s.admin_area_version=? AND s.admin_area_code IN (%s)
                     AND s.record_status NOT IN ('MERGED','DELETED') AND %s
                   UNION ALL
-                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'MANUAL',NULL,NULL,NULL
+                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'MANUAL',
+                    NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
                   FROM crm_store_lead l WHERE l.tenant_id=? AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (%s)
                     AND l.status_code='PENDING_REVIEW' AND %s
                 ) m %s ORDER BY (m.name=?) DESC,(LOCATE(?,m.name)>0) DESC,m.released_at DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
@@ -1047,8 +1064,9 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     location = new Location(rs.getString("area"), lng, lat, system);
                 }
             }
+            var card = "PUBLIC".equals(state) ? publicCard(scope, rs) : null;
             return new SearchMatch(rs.getString("name"),rs.getString("address"),rs.getString("area"),state,id,rs.getString("poi"),
-                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null, "PUBLIC".equals(state)?instant(rs,"released_at"):null,rs.getString("creation_source"),location);
+                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null, "PUBLIC".equals(state)?instant(rs,"released_at"):null,rs.getString("creation_source"),location, card);
         },args.toArray());
     }
 
