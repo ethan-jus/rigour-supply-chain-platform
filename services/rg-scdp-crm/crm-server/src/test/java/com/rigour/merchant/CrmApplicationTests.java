@@ -351,7 +351,7 @@ class CrmApplicationTests {
                                  WHERE table_schema = DATABASE() AND table_name LIKE 'crm\\_%'
                                 """,
                                 Integer.class))
-                .isEqualTo(56);
+                .isEqualTo(107);
         assertThat(
                         jdbcTemplate.queryForList(
                                 """
@@ -370,6 +370,8 @@ class CrmApplicationTests {
                         "crm_segment_policy",
                         "crm_store_ownership",
                         "crm_store_summary",
+                        "crm_source_store_link",
+                        "crm_source_store_change",
                         "crm_store_event",
                         "crm_party",
                         "crm_customer_profile",
@@ -392,6 +394,19 @@ class CrmApplicationTests {
                         "crm_sync_checkpoint",
                         "crm_customer_identity_guard",
                         "crm_sync_lock");
+        assertThat(jdbcTemplate.queryForList("""
+                SELECT CONCAT(table_name, '.', column_name) FROM information_schema.columns
+                 WHERE table_schema=DATABASE()
+                   AND ((table_name='crm_match_source' AND column_name='branch_key' AND is_nullable='NO')
+                     OR (table_name='crm_source_store_link' AND column_name='match_source_id' AND is_nullable='YES')
+                     OR (table_name='crm_store_lead' AND column_name='location_pending' AND column_default='0')
+                     OR (table_name='crm_store_master' AND column_name='creation_source' AND column_default='UNKNOWN')
+                     OR (table_name='crm_store_summary' AND column_name IN ('linked_first_order_at','linked_last_order_at')
+                          AND is_nullable='YES'))
+                """, String.class)).containsExactlyInAnyOrder(
+                        "crm_match_source.branch_key", "crm_source_store_link.match_source_id",
+                        "crm_store_lead.location_pending", "crm_store_master.creation_source",
+                        "crm_store_summary.linked_first_order_at", "crm_store_summary.linked_last_order_at");
         // V9 仅解除旧员工表关联；物理清理属于备份切流后的 DBA 流程，不在 Flyway 测试中执行。
         assertThat(
                         jdbcTemplate.queryForObject(

@@ -421,7 +421,11 @@ class SalesWorkMigrationTests {
                 """, Integer.class);
         assertThat(evidenceColumns).isEqualTo(12);
         assertThat(evidenceUniqueColumns).isEqualTo(7);
-        assertThat(migrationCount).isEqualTo(51);
+        // 新库以冻结的 B27.1 建库，随后按顺序执行 V28 至 V63。
+        assertThat(migrationCount).isEqualTo(37);
+        assertThat(jdbc.queryForList("""
+                SELECT version FROM flyway_schema_history WHERE success=1 ORDER BY installed_rank
+                """, String.class)).containsSubsequence("27.1", "28", "54", "60", "61", "62", "63");
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_work_interruption' AND column_name='location_session_id'
@@ -456,7 +460,18 @@ class SalesWorkMigrationTests {
                  AND ((table_name='sales_visit_policy_version' AND column_name='capture_rules_json' AND data_type='json')
                    OR (table_name='sales_recording_clip' AND column_name='capture_source' AND collation_name='utf8mb4_general_ci'))
                 """, Integer.class)).isEqualTo(2);
-        assertThat(tableCount).isEqualTo(61);
+        // 67 张基础表和 1 个临时签到风险音频来源视图。
+        assertThat(tableCount).isEqualTo(68);
+        assertThat(jdbc.queryForList("""
+                SELECT column_name FROM information_schema.statistics WHERE table_schema=DATABASE()
+                  AND table_name='sales_punch_address_history' AND index_name='ix_punch_address_exact'
+                  ORDER BY seq_in_index
+                """, String.class)).containsExactly("tenant_id", "sales_profile_id", "longitude", "latitude", "received_at");
+        assertThat(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE()
+                  AND table_name='sales_punch_address_history' AND referenced_table_name='sales_punch_event'
+                  AND constraint_name='fk_punch_address_event' AND delete_rule='CASCADE'
+                """, Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE()
                   AND table_name='sales_voice_profile' AND column_name IN ('embedding_json','revision','consented_at')
