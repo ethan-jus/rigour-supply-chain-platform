@@ -13,6 +13,10 @@ public interface SalesWorkVisitPlanRepository {
 
     List<VisitPlanRow> findOwnPlans(UUID tenantId, UUID salesProfileId, LocalDate date);
 
+    record PendingPlanCounts(long pendingCount, long pendingVisitCount) {}
+
+    PendingPlanCounts countOwnPendingPlans(UUID tenantId, UUID salesProfileId, LocalDate date);
+
     Optional<VisitPlanRow> findOwnPlan(
             UUID tenantId, UUID salesProfileId, UUID planId, boolean lock);
 

@@ -180,6 +180,9 @@ public final class SalesWorkApiModels {
         }
     }
 
+    /** pendingCount 是待办总数，pendingVisitCount 是其中需要到店的计划数。 */
+    public record VisitPlanSummaryView(LocalDate date, long pendingCount, long pendingVisitCount) {}
+
     public record PoiTargetCommand(
             String poiId, String name, String address,
             BigDecimal longitude, BigDecimal latitude, BigDecimal distanceMeters) {

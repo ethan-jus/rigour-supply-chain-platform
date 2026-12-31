@@ -35,12 +35,20 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
         return new Row(r.getString("id"),r.getString("store_id"),r.getString("capture_ref"),text(snapshot,"name"),address,
             r.getString("display_status"),r.getTimestamp("visited_at").toInstant(),out==null?null:out.toInstant(),r.getString("review_reason"));
     }
+    @Override public Summary summary(String tenantId, String employeeId, Instant from, Instant until) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(SUM(COALESCE(v.review_source,'')<>'CANCELLED'),0) total,
+                       COALESCE(SUM(v.status_code='EFFECTIVE'),0) effective,
+                       COALESCE(SUM(
+                """ + FIRST + "),0) first_count" + OWN + PERIOD,
+                (r,n) -> new Summary(r.getLong("total"), r.getLong("effective"), r.getLong("first_count")),
+                tenantId, employeeId, Timestamp.from(from), Timestamp.from(until));
+    }
     @Override public Page list(StoreScope scope,Instant from,Instant to,String kind,String status,String keyword,int page,int size) {
         // A personal visit grants only its immutable snapshot, never another owner's current customer data.
         var args=new ArrayList<Object>(List.of(scope.access().tenantId(),scope.access().employeeId(),Timestamp.from(from),Timestamp.from(to)));
         String period=OWN+PERIOD;
-        var summary=jdbc.queryForObject("SELECT COALESCE(SUM(COALESCE(v.review_source,'')<>'CANCELLED'),0) total,COALESCE(SUM(v.status_code='EFFECTIVE'),0) effective,COALESCE(SUM("+FIRST+"),0) first_count"+period,
-            (r,n)->new Summary(r.getLong("total"),r.getLong("effective"),r.getLong("first_count")),args.toArray());
+        var summary=summary(scope.access().tenantId(), scope.access().employeeId(), from, to);
         String filter=period;
         if("effective".equals(kind))filter+=" AND v.status_code='EFFECTIVE'";
         if("first".equals(kind))filter+=" AND "+FIRST;

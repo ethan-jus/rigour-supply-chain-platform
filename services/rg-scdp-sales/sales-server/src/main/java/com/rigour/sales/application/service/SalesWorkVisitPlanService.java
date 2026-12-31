@@ -1,6 +1,7 @@
 package com.rigour.sales.application.service;
 
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanListView;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanSummaryView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitTargetPageView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitTargetView;
@@ -76,6 +77,14 @@ public class SalesWorkVisitPlanService {
                 .map(SalesWorkVisitPlanService::ownView)
                 .toList();
         return new VisitPlanListView(date, items);
+    }
+
+    public VisitPlanSummaryView ownPlanSummary(LocalDate date) {
+        CallerIdentity caller = requireCaller("sales:visit-plan:own:read");
+        if (date == null) throw invalid("计划日期不能为空");
+        var identity = contextService.resolveIdentity(caller, clock.instant());
+        var counts = repository.countOwnPendingPlans(caller.tenantId(), identity.profile().id(), date);
+        return new VisitPlanSummaryView(date, counts.pendingCount(), counts.pendingVisitCount());
     }
 
     @Transactional

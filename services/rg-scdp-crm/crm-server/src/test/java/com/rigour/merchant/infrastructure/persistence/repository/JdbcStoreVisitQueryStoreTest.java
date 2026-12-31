@@ -35,6 +35,7 @@ class JdbcStoreVisitQueryStoreTest {
         visit(b,"3","EFFECTIVE",from.plusSeconds(30),true);
         visit(b,"2","SUBMITTED",to,true);
         var page=workbench.list(scope(),from,to,"all","ALL",null,1,1);
+        assertThat(workbench.summary(fixture.tenant, "2", from, to)).isEqualTo(page.summary());
         assertThat(page.total()).isEqualTo(2);assertThat(page.summary().totalVisitCount()).isEqualTo(2);
         assertThat(page.summary().effectiveVisitCount()).isEqualTo(1);assertThat(page.summary().firstVisitCount()).isEqualTo(2);
         var next=workbench.list(scope(),from,to,"all","ALL",null,2,1);
@@ -42,6 +43,7 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(next.items().getFirst().name()).isEqualTo("当时门店");
         assertThat(workbench.list(scope(),from,to,"all","ALL","missing",1,20).total()).isZero();
         fixture.tenant=UUID.randomUUID().toString();assertThat(workbench.list(scope(),from,to,"all","ALL",null,1,20).total()).isZero();
+        assertThat(workbench.summary(fixture.tenant, "2", from, to).totalVisitCount()).isZero();
     }
     @Test void firstVisitUsesEmployeeStoreAndStableTieBreaker() {
         String a=store(),b=store();Instant time=from.plusSeconds(20);
@@ -66,6 +68,7 @@ class JdbcStoreVisitQueryStoreTest {
         visit(a,"2","SUBMITTED",from.plusSeconds(20),true);
         var result=workbench.list(scope(),from,to,"all","ALL",null,1,20);
         assertThat(result.total()).isEqualTo(2);assertThat(result.summary().totalVisitCount()).isEqualTo(1);assertThat(result.summary().firstVisitCount()).isEqualTo(1);
+        assertThat(workbench.summary(fixture.tenant, "2", from, to)).isEqualTo(result.summary());
         assertThat(workbench.list(scope(),from,to,"all","CANCELLED",null,1,20).items().getFirst().status()).isEqualTo("CANCELLED");
         assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).total()).isEqualTo(1);
     }

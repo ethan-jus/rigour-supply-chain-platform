@@ -70,6 +70,19 @@ public class JdbcSalesWorkVisitPlanRepository implements SalesWorkVisitPlanRepos
     }
 
     @Override
+    public PendingPlanCounts countOwnPendingPlans(UUID tenantId, UUID salesProfileId, LocalDate date) {
+        // 主管下发的历史到店计划没有 action_code。按计划主键计数，不关联拜访流水。
+        return jdbc.queryForObject("""
+                SELECT COUNT(*) AS pending_count,
+                       COUNT(CASE WHEN action_code IS NULL OR action_code='VISIT' THEN 1 END) AS visit_count
+                  FROM sales_visit_plan
+                 WHERE tenant_id=? AND sales_profile_id=? AND planned_date=?
+                   AND status IN ('PLANNED','IN_PROGRESS')
+                """, (rs, row) -> new PendingPlanCounts(rs.getLong("pending_count"), rs.getLong("visit_count")),
+                bin(tenantId), bin(salesProfileId), Date.valueOf(date));
+    }
+
+    @Override
     public Optional<VisitPlanRow> findOwnPlan(
             UUID tenantId, UUID salesProfileId, UUID planId, boolean lock) {
         String sql = PLAN_SELECT + """

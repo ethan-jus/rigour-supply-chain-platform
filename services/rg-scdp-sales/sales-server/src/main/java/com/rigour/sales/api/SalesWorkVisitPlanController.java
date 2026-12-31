@@ -3,6 +3,7 @@ package com.rigour.sales.api;
 import com.rigour.sales.api.v1.SalesWorkApi;
 import com.rigour.sales.api.v1.SalesWorkManagementApi;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanListView;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanSummaryView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitTargetPageView;
 import com.rigour.sales.api.v1.model.SalesWorkManagementApiModels.CancelVisitPlanCommand;
 import com.rigour.sales.api.v1.model.SalesWorkManagementApiModels.ManagementVisitPlanPageView;
@@ -35,6 +36,11 @@ public final class SalesWorkVisitPlanController {
     @GetMapping(SalesWorkApi.VISIT_PLANS_PATH)
     public ApiResponse<VisitPlanListView> ownPlans(@RequestParam("date") LocalDate date) {
         return ApiResponse.success(service.ownPlans(date));
+    }
+
+    @GetMapping(value = SalesWorkApi.VISIT_PLANS_PATH, params = "summaryOnly=true")
+    public ApiResponse<VisitPlanSummaryView> visitPlanSummary(@RequestParam("date") LocalDate date) {
+        return ApiResponse.success(service.ownPlanSummary(date));
     }
 
     @PostMapping(SalesWorkApi.FOLLOWUP_COMPLETE_PATH)

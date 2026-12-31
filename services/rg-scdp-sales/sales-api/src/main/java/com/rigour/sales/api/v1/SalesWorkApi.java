@@ -21,6 +21,7 @@ import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitResultCommand;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitEvidenceSummaryView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPhotoEvidenceView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanListView;
+import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitPlanSummaryView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.VisitView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.WorkDayTrackView;
 import com.rigour.sales.api.v1.model.SalesWorkApiModels.WorkDayView;
@@ -141,6 +142,9 @@ public interface SalesWorkApi {
 
     @GetMapping(VISIT_PLANS_PATH)
     ApiResponse<VisitPlanListView> visitPlans(@RequestParam("date") LocalDate date);
+
+    @GetMapping(value = VISIT_PLANS_PATH, params = "summaryOnly=true")
+    ApiResponse<VisitPlanSummaryView> visitPlanSummary(@RequestParam("date") LocalDate date);
 
     @GetMapping(VISITS_PATH)
     ApiResponse<VisitPageView> visits(

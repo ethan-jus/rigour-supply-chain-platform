@@ -55,6 +55,35 @@ class HttpCrmStoreVisitClientTest {
         assertThat(result.total()).isZero();assertThat(result.summary().effectiveVisitCount()).isZero();
         assertThat(seen.get()).contains("from=2026-11-01","status=SUBMITTED","page=2","%26").doesNotContain("employeeId=");
     }
+    @Test void homeReadsOnlyCountsEvenWhenAnOlderCrmStillReturnsThePage() {
+        var seen = new java.util.concurrent.atomic.AtomicReference<String>();
+        server.createContext("/api/v1/crm/store-visits/me", exchange -> {
+            seen.set(exchange.getRequestURI().getRawQuery());
+            var bytes = body.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        var day = java.time.LocalDate.of(2026, 12, 31);
+        for (String extra : List.of("", ",\"items\":[{\"name\":\"门店\"}],\"total\":5,\"active\":null")) {
+            body = "{\"code\":\"OK\",\"data\":{\"summary\":{\"totalVisitCount\":4,\"effectiveVisitCount\":1,\"firstVisitCount\":2}" + extra + "}}";
+            var result = client.ownVisitOverview(day, day);
+            assertThat(result.summary().totalVisitCount()).isEqualTo(4);
+            assertThat(seen.get()).isEqualTo("from=2026-12-31&to=2026-12-31&summaryOnly=true");
+        }
+        for (String invalid : List.of("{}", "{\"summary\":{}}",
+                "{\"summary\":{\"totalVisitCount\":3,\"firstVisitCount\":1}}",
+                "{\"summary\":{\"totalVisitCount\":3,\"effectiveVisitCount\":0.7,\"firstVisitCount\":1}}",
+                "{\"summary\":{\"totalVisitCount\":3,\"effectiveVisitCount\":4,\"firstVisitCount\":0}}",
+                "{\"summary\":{\"totalVisitCount\":3,\"effectiveVisitCount\":0,\"firstVisitCount\":-1}}")) {
+            body = "{\"code\":\"OK\",\"data\":" + invalid + "}";
+            assertThatThrownBy(() -> client.ownVisitOverview(day, day))
+                    .isInstanceOf(com.rigour.shared.core.exception.StateConflictException.class);
+        }
+        body = "{\"code\":\"OK\",\"data\":{\"summary\":{\"totalVisitCount\":0,\"effectiveVisitCount\":0,\"firstVisitCount\":0}}}";
+        assertThat(client.ownVisitOverview(day, day).summary().totalVisitCount()).isZero();
+    }
     @Test void missingCrmReceiptIsAnErrorNotAnEmptySuccessfulList() {
         server.createContext("/api/v1/crm/store-visits/me",exchange->{
             var bytes="{\"code\":\"OK\",\"data\":null}".getBytes(StandardCharsets.UTF_8);
