@@ -31,6 +31,12 @@ SET @orders=(SELECT SUM(order_count) FROM approved);
 INSERT INTO checks_passed VALUES ('input',@n BETWEEN 1 AND 100 AND IS_UUID(@tenant)
     AND IS_UUID(@batch) AND CHAR_LENGTH(@operator) BETWEEN 1 AND 36);
 START TRANSACTION;
+-- 与生命周期和删除同序，先按主键锁定本批门店，随后才锁既有来源和订单投影。
+SELECT COUNT(*) INTO @locked_stores FROM approved a
+STRAIGHT_JOIN crm_store_master s FORCE INDEX(PRIMARY)
+ ON s.id=a.store_id AND s.tenant_id=@m AND s.revision=a.store_revision AND s.record_status='ACTIVE'
+FOR UPDATE;
+INSERT INTO checks_passed VALUES ('locked stores',@locked_stores=@n);
 -- 只接受同一实体下已确认的旧关联。复核 CRM、订货宝原始 ID、订单投影及版本，不能补写、替换或恢复旧关联。
 SELECT COUNT(*) INTO @reviewed FROM reviewed_same_store r
 JOIN approved a ON a.store_id=r.store_id AND a.customer_id<>r.customer_id AND a.binding_hex<>r.binding_hex
@@ -54,9 +60,9 @@ WHERE CHAR_LENGTH(TRIM(a.proof))>=12
         AND x.id<>l.id AND (x.binding_id=l.binding_id OR x.customer_id=l.customer_id))
 FOR UPDATE;
 INSERT INTO checks_passed SELECT 'reviewed accounts',COUNT(*)=@reviewed FROM reviewed_same_store;
--- 两端既有同店关联的条数也必须相等，不能遗留单侧投影。
+-- 两端既有同店关联的条数也必须相等。上面已按客户键锁定清单内投影，此处仅核对数量，避免锁住其他店。
 SELECT COUNT(*) INTO @prior_orders FROM approved a JOIN rigour_order.order_customer_store_link k
-  ON k.tenant_id=@m AND k.store_id=a.store_id AND k.status='ACTIVE' FOR UPDATE;
+  ON k.tenant_id=@m AND k.store_id=a.store_id AND k.status='ACTIVE';
 INSERT INTO checks_passed VALUES ('reviewed projections',@prior_orders=@reviewed);
 -- 新增的来源、客户、门店在本批中均只能出现一次。任何清单以外的存量映射都阻止写入。
 

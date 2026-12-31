@@ -1311,9 +1311,9 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     @Override @Transactional(readOnly=true)
     public StoreImpact storeImpact(StoreScope scope,String id) {
-        return impact(scope,archiveDetail(scope,id),null);
+        return impact(scope,archiveDetail(scope,id),null,false);
     }
-    private StoreImpact impact(StoreScope scope,Row row,String originatingLead) {
+    private StoreImpact impact(StoreScope scope,Row row,String originatingLead,boolean removing) {
         var uses=new ArrayList<String>();
         String tenant=scope.access().tenantId(),id=row.id();
         for(var entry:List.of(Map.entry("crm_store_ownership","客户归属"),Map.entry("crm_visit","拜访"),
@@ -1322,6 +1322,10 @@ public class JdbcStorePoolStore implements StorePoolStore {
             long count=jdbc.queryForObject("SELECT COUNT(*) FROM "+entry.getKey()+" WHERE tenant_id=? AND store_id=?",Long.class,tenant,id);
             if(count>0)uses.add(entry.getValue()+" "+count+" 条");
         }
+        // 尚无成交的账号仍会接收后续订单。删除或撤销提报时在门店锁内重读最新关系。
+        if(!jdbc.queryForList("SELECT 1 FROM crm_source_store_link WHERE tenant_id=? AND store_id=?"
+                +" AND status='ACTIVE' LIMIT 1"+(removing?" FOR SHARE":""),Integer.class,tenant,id).isEmpty())
+            uses.add("已关联订货宝客户");
         boolean historical=Boolean.TRUE.equals(jdbc.queryForObject("SELECT historical_cooperation_confirmed FROM crm_store_master WHERE tenant_id=? AND id=?",
                 Boolean.class,tenant,id));
         if(historical || row.lastOrderAt()!=null || row.firstCooperatedAt()!=null || "COOPERATED".equals(row.cooperationStatus()))
@@ -1348,7 +1352,7 @@ public class JdbcStorePoolStore implements StorePoolStore {
     }
     private void ensureUnused(StoreScope scope,Row row,String originatingLead) {
         if(!"ACTIVE".equals(row.recordStatus()))throw new StateConflictException("仅正常档案可以删除，请核对当前状态");
-        var uses=impact(scope,row,originatingLead).business();
+        var uses=impact(scope,row,originatingLead,true).business();
         if(!uses.isEmpty())throw new StateConflictException("需要管理员核对关联业务："+String.join("、",uses));
     }
     @Override @Transactional

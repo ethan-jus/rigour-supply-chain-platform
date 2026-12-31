@@ -42,7 +42,7 @@ def main(socket, crm, order):
         sql = sql.replace('START TRANSACTION;', 'START TRANSACTION;\n' + drift + '\n')
         out = run(start(batch) + sql + '\n' + ('ROLLBACK;' if reject else 'COMMIT;'), reject)
         if not reject:
-            assert json.loads(out) == ['checked',batch,1,1,12]
+            assert json.loads(out) == ['checked',batch,1,1,13]
             batches[cid] = batch
             links[cid] = run(f"SELECT id FROM {temp}.crm_source_store_link WHERE customer_id={cid} AND status='ACTIVE';")
             assert str(uuid.UUID(links[cid])) == links[cid]
