@@ -90,7 +90,10 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(pending.active()).isNull();
         assertThat(workbench.list(scope(),from,to,"all","INSUFFICIENT",null,1,20).items())
                 .extracting(r->r.id()).containsExactly(Long.toString(evidence));
-        fixture.jdbc.update("UPDATE crm_visit SET status_code='EFFECTIVE',review_source='MANUAL',qualified_at=checked_out_at WHERE tenant_id=? AND id=?",fixture.tenant,lost);
+        fixture.jdbc.update("""
+                UPDATE crm_visit SET status_code='EFFECTIVE',review_source='MANUAL',review_reason='MANUAL_APPROVAL',
+                  submitted_at=checked_out_at,qualified_at=checked_out_at WHERE tenant_id=? AND id=?
+                """,fixture.tenant,lost);
         assertThat(workbench.list(scope(),from,to,"all","PENDING_REVIEW",null,1,20).total()).isOne();
         assertThat(workbench.list(scope(),from,to,"effective","ALL",null,1,20).items())
                 .extracting(r->r.id()).containsExactly(Long.toString(lost));
