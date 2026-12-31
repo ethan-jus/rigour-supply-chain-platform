@@ -281,16 +281,24 @@ class JdbcStorePoolStoreTest {
         assertThat(store.lookup(creator,"49台球","330100")).isEmpty();
         assertThat(store.companySearch(reader,"49台球","330100",1)).extracting(SearchMatch::state)
                 .containsExactlyInAnyOrder("HELD","PENDING");
+        assertThat(store.companySearch(reader,"49台球","330100",1)).allMatch(row -> row.location() == null);
     }
     @Test void privateStoreWithoutMapIdentityReturnsOwnershipButNoDetailId() {
         String id=create("330105","桥边测试门店");
         var reader=hangzhou("crm:pool:public-read","2");
         assertThat(store.companySearch(reader,"桥边","330100",1)).singleElement().satisfies(m->{
             assertThat(m.storeId()).isEqualTo(id); assertThat(m.state()).isEqualTo("PUBLIC");
+            assertThat(m.location().areaCode()).isEqualTo(m.areaCode());
+            assertThat(m.location().coordinateSystem()).isEqualTo("GCJ02");
+            assertThat(m.location().longitude()).isEqualByComparingTo("120.1234567");
+            assertThat(m.location().latitude()).isEqualByComparingTo("30.1234567");
         });
+        assertThat(store.companySearch(hangzhou("crm:lead:create","2"),"桥边","330100",1))
+                .singleElement().satisfies(m -> {assertThat(m.storeId()).isNull(); assertThat(m.location()).isNull();});
         claim(id,national("crm:pool:claim","3"));
         assertThat(store.companySearch(reader,"桥边","330100",1)).singleElement().satisfies(m->{
             assertThat(m.state()).isEqualTo("HELD"); assertThat(m.storeId()).isNull(); assertThat(m.poiId()).isNull();
+            assertThat(m.location()).isNull();
             assertThat(m.ownership().ownerCode()).isNotBlank(); assertThat(m.ownership().deadlineAt()).isNotNull();
         });
         assertThat(store.companySearch(reader,"桥边","330106",1)).isEmpty();

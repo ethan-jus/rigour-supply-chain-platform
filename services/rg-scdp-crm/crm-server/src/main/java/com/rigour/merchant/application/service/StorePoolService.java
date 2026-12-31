@@ -387,7 +387,7 @@ public class StorePoolService {
         var names=new HashMap<String,String>();
         return (recent ? store.companySearch(access,term.strip(),areaCode,page,true) : store.companySearch(access, term.strip(), areaCode, page)).stream().map(m -> new SearchMatch(
                 m.name(),m.address(),m.areaCode(),m.state(),m.storeId(),m.poiId(),
-                resolveOwnership(access.access().tenantId(),m.ownership(),names),m.releasedAt(),m.creationSource())).toList();
+                resolveOwnership(access.access().tenantId(),m.ownership(),names),m.releasedAt(),m.creationSource(),m.location())).toList();
     }
 
     private PrivateOwnership resolveOwnership(String tenant,PrivateOwnership ownership,Map<String,String> names) {

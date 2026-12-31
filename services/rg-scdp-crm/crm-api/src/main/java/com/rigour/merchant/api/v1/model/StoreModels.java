@@ -122,8 +122,15 @@ public final class StoreModels {
             this(poi,state,storeId,distanceMeters,null);
         }
     }
-    /** Public business identity only. A detail id is returned only for a permitted public or personal archive. */
-    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt, String creationSource) {
+    /** 仅可查看详情的公海或本人档案可返回坐标，供客户端本地计算距离。 */
+    public record SearchMatch(String name, String address, String areaCode, String state, String storeId, String poiId, PrivateOwnership ownership, Instant releasedAt, String creationSource,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) Location location) {
+        public SearchMatch {
+            if (storeId == null || storeId.isBlank() || !("PUBLIC".equals(state) || "MINE".equals(state))) location = null;
+        }
+        public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership,Instant releasedAt,String creationSource) {
+            this(name,address,areaCode,state,storeId,poiId,ownership,releasedAt,creationSource,null);
+        }
         public SearchMatch(String name,String address,String areaCode,String state,String storeId,String poiId,PrivateOwnership ownership,Instant releasedAt) {
             this(name,address,areaCode,state,storeId,poiId,ownership,releasedAt,null);
         }

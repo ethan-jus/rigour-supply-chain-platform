@@ -998,13 +998,14 @@ public class JdbcStorePoolStore implements StorePoolStore {
                     (SELECT MIN(i.external_id) FROM crm_store_identity i WHERE i.tenant_id=s.tenant_id AND i.store_id=s.id
                       AND i.provider_code='AMAP' AND i.identity_scope='CN' AND i.status_code='ACTIVE') poi,
                     CASE WHEN q.pool_type='PUBLIC' THEN (SELECT MAX(prev.ended_at) FROM crm_store_ownership prev
-                      WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at,s.creation_source
+                      WHERE prev.tenant_id=s.tenant_id AND prev.store_id=s.id) END released_at,s.creation_source,
+                    s.longitude,s.latitude,s.coordinate_system
                   FROM crm_store_master s LEFT JOIN crm_store_summary q ON q.tenant_id=s.tenant_id AND q.store_id=s.id
                   LEFT JOIN crm_store_ownership o ON o.tenant_id=q.tenant_id AND o.id=q.current_ownership_id AND o.store_id=q.store_id AND o.ended_at IS NULL
                   WHERE s.tenant_id=? AND s.admin_area_version=? AND s.admin_area_code IN (%s)
                     AND s.record_status NOT IN ('MERGED','DELETED') AND %s
                   UNION ALL
-                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'MANUAL'
+                  SELECT l.id,l.proposed_name,l.proposed_address,l.proposed_admin_area_code,'PENDING',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'MANUAL',NULL,NULL,NULL
                   FROM crm_store_lead l WHERE l.tenant_id=? AND l.proposed_admin_area_version=? AND l.proposed_admin_area_code IN (%s)
                     AND l.status_code='PENDING_REVIEW' AND %s
                 ) m %s ORDER BY (m.name=?) DESC,(LOCATE(?,m.name)>0) DESC,m.released_at DESC,m.name,m.address,m.pool_type,m.id LIMIT 20 OFFSET ?
@@ -1023,8 +1024,18 @@ public class JdbcStorePoolStore implements StorePoolStore {
                         && Set.of("OPEN","UNKNOWN").contains(Objects.toString(rs.getString("business_status"),""))) state = "PUBLIC";
             }
             String id = Set.of("PUBLIC","MINE").contains(state) ? rs.getString("id") : null;
+            Location location = null;
+            if (id != null) {
+                var lng = rs.getBigDecimal("longitude");
+                var lat = rs.getBigDecimal("latitude");
+                var system = rs.getString("coordinate_system");
+                if (lng != null && lat != null && Math.abs(lng.doubleValue()) <= 180 && Math.abs(lat.doubleValue()) <= 90
+                        && (lng.signum() != 0 || lat.signum() != 0) && ("GCJ02".equals(system) || "WGS84".equals(system))) {
+                    location = new Location(rs.getString("area"), lng, lat, system);
+                }
+            }
             return new SearchMatch(rs.getString("name"),rs.getString("address"),rs.getString("area"),state,id,rs.getString("poi"),
-                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null, "PUBLIC".equals(state)?instant(rs,"released_at"):null,rs.getString("creation_source"));
+                    "HELD".equals(state) ? new PrivateOwnership(rs.getString("owner_employee_code"),null,instant(rs,"deadline_at"),rs.getString("hold_reason")) : null, "PUBLIC".equals(state)?instant(rs,"released_at"):null,rs.getString("creation_source"),location);
         },args.toArray());
     }
 

@@ -3,6 +3,9 @@ package com.rigour.merchant.application.service;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.rigour.merchant.api.v1.model.StoreModels.Row;
+import com.rigour.merchant.api.v1.model.StoreModels.Location;
+import com.rigour.merchant.api.v1.model.StoreModels.SearchMatch;
+import java.math.BigDecimal;
 import com.rigour.merchant.application.port.out.*;
 import com.rigour.settings.api.v1.model.AdminDivisionCatalog;
 import com.rigour.shared.context.AuthorizationDeniedException;
@@ -26,6 +29,20 @@ class StorePoolServiceTest {
         when(refs.divisions()).thenReturn(new AdminDivisionCatalog("v1","test","test",List.of()));
     }
 
+    @Test void onlyAccessibleDirectoryEntriesCarryCoordinatesForOnDeviceDistances() {
+        allow("PUBLIC",true);
+        var location=new Location("110101",new BigDecimal("116.4"),new BigDecimal("39.9"),"GCJ02");
+        var matches=List.of("PUBLIC","MINE","HELD","PENDING","UNAVAILABLE").stream()
+                .map(state -> new SearchMatch("测试饭店","测试路","110101",state,"10",null,null,null,"MANUAL",location))
+                .toList();
+        when(store.companySearch(any(),eq("饭店"),eq(""),eq(1))).thenReturn(matches);
+        var rows=pools.companySearch("饭店","",1,"PUBLIC");
+        assertThat(rows).extracting(SearchMatch::location).containsExactly(location,location,null,null,null);
+        var json=new tools.jackson.databind.ObjectMapper().valueToTree(rows);
+        assertThat(json.get(0).path("location").path("longitude").asDouble()).isEqualTo(116.4);
+        assertThat(json.get(2).has("location")).isFalse();
+        assertThat(new SearchMatch("门店","路","110101","PUBLIC",null,null,null,null,null,location).location()).isNull();
+    }
     @Test void contactMultiRoleRequiresBothExistingSettings(){
         allow("ALL",false);
         assertThat(pools.context("ALL").contactMultiRole()).isFalse();
