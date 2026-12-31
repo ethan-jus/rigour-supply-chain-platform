@@ -41,6 +41,38 @@ class StoreWorkServiceTest {
                 .containsExactly(end.minusSeconds(1),end.minusSeconds(1),start,start);
         assertThat(service.visits("12","ALL")).hasSize(8);
     }
+    @Test void interruptedMobileHistoryDoesNotLookSubmittedOrOverrideACompletedReview() {
+        var pools=mock(StorePoolService.class);
+        var visits=mock(StoreVisitStore.class);
+        var history=mock(SalesStoreHistory.class);
+        var at=Instant.parse("2026-12-01T01:00:00Z");
+        var service=new StoreWorkService(pools,visits,mock(StoreLifecycleStore.class),mock(StoreLifecycleService.class),
+                Clock.fixed(at,java.time.ZoneOffset.UTC),mock(StoreVisitPolicyStore.class),mock(StoreRecordingPlaybackCheck.class),history);
+        var scope=mock(StoreScope.class,RETURNS_DEEP_STUBS);
+        when(pools.history(eq("12"),anyString(),any())).thenAnswer(call->
+                call.<java.util.function.Function<StoreScope,?>>getArgument(2).apply(scope));
+        when(scope.access().tenantId()).thenReturn("tenant");
+        var capture=java.util.UUID.randomUUID().toString();
+        when(history.history("tenant","12")).thenReturn(java.util.List.of(
+                new StoreHistoryFact(null,capture,"78","销售甲",at,null,null,"PENDING_REVIEW",null,null)));
+        assertThat(service.visits("12","MINE").getFirst().status()).isEqualTo("PENDING_REVIEW");
+        when(history.history("tenant","12")).thenReturn(java.util.List.of(
+                new StoreHistoryFact("34",capture,"78","销售甲",at,null,null,"PENDING_REVIEW",null,null)));
+        for (var reason : java.util.List.of("PERMISSION_LOST","WORK_DAY_CUTOFF","IN_PROGRESS","MANUAL")) {
+            String status=switch (reason) {
+                case "IN_PROGRESS" -> "IN_PROGRESS";
+                case "MANUAL" -> "EFFECTIVE";
+                default -> "SUBMITTED";
+            };
+            var review=new Visit("34","12","56","78",status,at,null,null,null,reason,3L,1L,1L,1L,"INITIAL",capture,reason,null);
+            when(visits.historyReviews(scope,"12",java.util.List.of("34"))).thenReturn(java.util.List.of(review));
+            var row=service.visits("12","MINE").getFirst();
+            assertThat(row.status()).isEqualTo("MANUAL".equals(reason) ? "EFFECTIVE" : "PENDING_REVIEW");
+            assertThat(row.reviewReason()).isEqualTo(reason);
+            assertThat(service.visits("12","ALL").getFirst().status()).isEqualTo(status);
+        }
+    }
+
     @Test void storeHistoryReadsSalesAfterCheckingTheStoreAndKeepsItsReview() {
         var pools=mock(StorePoolService.class);var visits=mock(StoreVisitStore.class);
         var history=mock(SalesStoreHistory.class);

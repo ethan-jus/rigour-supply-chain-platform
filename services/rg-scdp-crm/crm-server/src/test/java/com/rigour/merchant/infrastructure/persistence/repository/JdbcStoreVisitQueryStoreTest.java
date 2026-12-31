@@ -72,6 +72,29 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(workbench.list(scope(),from,to,"all","CANCELLED",null,1,20).items().getFirst().status()).isEqualTo("CANCELLED");
         assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).total()).isEqualTo(1);
     }
+    @Test void interruptionsAreFilterableAndSeparateFromEvidenceFailuresAndFinalReviews() {
+        String a=store();
+        long lost=visit(a,"2","SUBMITTED",from.plusSeconds(10),true);
+        long cutoff=visit(a,"2","SUBMITTED",from.plusSeconds(20),true);
+        long evidence=visit(a,"2","SUBMITTED",from.plusSeconds(30),true);
+        for(long id : new long[]{lost,cutoff}) {
+            String reason=id==lost ? "PERMISSION_LOST" : "WORK_DAY_CUTOFF";
+            fixture.jdbc.update("UPDATE crm_visit SET review_source=?,review_reason=?,verification_state='INSUFFICIENT',submitted_at=NULL WHERE tenant_id=? AND id=?",
+                    reason,reason,fixture.tenant,id);
+        }
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='AUTOMATIC',verification_state='INSUFFICIENT' WHERE tenant_id=? AND id=?",fixture.tenant,evidence);
+        var pending=workbench.list(scope(),from,to,"all","PENDING_REVIEW",null,1,20);
+        assertThat(pending.items()).extracting(r->r.id()).containsExactly(Long.toString(cutoff),Long.toString(lost));
+        assertThat(pending.items()).extracting(r->r.status()).containsOnly("PENDING_REVIEW");
+        assertThat(pending.summary().effectiveVisitCount()).isZero();
+        assertThat(pending.active()).isNull();
+        assertThat(workbench.list(scope(),from,to,"all","INSUFFICIENT",null,1,20).items())
+                .extracting(r->r.id()).containsExactly(Long.toString(evidence));
+        fixture.jdbc.update("UPDATE crm_visit SET status_code='EFFECTIVE',review_source='MANUAL',qualified_at=checked_out_at WHERE tenant_id=? AND id=?",fixture.tenant,lost);
+        assertThat(workbench.list(scope(),from,to,"all","PENDING_REVIEW",null,1,20).total()).isOne();
+        assertThat(workbench.list(scope(),from,to,"effective","ALL",null,1,20).items())
+                .extracting(r->r.id()).containsExactly(Long.toString(lost));
+    }
     @Test void pendingEvidenceAndOpenAppealsRemainVisibleForContactedVisits() {
         String store=store();
         long id=visit(store,"2","SUBMITTED",from.plusSeconds(10),true);

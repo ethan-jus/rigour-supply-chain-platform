@@ -23,7 +23,8 @@ class StoreVisitOverviewTest {
     private final StorePoolService pools = mock(StorePoolService.class);
     private final StoreReferenceClient references = mock(StoreReferenceClient.class);
     private final StoreVisitQueryStore store = mock(StoreVisitQueryStore.class);
-    private final StoreVisitQueryService service = new StoreVisitQueryService(pools, store, references);
+    private final StoreVisitQueryService service = new StoreVisitQueryService(pools, store, references,
+            java.time.Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"),java.time.ZoneOffset.UTC));
     private final String action = "crm:store:history-read";
     private final LocalDate day = LocalDate.of(2026, 12, 31);
 
@@ -46,6 +47,28 @@ class StoreVisitOverviewTest {
         verify(references).access(action);
         verifyNoMoreInteractions(references);
         verifyNoInteractions(pools);
+    }
+
+    @Test void bothDirectPersonalRoutesRejectDatesOutsideBusinessHistoryBeforeResolvingScope() {
+        for (var date : List.of(LocalDate.of(2025,12,31),LocalDate.of(2027,1,2))) {
+            assertThatThrownBy(() -> service.overview(date,date))
+                    .isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);
+            assertThatThrownBy(() -> service.list(date,date,"all","ALL",null,1,20))
+                    .isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);
+        }
+        verifyNoInteractions(references,pools,store);
+    }
+
+    @Test void permitsThePersonalInterruptedCaptureFilterWithinTheBusinessWindow() {
+        var scope = mock(StoreScope.class, RETURNS_DEEP_STUBS);
+        when(scope.access().employeeId()).thenReturn("42");
+        when(pools.scope(action)).thenReturn(scope);
+        service.list(day,day,"all","PENDING_REVIEW",null,1,20);
+        verify(store).list(scope,Instant.parse("2026-12-30T16:00:00Z"),Instant.parse("2026-12-31T16:00:00Z"),
+                "all","PENDING_REVIEW",null,1,20);
+        assertThatThrownBy(() -> service.list(day,day,"all","UNKNOWN",null,1,20))
+                .isInstanceOf(RequestValidationException.class);
+        verifyNoMoreInteractions(store);
     }
 
     @Test void invalidPeriodMissingEmployeeAndDeniedHistoryNeverReturnZeroes() {

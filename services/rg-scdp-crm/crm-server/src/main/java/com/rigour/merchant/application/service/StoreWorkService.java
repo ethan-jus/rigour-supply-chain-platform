@@ -129,7 +129,7 @@ public class StoreWorkService {
                     || !java.util.Objects.equals(v.salespersonId(),fact.employeeId())))
                 throw new com.rigour.shared.core.exception.StateConflictException("门店拜访与销售采集关联不一致");
             var en=fact.employeeVisits();
-            String state=v!=null?v.status():"CANCELLED".equals(fact.captureStatus())?"CANCELLED":fact.submitted()==null?"IN_PROGRESS":"VISITED";
+            String state=historyState("MINE".equals(view),fact,v);
             rows.add(new Visit(v==null?fact.captureRef():v.id(),store,v==null?null:v.ownershipId(),fact.employeeId(),state,
                     fact.arrived(),fact.submitted(),v==null?null:v.qualifiedAt(),fact.result(),v==null?null:v.reviewReason(),
                     v==null?0:v.revision(),fact.storeVisits(),en,v==null?null:v.ownershipVisitNo(),
@@ -139,6 +139,20 @@ public class StoreWorkService {
         rows.addAll(visits.standaloneHistory(scope,store));
         return rows.stream().filter(v->until==null||inHistory(v.visitedAt(),until))
                 .sorted(java.util.Comparator.comparing(Visit::visitedAt).thenComparing(Visit::id).reversed()).limit(100).toList();
+    }
+    private static String historyState(boolean mine, com.rigour.merchant.api.v1.model.StoreHistoryFact fact, Visit review) {
+        if (review == null) {
+            if ("CANCELLED".equals(fact.captureStatus())) return "CANCELLED";
+            if (mine && "PENDING_REVIEW".equals(fact.captureStatus())) return "PENDING_REVIEW";
+            return fact.submitted() == null ? "IN_PROGRESS" : "VISITED";
+        }
+        if (!mine) return review.status();
+        // A closed capture may reach Sales before the CRM interruption is applied.
+        if ("IN_PROGRESS".equals(review.status()) && "PENDING_REVIEW".equals(fact.captureStatus()))
+            return "PENDING_REVIEW";
+        if ("SUBMITTED".equals(review.status()) && ("PERMISSION_LOST".equals(review.reviewSource())
+                || "WORK_DAY_CUTOFF".equals(review.reviewSource()))) return "PENDING_REVIEW";
+        return review.status();
     }
     private static boolean inHistory(java.time.Instant at,java.time.Instant until){
         return at!=null && !at.isBefore(WorkbenchHistory.START) && at.isBefore(until);
