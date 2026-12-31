@@ -11,6 +11,7 @@ import java.util.regex.Pattern;
 public record StoreSearchTerm(String text, List<String> brands, boolean billiards, String numberPattern, String branch) {
     public static final String VENUE = "台球|桌球|球房|球厅|斯诺克|撞球";
     private static final Pattern VENUE_NAME = Pattern.compile(VENUE);
+    private static final List<String> DINING_TERMS = List.of("饭店", "饭馆", "餐厅", "餐馆");
     private static final Pattern SUFFIX = Pattern.compile("(?:(?:台球|桌球)(?:馆|厅|房)?|棋牌|俱乐部|球房|球厅|会所|娱乐中心|斯诺克|撞球)+$");
     private static final Pattern TRAILING_BRANCH = Pattern.compile("^(.+?)\\(([^()]{1,40})\\)$");
     private static final String STANDARD = "零一二三四五六七八九十";
@@ -55,6 +56,13 @@ public record StoreSearchTerm(String text, List<String> brands, boolean billiard
             brands.remove(core);
         }
         return new StoreSearchTerm(text, List.copyOf(brands), venue, pattern, branch);
+    }
+
+    /** 仅周边找店的纯类别词使用同义名称，复用地图本批结果。门牌中提及附近餐厅不代表本店是餐厅。 */
+    boolean matchesNearby(String name, String address) {
+        if (!DINING_TERMS.contains(text)) return matches(name, address);
+        String title = stripPunctuation(LeadMapCheck.normalized(name));
+        return DINING_TERMS.stream().anyMatch(title::contains);
     }
 
     boolean matches(String name, String address) {

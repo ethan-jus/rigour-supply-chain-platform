@@ -467,7 +467,8 @@ public class StorePoolService {
             if (similar!=null) {
                 if (!area.equals(p.areaCode()) || similar.rank(p.name())==Integer.MAX_VALUE) continue;
             } else {
-                if (!search.matches(p.name(),p.address())) continue;
+                boolean match=lng==null ? search.matches(p.name(),p.address()) : search.matchesNearby(p.name(),p.address());
+                if (!match) continue;
                 if (!area.isEmpty() && access.ancestry(p.areaCode()).stream().noneMatch(a->area.equals(a.code()))) continue;
             }
             // 上游周边候选可能命中相邻缓存网格，必须按本次实际中心再次检查半径。

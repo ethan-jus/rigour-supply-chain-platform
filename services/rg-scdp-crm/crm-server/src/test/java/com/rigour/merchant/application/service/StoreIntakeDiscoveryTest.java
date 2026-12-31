@@ -113,6 +113,45 @@ class StoreIntakeDiscoveryTest {
         assertThat(StoreSearchTerm.of("ABC台球").matches("ＡＢＣ台球", "测试路1号")).isTrue();
         assertThat(StoreSearchTerm.of("ABC台球").matches("AB C台球", "测试路1号")).isTrue();
     }
+    @Test void nearbyDiningReusesCategoryMatchesInTheSameBatchAndKeepsScopeAndDistanceChecks() {
+        var tickets=mock(StoreCandidateTickets.class);
+        when(tickets.issue(any(),any())).thenAnswer(i -> i.getArgument(1));
+        var lookup=new StorePoolService(references,null,store,pois,null,null,tickets);
+        var point=poi("110101");
+        var lng=point.longitude();var lat=point.latitude();
+        var restaurant=new Poi("A1","天坛餐厅","一路8号",null,null,"110101",lng,lat);
+        var addressOnly=new Poi("A2","西街球房","饭店东侧50米",null,null,"110101",lng,lat);
+        var otherDistrict=new Poi("A3","东街饭馆","三路8号",null,null,"110102",lng,lat);
+        var tooFar=new Poi("A4","西城餐馆","四路8号",null,null,"110101",new BigDecimal("116.55"),lat);
+        var backupRestaurant=new Poi("T1","南街饭馆","二路8号",null,null,"110101",lng,lat,"TIANDITU");
+        when(pois.discover("t","饭店","110101",116.4,39.9,3000))
+                .thenReturn(List.of(addressOnly,otherDistrict,tooFar,restaurant,restaurant),
+                            List.of(backupRestaurant));
+        var query=new IntakeQuery("饭店","110101",116.4,39.9,"GCJ02",3000);
+        for (var expected:List.of(restaurant,backupRestaurant)) {
+            assertThat(lookup.discover(query,true,true).items()).singleElement().satisfies(hit->{
+                assertThat(hit.poi().id()).isEqualTo(expected.id());
+                assertThat(hit.poi().provider()).isEqualTo(expected.provider());
+                assertThat(hit.distanceMeters()).isZero();
+                assertThat(hit.state()).isEqualTo("NEW");
+            });
+        }
+        verify(pois,times(2)).discover("t","饭店","110101",116.4,39.9,3000);
+        verifyNoMoreInteractions(pois);
+        verify(tickets,times(2)).issue(any(),any());
+    }
+    @Test void nearbyCategoryNeverExpandsBrandsOrRegionLookups() {
+        for (var term:List.of("饭店","饭馆","餐馆","餐厅")) {
+            assertThat(StoreSearchTerm.of(term).matchesNearby("东街西餐厅","一路8号")).isTrue();
+            assertThat(StoreSearchTerm.of(term).matchesNearby("某球馆",term+"东侧")).isFalse();
+        }
+        assertThat(StoreSearchTerm.of("天坛饭店").matchesNearby("天坛餐厅","一路8号")).isFalse();
+        when(pois.search("t","饭店","110101")).thenReturn(List.of(
+                new Poi("A1","天坛餐厅","一路8号",null,null,"110101",BigDecimal.ONE,BigDecimal.ONE)));
+        assertThat(service.discover(new IntakeQuery("饭店","110101",null,null,null,null)).items()).isEmpty();
+        verify(pois).search("t","饭店","110101");
+        verifyNoMoreInteractions(pois);
+    }
     @Test void nearbyUsesCurrentRadiusAndAreaAndCollapsesDuplicatePoiIds() {
         when(references.access("crm:lead:create")).thenReturn(new StoreAccessView("t","u","crm:lead:create",1,"e","E","销售","d",
                 Set.of("crm:lead:create"),List.of(new StoreAccessView.Grant("SELF",List.of(),false,true,List.of())),false,List.of()));
