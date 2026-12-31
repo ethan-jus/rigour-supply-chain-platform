@@ -42,7 +42,12 @@ class WecomFenceTest {
 
             var flyway=upgrade.load();
             flyway.migrate();flyway.validate();
-            assertThat(flyway.info().current().getVersion().toString()).isEqualTo("63");
+            // 从 V55 升级到当前版本，既要覆盖企微围栏，也不能漏掉目录、离职继承与群发授权。
+            assertThat(flyway.info().pending()).isEmpty();
+            assertThat(db.queryForList("""
+                    SELECT version FROM flyway_schema_history
+                     WHERE success=1 AND script LIKE 'V%__wecom%' ORDER BY installed_rank
+                    """, String.class)).containsSubsequence("56", "57", "58", "59", "64", "65", "66");
             assertThat(flyway.migrate().migrationsExecuted).isZero();
             var tx=new TransactionTemplate(new DataSourceTransactionManager(ds));
             String tenant=UUID.randomUUID().toString();
