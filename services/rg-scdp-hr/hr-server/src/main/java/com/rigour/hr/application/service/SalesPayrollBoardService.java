@@ -95,7 +95,12 @@ public class SalesPayrollBoardService {
         var tenant = actor.tenantId().toString();
         var saved = new LinkedHashMap<String, PayrollDetailView>();
         for (var r : store.monthRecords(tenant, month, READ)) saved.put(r.employeeCode(), r);
-        var result = new ArrayList<Employee>();
+        record Member(String code, PayrollDetailView row, PayrollEmployeeView person) {
+            boolean locked() {
+                return row != null && LOCKED.contains(row.statusCode());
+            }
+        }
+        var members = new ArrayList<Member>();
         for (var e : store.employees(tenant, READ)) {
             var snapshot = saved.remove(e.employeeCode());
             if (!sales(snapshot, e.payrollCategory())) continue;
@@ -103,28 +108,29 @@ public class SalesPayrollBoardService {
                     && ((e.entryDate() != null && e.entryDate().isAfter(period.atEndOfMonth()))
                             || (e.leaveDate() != null && e.leaveDate().isBefore(period.atDay(1)))))
                 continue;
-            result.add(teamEmployee(tenant, period, snapshot, e));
+            members.add(new Member(e.employeeCode(), snapshot, e));
         }
         for (var row : saved.values())
-            if (sales(row, null)) result.add(teamEmployee(tenant, period, row, null));
-        return new SalesPayrollBoardView(month, List.copyOf(result));
-    }
+            if (sales(row, null)) members.add(new Member(row.employeeCode(), row, null));
 
-    private Employee teamEmployee(
-            String tenant, YearMonth period, PayrollDetailView row, PayrollEmployeeView person) {
-        if (row != null && LOCKED.contains(row.statusCode()))
-            return employee(period, row, person, List.of());
-        var code = row == null ? person.employeeCode() : row.employeeCode();
-        // 看板个人结清业绩与报表的个人回款一致。管理岗的管辖城市绩效另取工资快照中的指标。
-        if (settlementAttribution.applies(period))
-            return employee(
-                    period,
-                    row,
-                    person,
-                    List.of(),
-                    settlementAttribution.calculate(tenant, code, period));
-        return employee(
-                period, row, person, source.payrollLines(tenant, code, null, period.atEndOfMonth()));
+        // 只查询可见、未锁定的销售人员。与报表一样按批取结清凭据，避免每名员工扫描一次订单。
+        boolean useSettlement = settlementAttribution.applies(period);
+        var result = new ArrayList<Employee>();
+        for (int i = 0; i < members.size(); i += HrPayrollSource.EXPORT_BATCH_SIZE) {
+            var batch = members.subList(i, Math.min(i + HrPayrollSource.EXPORT_BATCH_SIZE, members.size()));
+            var live = useSettlement
+                    ? settlementAttribution.loadBatch(tenant, period,
+                            batch.stream().filter(m -> !m.locked()).map(Member::code).distinct().toList())
+                    : Map.<String, PayrollSettlementAttribution.Result>of();
+            for (var m : batch) {
+                if (m.locked()) result.add(employee(period, m.row(), m.person(), List.of()));
+                else if (useSettlement)
+                    result.add(employee(period, m.row(), m.person(), List.of(), live.get(m.code())));
+                else result.add(employee(period, m.row(), m.person(),
+                        source.payrollLines(tenant, m.code(), null, period.atEndOfMonth())));
+            }
+        }
+        return new SalesPayrollBoardView(month, List.copyOf(result));
     }
 
     public List<SalesPerformanceRow> performance(String month) {
