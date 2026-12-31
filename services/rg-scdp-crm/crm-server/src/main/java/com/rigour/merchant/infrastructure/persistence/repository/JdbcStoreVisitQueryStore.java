@@ -17,7 +17,7 @@ public class JdbcStoreVisitQueryStore implements StoreVisitQueryStore {
     public JdbcStoreVisitQueryStore(JdbcTemplate jdbc){this.jdbc=jdbc;}
     private static final String OWN=" FROM crm_visit v WHERE v.tenant_id=? AND v.salesperson_id=? ";
     private static final String PERIOD=" AND v.visited_at>=? AND v.visited_at<? ";
-    private static final String FIRST=" COALESCE(v.review_source,'')<>'CANCELLED' AND NOT EXISTS (SELECT 1 FROM crm_visit p WHERE COALESCE(p.review_source,'')<>'CANCELLED' AND p.tenant_id=v.tenant_id AND p.salesperson_id=v.salesperson_id AND p.store_id=v.store_id AND (p.visited_at<v.visited_at OR (p.visited_at=v.visited_at AND p.id<v.id))) ";
+    private static final String FIRST = StoreVisitCompletionSql.FIRST;
     // Sales closes interrupted captures as PENDING_REVIEW. This personal display filter must
     // not turn the CRM evidence state into a final assessment, or change management reports.
     private static final String STATE="CASE WHEN " + StoreVisitDisplaySql.PENDING_INTERRUPTION

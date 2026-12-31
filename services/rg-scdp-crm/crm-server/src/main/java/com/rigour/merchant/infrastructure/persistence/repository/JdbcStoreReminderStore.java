@@ -60,9 +60,9 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
             q.last_order_at,q.cooperation_status,q.first_cooperated_at,s.historical_cooperation_confirmed,
             (SELECT MAX(v.checkin_accepted_at) FROM crm_visit v
               WHERE v.tenant_id=q.tenant_id AND v.store_id=q.store_id AND v.ownership_id=o.id
-                AND v.salesperson_id=q.owner_employee_id AND v.work_mode='OWNER'
-                AND v.status_code IN ('SUBMITTED','EFFECTIVE','INVALID')
-                AND COALESCE(v.review_source,'') NOT IN ('CANCELLED','RISK','WORK_DAY_CUTOFF','PERMISSION_LOST')
+                AND v.salesperson_id=q.owner_employee_id
+                AND
+            """ + StoreVisitCompletionSql.CURRENT + """
                 AND v.checkin_accepted_at>=o.started_at AND v.checkin_accepted_at>=?
                 AND v.checkin_accepted_at<=? AND v.checked_out_at<=? AND v.submitted_at<=?) AS visit_at,
             (SELECT MAX(e.occurred_at) FROM crm_store_event e WHERE

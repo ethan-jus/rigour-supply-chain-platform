@@ -59,15 +59,35 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
         return countActivityVisits(tenantId, salesProfileId, from, to, "all");
     }
 
+    // A personal first visit is a completed check-out with a submitted result.
+    // CRM stores and legacy / POI stores have independent key types.
+    private static final String COMPLETED = """
+            %1$s.status='CHECKED_OUT' AND %1$s.checked_in_at IS NOT NULL
+            AND %1$s.checked_out_at IS NOT NULL AND %1$s.result_submitted_at IS NOT NULL
+            AND COALESCE(%1$s.final_reason_code,'') NOT IN ('CANCELLED','PERMISSION_LOST','WORK_DAY_CUTOFF','RISK')
+            AND (%1$s.crm_store_id IS NOT NULL OR %1$s.store_id IS NOT NULL)
+            """;
+    private static final String PRIOR_COMPLETED = """
+            EXISTS (
+                SELECT 1 FROM sales_visit previous
+                WHERE previous.tenant_id=visit.tenant_id AND previous.sales_profile_id=visit.sales_profile_id
+                  AND (previous.crm_store_id=visit.crm_store_id OR
+                      (visit.crm_store_id IS NULL AND previous.crm_store_id IS NULL AND previous.store_id=visit.store_id))
+                  AND (previous.checked_in_at<visit.checked_in_at OR
+                      (previous.checked_in_at=visit.checked_in_at AND previous.id<visit.id))
+                  AND %s
+            )
+            """.formatted(COMPLETED.formatted("previous"));
+    private static final String FIRST_COMPLETED =
+            COMPLETED.formatted("visit") + " AND NOT " + PRIOR_COMPLETED;
+
     private static String activityWhere(String kind) {
         String where = " FROM sales_visit visit JOIN sales_work_day work_day"
                 + " ON work_day.tenant_id=visit.tenant_id AND work_day.id=visit.work_day_id"
                 + " WHERE visit.tenant_id=? AND visit.sales_profile_id=?"
                 + " AND work_day.business_date BETWEEN ? AND ?";
         if ("effective".equals(kind)) where += " AND visit.finalized_at IS NOT NULL AND visit.final_reason_code='EFFECTIVE'";
-        else if ("first".equals(kind)) where += " AND NOT EXISTS (SELECT 1 FROM sales_visit previous"
-                + " WHERE previous.tenant_id=visit.tenant_id AND previous.sales_profile_id=visit.sales_profile_id"
-                + " AND previous.store_id=visit.store_id AND previous.checked_in_at<visit.checked_in_at)";
+        else if ("first".equals(kind)) where += " AND " + FIRST_COMPLETED;
         return where;
     }
 
@@ -101,29 +121,16 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
                        COALESCE(SUM(CASE WHEN visit.checked_out_at IS NOT NULL
                                              AND visit.finalized_at IS NULL
                                          THEN 1 ELSE 0 END), 0) AS pending_review_visit_count,
-                       COALESCE(SUM(CASE WHEN NOT EXISTS (
-                           SELECT 1 FROM sales_visit previous
-                            WHERE previous.tenant_id=visit.tenant_id
-                              AND previous.status<>'CANCELLED'
-                              AND previous.sales_profile_id=visit.sales_profile_id
-                              AND previous.store_id=visit.store_id
-                              AND previous.checked_in_at < visit.checked_in_at
-                       ) THEN 1 ELSE 0 END), 0) AS first_visit_count,
-                       COALESCE(SUM(CASE WHEN EXISTS (
-                           SELECT 1 FROM sales_visit previous
-                            WHERE previous.tenant_id=visit.tenant_id
-                              AND previous.status<>'CANCELLED'
-                              AND previous.sales_profile_id=visit.sales_profile_id
-                              AND previous.store_id=visit.store_id
-                              AND previous.checked_in_at < visit.checked_in_at
-                       ) THEN 1 ELSE 0 END), 0) AS revisit_count,
-                       COUNT(DISTINCT visit.store_id) AS unique_store_count
+                       COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) AS first_visit_count,
+                       COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) AS revisit_count,
+                       COUNT(DISTINCT visit.crm_store_id) +
+                           COUNT(DISTINCT CASE WHEN visit.crm_store_id IS NULL THEN visit.store_id END) AS unique_store_count
                   FROM sales_visit visit
                   JOIN sales_work_day work_day
                     ON work_day.tenant_id=visit.tenant_id AND work_day.id=visit.work_day_id
                  WHERE visit.status<>'CANCELLED' AND visit.tenant_id=? AND visit.sales_profile_id=?
                    AND work_day.business_date BETWEEN ? AND ?
-                """, (rs, row) -> new VisitActivitySummaryRow(
+                """.formatted(FIRST_COMPLETED, PRIOR_COMPLETED), (rs, row) -> new VisitActivitySummaryRow(
                         rs.getLong("total_visit_count"), rs.getLong("completed_visit_count"),
                         rs.getLong("in_progress_visit_count"), rs.getLong("effective_visit_count"),
                         rs.getLong("pending_review_visit_count"), rs.getLong("first_visit_count"),
@@ -175,16 +182,13 @@ public class JdbcSalesWorkVisitRepository implements SalesWorkVisitRepository {
     }
 
     @Override
-    public boolean existsVisitBefore(UUID tenantId, UUID salesProfileId, UUID storeId, Instant checkedInAt) {
-        if (storeId == null || checkedInAt == null) return false;
-        Integer found = jdbc.queryForObject("""
+    public boolean hasEarlierCompletedVisit(UUID tenantId, UUID salesProfileId, UUID visitId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
                 SELECT EXISTS(
-                    SELECT 1 FROM sales_visit
-                     WHERE tenant_id=? AND sales_profile_id=? AND store_id=?
-                       AND checked_in_at < ?
+                    SELECT 1 FROM sales_visit visit
+                    WHERE visit.tenant_id=? AND visit.sales_profile_id=? AND visit.id=? AND %s
                 )
-                """, Integer.class, bin(tenantId), bin(salesProfileId), bin(storeId), timestamp(checkedInAt));
-        return found != null && found == 1;
+                """.formatted(PRIOR_COMPLETED), Boolean.class, bin(tenantId), bin(salesProfileId), bin(visitId)));
     }
 
     @Override

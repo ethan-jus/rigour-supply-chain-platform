@@ -87,6 +87,11 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(pending.items()).extracting(r->r.id()).containsExactly(Long.toString(cutoff),Long.toString(lost));
         assertThat(pending.items()).extracting(r->r.status()).containsOnly("PENDING_REVIEW");
         assertThat(pending.summary().effectiveVisitCount()).isZero();
+        assertThat(pending.summary().totalVisitCount()).isEqualTo(3);
+        assertThat(pending.summary().firstVisitCount()).isOne();
+        assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).items())
+                .extracting(r->r.id()).containsExactly(Long.toString(evidence));
+        assertThat(workbench.list(scope(),from,to,"first","PENDING_REVIEW",null,1,20).total()).isZero();
         assertThat(pending.active()).isNull();
         assertThat(workbench.list(scope(),from,to,"all","INSUFFICIENT",null,1,20).items())
                 .extracting(r->r.id()).containsExactly(Long.toString(evidence));
@@ -97,6 +102,43 @@ class JdbcStoreVisitQueryStoreTest {
         assertThat(workbench.list(scope(),from,to,"all","PENDING_REVIEW",null,1,20).total()).isOne();
         assertThat(workbench.list(scope(),from,to,"effective","ALL",null,1,20).items())
                 .extracting(r->r.id()).containsExactly(Long.toString(lost));
+    }
+    @Test void firstRequiresBothDepartureAndSubmissionAndAnEarlierInterruptionNeverClaimsIt() {
+        String store = store();
+        long lost = visit(store,"2","SUBMITTED",from.minusSeconds(600),true);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='PERMISSION_LOST', submitted_at=NULL WHERE id=?",lost);
+        visit(store,"2","IN_PROGRESS",from.plusSeconds(1),false);
+        visit(store,"2","IN_PROGRESS",from.plusSeconds(2),true);
+        visit(store,"2","SUBMITTED",from.plusSeconds(3),false);
+        long missing = visit(store,"2","SUBMITTED",from.plusSeconds(4),true);
+        fixture.jdbc.update("UPDATE crm_visit SET submitted_at=NULL WHERE id=?", missing);
+        long risk = visit(store,"2","INVALID",from.plusSeconds(5),true);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='RISK' WHERE id=?",risk);
+        var summary=workbench.summary(fixture.tenant,"2",from,to);
+        assertThat(summary.totalVisitCount()).isEqualTo(5);
+        assertThat(summary.effectiveVisitCount()).isZero();
+        assertThat(summary.firstVisitCount()).isZero();
+        assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).items()).isEmpty();
+        long completed = visit(store,"2","INVALID",from.plusSeconds(6),true);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='AUTOMATIC' WHERE id=?",completed);
+        visit(store,"2","EFFECTIVE",from.plusSeconds(7),true);
+        var first=workbench.list(scope(),from,to,"first","ALL",null,1,20);
+        assertThat(first.summary().totalVisitCount()).isEqualTo(7);
+        assertThat(first.summary().effectiveVisitCount()).isOne();
+        assertThat(first.summary().firstVisitCount()).isOne();
+        assertThat(first.items()).extracting(r->r.id()).containsExactly(Long.toString(completed));
+        assertThat(workbench.list(scope(),from.plusSeconds(7),to,"first","ALL",null,1,20).total()).isZero();
+    }
+    @Test void aSingleInterruptedVisitCountsOnlyAsAVisitAndRemainsInHistory() {
+        String store = store();
+        long lost = visit(store,"2","SUBMITTED",from.plusSeconds(1),true);
+        fixture.jdbc.update("UPDATE crm_visit SET review_source='PERMISSION_LOST',submitted_at=NULL WHERE id=?",lost);
+        var all = workbench.list(scope(),from,to,"all","ALL",null,1,20);
+        assertThat(all.items()).extracting(r->r.status()).containsExactly("PENDING_REVIEW");
+        assertThat(all.summary().totalVisitCount()).isOne();
+        assertThat(all.summary().effectiveVisitCount()).isZero();
+        assertThat(all.summary().firstVisitCount()).isZero();
+        assertThat(workbench.list(scope(),from,to,"first","ALL",null,1,20).total()).isZero();
     }
     @Test void pendingEvidenceAndOpenAppealsRemainVisibleForContactedVisits() {
         String store=store();

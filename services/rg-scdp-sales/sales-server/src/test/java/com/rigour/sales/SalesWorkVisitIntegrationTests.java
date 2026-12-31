@@ -258,11 +258,68 @@ class SalesWorkVisitIntegrationTests {
         assertThat(closed.endReason()).isEqualTo("PERMISSION_LOST");
         assertThat(closed.checkedOutAt()).isNotNull();
         assertThat(closed.resultSubmittedAt()).isNull();
+        var activity=visitService.activitySummary(day.businessDate(),day.businessDate());
+        assertThat(activity.totalVisitCount()).isOne();
+        assertThat(activity.effectiveVisitCount()).isZero();
+        assertThat(activity.firstVisitCount()).isZero();
+        assertThat(visitService.activityVisits(day.businessDate(),day.businessDate(),"first",1,20).items()).isEmpty();
         assertThat(visitService.interruptVisit(visit.id(),reason).checkedOutAt()).isEqualTo(closed.checkedOutAt());
         assertThat(attendanceService.unfinishedVisits(day.id())).isEmpty();
         var stop=attendanceService.managementTrack(profileId,day.businessDate()).visits().getFirst();
         assertThat(stop.actions()).extracting(a -> a.type()).containsExactly("CHECK_IN");
         assertThat(stop.checkedOutAt()).isNotNull();
+    }
+
+    @Test
+    void firstCompletedStoreVisitIsIndependentOfPriorInterruptionsAndLegacyNullStoreIds() {
+        var day=attendanceService.checkIn(new CheckInCommand("first-completed","client",Instant.now(),
+                location("120.10000","30.20000"),null,"ONLINE"));
+        var date=day.businessDate();
+        var at=Instant.now().minusSeconds(3600);
+        personalVisit(day.id(),100,"CANCELLED","CANCELLED",at,true);
+        personalVisit(day.id(),100,"PENDING_REVIEW","PERMISSION_LOST",at.plusSeconds(1),false);
+        personalVisit(day.id(),100,"CHECKED_OUT","WORK_DAY_CUTOFF",at.plusSeconds(2),true);
+        personalVisit(day.id(),100,"CHECKED_OUT",null,at.plusSeconds(3),false);
+        personalVisit(day.id(),100,"CHECKED_IN",null,at.plusSeconds(4),true);
+        var incomplete=visitService.activitySummary(date,date);
+        assertThat(incomplete.totalVisitCount()).isEqualTo(4);
+        assertThat(incomplete.firstVisitCount()).isZero();
+        assertThat(visitService.activityVisits(date,date,"first",1,20).total()).isZero();
+        var first=personalVisit(day.id(),100,"CHECKED_OUT",null,at.plusSeconds(5),true);
+        var again=personalVisit(day.id(),100,"CHECKED_OUT",null,at.plusSeconds(6),true);
+        var sameTime1=personalVisit(day.id(),101,"CHECKED_OUT",null,at.plusSeconds(7),true);
+        var sameTime2=personalVisit(day.id(),101,"CHECKED_OUT",null,at.plusSeconds(7),true);
+        var winner=sameTime1.toString().compareTo(sameTime2.toString())<0?sameTime1:sameTime2;
+        var summary=visitService.activitySummary(date,date);
+        assertThat(summary.totalVisitCount()).isEqualTo(8);
+        assertThat(summary.firstVisitCount()).isEqualTo(2);
+        assertThat(summary.uniqueStoreCount()).isEqualTo(2);
+        assertThat(summary.effectiveVisitCount()).isZero();
+        var page=visitService.activityVisits(date,date,"first",1,1);
+        assertThat(page.total()).isEqualTo(summary.firstVisitCount());
+        assertThat(page.items()).singleElement().satisfies(row->{
+            assertThat(row.id()).isEqualTo(winner);
+            assertThat(row.visitType()).isEqualTo("FIRST_VISIT");
+        });
+        assertThat(visitService.activityVisits(date,date,"first",2,1).items())
+                .singleElement().satisfies(row->{
+                    assertThat(row.id()).isEqualTo(first);
+                    assertThat(row.visitType()).isEqualTo("FIRST_VISIT");
+                });
+        assertThat(visitService.visit(again).visitType()).isEqualTo("REVISIT");
+    }
+
+    private UUID personalVisit(UUID day, long store, String status, String reason, Instant at, boolean result) {
+        var id=UUID.randomUUID();
+        var out="CHECKED_IN".equals(status)?null:timestamp(at.plusMillis(500));
+        jdbc.update("""
+                INSERT INTO sales_visit (id,tenant_id,work_day_id,sales_profile_id,target_type,
+                  crm_store_id,visit_policy_version_id,status,checked_in_at,checked_out_at,submitted_at,
+                  result_submitted_at,final_reason_code,created_at,updated_at)
+                VALUES (?,?,?,?,'CRM_STORE',?,?,?,?,?,?,?,?,?,?)
+                """,bin(id),bin(tenantId),bin(day),bin(profileId),store,bin(visitPolicyVersionId),status,
+                timestamp(at),out,out,result?timestamp(at):null,reason,timestamp(at),timestamp(at));
+        return id;
     }
 
     @Test
@@ -1787,6 +1844,8 @@ class SalesWorkVisitIntegrationTests {
                 .isInstanceOf(BusinessException.class).hasMessageContaining("2026年1月1日");
         var summary=visitService.activitySummary(today.minusDays(1),today);
         assertThat(summary.totalVisitCount()).isZero();assertThat(summary.completedVisitCount()).isZero();
+        assertThat(summary.firstVisitCount()).isZero();
+        assertThat(visitService.activityVisits(today.minusDays(1),today,"first",1,20).total()).isZero();
         var cancelledActions=attendanceService.track(today).cancelledVisits();
         assertThat(cancelledActions).singleElement().satisfies(stop -> {
             assertThat(stop.visitId()).isEqualTo(capture);

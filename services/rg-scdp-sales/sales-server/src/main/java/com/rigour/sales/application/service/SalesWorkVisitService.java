@@ -681,7 +681,7 @@ public class SalesWorkVisitService {
     }
 
     private String visitType(UUID tenantId, UUID salesProfileId, VisitSnapshot visit) {
-        return visitRepository.existsVisitBefore(tenantId, salesProfileId, visit.storeId(), visit.checkedInAt())
+        return visitRepository.hasEarlierCompletedVisit(tenantId, salesProfileId, visit.id())
                 ? "REVISIT" : "FIRST_VISIT";
     }
 
