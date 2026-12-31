@@ -19,7 +19,7 @@ public interface WecomStoreLinkStore {
     Set<String> pending(StoreScope library,List<String> identities);
     Preview preview(Rights actor,Target target,Instant now);
     Receipt submit(Rights actor,Submit command,Instant now);
-    Requests requests(Rights actor,boolean review,String cursor,int size);
+    Requests requests(Rights actor,boolean review,String cursor,int size,String identityId);
     Preview review(Rights reviewer,String id,Instant now);
     Receipt decide(Rights reviewer,String id,Decision command,Instant now);
     Receipt cancel(Rights actor,String id,Instant now);

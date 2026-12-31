@@ -97,9 +97,18 @@ class JdbcWecomStoreLinkStoreTest {
         assertThat(links.confirmed(library,List.of(identity)).get(identity)).extracting("id").containsExactly(own);
         assertThat(f.inTx(()->links.submit(s,command,now))).isEqualTo(receipt);
         assertThat(count("crm_store_contact")).isOne();
-        assertThat(links.requests(reviewer("2"),true,null,10).items()).isEmpty();
-        assertThat(links.requests(manager,true,null,10).items()).hasSize(1);
-        assertThat(links.requests(s,false,null,1).nextCursor()).isNotBlank();
+        assertThat(links.requests(reviewer("2"),true,null,10,null).items()).isEmpty();
+        assertThat(links.requests(manager,true,null,10,null).items()).hasSize(1);
+        assertThat(links.requests(s,false,null,1,null).nextCursor()).isNotBlank();
+        var first=links.requests(s,false,null,1,identity);
+        assertThat(first.items()).extracting("id").containsExactly(receipt.id());
+        assertThat(first.nextCursor()).isEqualTo(receipt.id());
+        var older=links.requests(s,false,first.nextCursor(),1,identity);
+        assertThat(older.items()).extracting("storeId").containsExactly(own);
+        assertThat(older.nextCursor()).isNull();
+        assertThat(links.requests(s,false,null,20,"9223372036854775807").items()).isEmpty();
+        assertThat(links.requests(seller("3"),false,null,20,identity).items()).isEmpty();
+        assertThatThrownBy(()->links.requests(manager,true,null,10,identity)).isInstanceOf(AuthorizationDeniedException.class);
         assertThatThrownBy(()->links.review(reviewer("2"),receipt.id(),now)).isInstanceOf(AuthorizationDeniedException.class);
         var review=links.review(manager,receipt.id(),now);
         var decide=new Decision(key(),review.version(),true,"核对无误",null);
@@ -120,7 +129,7 @@ class JdbcWecomStoreLinkStoreTest {
         assertThat(links.confirmed(manager.scopes().get(1),List.of(identity))).isEmpty();
         assertThat(links.confirmed(seller("3").scopes().getLast(),List.of(identity))).isEmpty();
         assertThatThrownBy(()->links.confirmed(s.writer(),List.of(identity))).isInstanceOf(AuthorizationDeniedException.class);
-        assertThat(links.requests(manager,true,null,10).items()).isEmpty();
+        assertThat(links.requests(manager,true,null,10,null).items()).isEmpty();
     }
     @Test void cancellationRejectionAndChangedAddressNeverBind(){
         var s=seller("2");var reviewer=reviewer("1");

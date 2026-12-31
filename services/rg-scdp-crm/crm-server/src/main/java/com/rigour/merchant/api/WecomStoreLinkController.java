@@ -22,8 +22,9 @@ public class WecomStoreLinkController {
 
     @GetMapping
     public ApiResponse<Requests> requests(@RequestParam(defaultValue="false") boolean review,
-            @RequestParam(required=false) String cursor,@RequestParam(defaultValue="20") int size){
-        return ApiResponse.success(service.requests(review,cursor,size));
+            @RequestParam(required=false) String cursor,@RequestParam(defaultValue="20") int size,
+            @RequestParam(required=false) String identityId){
+        return ApiResponse.success(service.requests(review,cursor,size,identityId));
     }
 
     @GetMapping("/{id}/review")

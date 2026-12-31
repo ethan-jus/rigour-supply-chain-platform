@@ -320,13 +320,15 @@ public class JdbcWecomStoreLinkStore implements WecomStoreLinkStore {
         return new Receipt(id,state);
     }
     @Override @Transactional(readOnly=true)
-    public Requests requests(Rights a,boolean review,String cursor,int size){
+    public Requests requests(Rights a,boolean review,String cursor,int size,String identityId){
+        require(!review || identityId==null);
         var scope=visible(a,review);
         var params=new ArrayList<Object>(List.of(a.tenant(),a.actor(),a.employee()));
         params.addAll(scope.args());
         String actor=review?"r.actor_id<>? AND r.employee_id<>? AND r.state_code='PENDING'":"r.actor_id=? AND r.employee_id=?";
         String page="";
-        if(cursor!=null && !cursor.isBlank()){page=" AND r.id<?";params.add(cursor);}
+        if(identityId!=null){page+=" AND r.identity_id=?";params.add(identityId);}
+        if(cursor!=null && !cursor.isBlank()){page+=" AND r.id<?";params.add(cursor);}
         params.add(size+1);
         var rows=db.query("""
                 SELECT r.id,r.identity_id,i.display_name,r.store_id,r.state_code,r.mode_code,r.contact_name,

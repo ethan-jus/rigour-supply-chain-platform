@@ -106,10 +106,11 @@ public class WecomStoreLinkService {
         validate(c.contact()==null || "DIRECT".equals(c.mode()));
         return store.submit(rights(false),c,clock.instant());
     }
-    public Requests requests(boolean review,String cursor,int size){
+    public Requests requests(boolean review,String cursor,int size,String identityId){
         if(cursor!=null && !cursor.isEmpty())id(cursor);
+        if(identityId!=null){validate(!review);id(identityId);}
         validate(size>=1 && size<=50);
-        return store.requests(rights(review),review,cursor,size);
+        return store.requests(rights(review),review,cursor,size,identityId);
     }
     public Preview review(String id){
         id(id);return store.review(rights(true),id,clock.instant());

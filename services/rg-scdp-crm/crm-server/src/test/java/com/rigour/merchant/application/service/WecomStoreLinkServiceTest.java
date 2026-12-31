@@ -25,7 +25,10 @@ class WecomStoreLinkServiceTest {
     }
     @Test void malformedAndForgedFieldsNeverReachStorage(){
         assertThatThrownBy(()->service.preview(new Target("9999999999999999999","1"))).isInstanceOf(RequestValidationException.class);
-        assertThatThrownBy(()->service.requests(false,"x",20)).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.requests(false,"x",20,null)).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.requests(false,null,20,"")).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.requests(false,null,20,"1&review=true")).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.requests(true,null,20,"1")).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.submit(new Submit(key,"1","2","REVIEW",version,"甲","店长","核实",new Choice("3",1,1))))
                 .isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.submit(new Submit(key,"1","2","DIRECT",version,"甲","店长","  ",null)))
