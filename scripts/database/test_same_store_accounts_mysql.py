@@ -33,16 +33,19 @@ def main(socket, crm, order):
     batches = {}
     links = {}
 
-    def bind(cid, previous=(), reject=False, drift='', batch=None):
+    def bind(cid, previous=(), reject=False, drift='', batch=None, extras=()):
         batch = batch or str(uuid.uuid4())
         row = f"INSERT INTO approved VALUES ({cid},1,'{cid:032X}',0,500,1,1,'同一实体分店门牌房间和配送电话核实一致');"
         others = ','.join(f"(500,{k},'{links[k]}','{k:032X}',1)" for k in previous)
         reviewed = 'INSERT INTO reviewed_same_store VALUES ' + others + ';' if others else ''
         sql = attach.replace('-- APPROVED_ROWS', row).replace('-- REVIEWED_SAME_STORE_ROWS', reviewed)
+        if extras:
+            values = ','.join(f"({cid},'{v:032X}',0)" for v in extras)
+            sql = sql.replace('-- REVIEWED_BINDINGS','INSERT INTO reviewed_bindings VALUES ' + values + ';')
         sql = sql.replace('START TRANSACTION;', 'START TRANSACTION;\n' + drift + '\n')
         out = run(start(batch) + sql + '\n' + ('ROLLBACK;' if reject else 'COMMIT;'), reject)
         if not reject:
-            assert json.loads(out) == ['checked',batch,1,1,13]
+            assert json.loads(out) == ['checked',batch,1,1,16]
             batches[cid] = batch
             links[cid] = run(f"SELECT id FROM {temp}.crm_source_store_link WHERE customer_id={cid} AND status='ACTIVE';")
             assert str(uuid.UUID(links[cid])) == links[cid]
@@ -106,6 +109,31 @@ def main(socket, crm, order):
         check([1,2,3])
         run(start(batches[2])+revoke+'\nCOMMIT;')
         check([1,3])
+        # 客户 4 另有两个订货宝 ID。任一 ID 缺失、重复、属于他人、状态/版本变化均不得落单。
+        for i in (5,6):
+            run(f"""USE {temp};
+                INSERT INTO crm_source_binding(id,tenant_id,connector_id,source_system,source_object_type,
+                 source_object_id,source_fields_json,source_payload_hash,source_code,source_status,target_type,
+                 target_id,synced_at,created_time,updated_time,primary_customer_source_id)
+                SELECT UNHEX('{i:032X}'),tenant_id,connector_id,source_system,source_object_type,'src{i}',
+                 JSON_OBJECT('clientGUID','src{i}'),REPEAT('x',64),'C{i}','A','PARTY',target_id,NOW(),NOW(),NOW(),'src4'
+                  FROM crm_source_binding WHERE source_object_id='src4';""")
+        for extra in ((),(5,),(4,5),(1,6),(5,7)):
+            bind(4,[1,3],True,extras=extra)
+        for change in ("revision=1","primary_customer_source_id='not-this-customer'","connector_id=UUID_TO_BIN(UUID())","source_status='F'","target_id=UUID_TO_BIN(UUID())","source_object_id='wrong'"):
+            bind(4,[1,3],True,"UPDATE crm_source_binding SET "+change+" WHERE source_object_id='src6';",extras=(5,6))
+        check([1,3])
+        bind(4,[1,3],extras=(5,6))
+        check([1,3,4])
+        assert run(f"""SELECT GROUP_CONCAT(b.source_object_id ORDER BY b.source_code)
+                    FROM {temp}.crm_source_binding b JOIN {temp}.crm_source_store_link l
+                    ON b.primary_customer_source_id=l.source_object_id AND l.status='ACTIVE'""")=='src5,src6'
+        assert run(f"SELECT JSON_LENGTH(after_value,'$.accounts') FROM {temp}.crm_source_store_change WHERE link_id='{links[4]}'")=='2'
+        run(start(batches[4])+revoke+'\nCOMMIT;')
+        check([1,3])
+        assert run(f"""SELECT COUNT(*) FROM {temp}.crm_source_binding b JOIN {temp}.crm_source_store_link l
+                    ON b.primary_customer_source_id=l.source_object_id WHERE l.status='ACTIVE'""")=='0'
+        print('PASS all binding IDs, single order projection, omission, drift, foreign source, revocation')
         print('PASS same-store defaults, drift, conflicting branch, replay, complete account set and isolated rollback')
     finally:
         run('DROP DATABASE '+temp+';')

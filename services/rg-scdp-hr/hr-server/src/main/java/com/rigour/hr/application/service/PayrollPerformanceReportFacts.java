@@ -13,6 +13,28 @@ final class PayrollPerformanceReportFacts {
 
     static final String SETTLEMENT_CHANGED = "末笔有效回款人、整单结清金额或日期已变化，请重新核算工资";
 
+    static final String PREVIOUS_COMMISSION = "本单为旧口径快照，请在月度薪酬按结清回款人重新核算后再核对提成";
+
+    /** 结清凭据即使没有变化，旧工资也可能是按原销售的部门取标准。 */
+    static boolean previousCommission(PayrollDetailView row) {
+        if (row == null || !("READY".equals(row.statusCode()) || "REVIEW".equals(row.statusCode()))) return false;
+        var c = row.calculation();
+        if (c == null) return false;
+        // 旧版本在生成商品行之前就因原销售缺失中止了计算。
+        if (c.issues() != null && c.issues().stream().anyMatch(issue ->
+                issue.endsWith("订单日期或原销售归属缺失，无法匹配提成规则"))) return true;
+        if (c.details() == null) return false;
+        boolean payerEvidence = c.settledOrders() != null
+                && c.settledOrders().stream().anyMatch(o -> o.paymentOwnerCode() != null);
+        for (var line : c.details()) {
+            if (!"SALES".equals(line.recipientRoleCode())) continue;
+            var d = line.trace() == null ? null : line.trace().diagnostic();
+            if (d == null ? payerEvidence : d.closingPayerCode() != null
+                    && !"CLOSING_PAYER_ASSIGNMENT".equals(d.departmentSource())) return true;
+        }
+        return false;
+    }
+
     /** 仅比较有核算依据的未锁定工资。旧版本可能没有保存结清明细。 */
     static boolean settlementChanged(PayrollCalculationView calculation, List<PayrollCollectionEvidenceView> live) {
         if (calculation == null) return false;

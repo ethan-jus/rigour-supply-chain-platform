@@ -11,7 +11,6 @@ import com.rigour.hr.application.service.ConfiguredCommissionResult.LineKey;
 import com.rigour.hr.domain.payroll.SalarySchemeCalculator;
 import com.rigour.order.api.v1.model.OrderPayrollLineView;
 
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.math.*;
@@ -70,12 +69,7 @@ public class ConfiguredCommissionService {
             var orderAtUtc = row.orderAtUtc();
             if (orderAtUtc == null && known != null && Objects.equals(row.originalEmployeeCode(), known.employeeCode()))
                 orderAtUtc = known.orderAtUtc();
-            if (orderDate == null || row.originalEmployeeCode() == null || row.originalEmployeeCode().isBlank()) {
-                String message = "订单日期或原销售归属缺失，无法匹配提成规则";
-                issues.add(row.orderNo() + "：" + message);
-                orderIssues.add(PayrollSettlementAttribution.orderIssue(row, "ORIGINAL_SALE_UNVERIFIED", message));
-                continue;
-            }
+            // 原销售和下单日期只用于追溯，接手旧单的个人提成只依赖已核实的结清人和结清日。
             if (row.lines().isEmpty() || row.lines().stream().anyMatch(line -> line.lineId() == null
                     || line.lineId().isBlank())
                     || row.lines().stream().map(line -> line.lineId()).distinct().count() != row.lines().size()) {
@@ -100,16 +94,16 @@ public class ConfiguredCommissionService {
 
     record ExportEvidence(Map<Long, ErpPayrollProductView> products, Map<Long, ErpPayrollCategoryView> categories,
             Map<String, Set<String>> released, PayrollRuleResolver.CommissionCatalog catalog,
-            Map<DepartmentDate, DepartmentEvidence> departments, Map<String, RosterMatch> rosterDepartments,
+            Map<DepartmentDate, DepartmentEvidence> departments,
             Map<DepartmentInstant, Long> orderTimeDepartments) {}
 
     ExportEvidence exportEvidence(String tenant, YearMonth month, Map<String, List<OrderPayrollLineView>> lines,
             List<PayrollRuleView> assignments) {
-        return exportEvidence(tenant, month, lines, assignments, List.of());
+        return exportEvidence(tenant, month, lines, assignments, false);
     }
 
     ExportEvidence exportEvidence(String tenant, YearMonth month, Map<String, List<OrderPayrollLineView>> lines,
-            List<PayrollRuleView> assignments, List<OrderPayrollLineView> settledSales) {
+            List<PayrollRuleView> assignments, boolean byClosingPayer) {
         var paid = lines.values().stream().flatMap(List::stream).filter(fact -> paidInMonth(month, fact)).toList();
         var lineIds = new HashMap<String, List<String>>();
         lines.forEach((code, facts) -> {
@@ -123,8 +117,9 @@ public class ConfiguredCommissionService {
         assignments.forEach(assignment -> managersByCity
                 .computeIfAbsent(assignment.data().cityCode(), code -> new ArrayList<>()).add(assignment));
         var dates = new HashSet<DepartmentDate>();
+        if (byClosingPayer) lines.forEach((payer, facts) -> addPayerDates(dates, payer, month, facts));
         for (var fact : paid) {
-            addDepartmentDates(dates, fact.employeeCode(), fact);
+            if (!byClosingPayer) addDepartmentDates(dates, fact.employeeCode(), fact);
             if (fact.orderDate() == null) continue;
             var managers = assignmentsAt(managersByCity.getOrDefault(fact.cityCode(), List.of()),
                     fact.cityCode(), fact.orderDate());
@@ -134,8 +129,14 @@ public class ConfiguredCommissionService {
                 : payroll.payrollDepartmentEvidenceAt(tenant, dates);
         return new ExportEvidence(products(tenant, paid), paid.isEmpty() ? Map.of() : categories(tenant), released,
                 paid.isEmpty() || rules == null ? null : rules.commissionCatalog(tenant), departments,
-                rules == null ? Map.of() : rosterDepartments(tenant, settledSales, departments),
-                rules == null ? Map.of() : orderTimeDepartments(tenant, paid, departments));
+                rules == null || byClosingPayer ? Map.of() : orderTimeDepartments(tenant, paid, departments));
+    }
+
+    private static void addPayerDates(Set<DepartmentDate> dates, String payer, YearMonth month,
+            List<OrderPayrollLineView> lines) {
+        for (var line : lines) {
+            if (paidInMonth(month, line)) dates.add(new DepartmentDate(payer, line.fullyPaidDate()));
+        }
     }
 
     private static void addDepartmentDates(Set<DepartmentDate> dates, String employee, OrderPayrollLineView line) {
@@ -200,13 +201,15 @@ public class ConfiguredCommissionService {
         var products = evidence == null ? products(tenant, paid) : evidence.products();
         var categories = evidence == null ? categories(tenant) : evidence.categories();
         boolean useComponentRules = rules != null && "RESOLVED".equals(selected.status());
-        var salesDepartments = useComponentRules
-                ? evidence == null ? salesDepartments(tenant, sales) : evidence.departments()
-                : Map.<DepartmentDate, DepartmentEvidence>of();
-        var rosterDepartments = useComponentRules && settlementSales != null
-                ? evidence == null ? rosterDepartments(tenant, sales, salesDepartments) : evidence.rosterDepartments()
-                : Map.<String, RosterMatch>of();
-        var orderTimeDepartments = useComponentRules
+        Map<DepartmentDate, DepartmentEvidence> salesDepartments;
+        if (settlementSales == null && !useComponentRules) salesDepartments = Map.of();
+        else if (evidence != null) salesDepartments = evidence.departments();
+        else if (settlementSales != null) {
+            var dates = new HashSet<DepartmentDate>();
+            addPayerDates(dates, employee.employeeCode(), month, sales);
+            salesDepartments = dates.isEmpty() ? Map.of() : payroll.payrollDepartmentEvidenceAt(tenant, dates);
+        } else salesDepartments = salesDepartments(tenant, sales);
+        var orderTimeDepartments = useComponentRules && settlementSales == null
                 ? evidence == null ? orderTimeDepartments(tenant, sales, salesDepartments) : evidence.orderTimeDepartments()
                 : Map.<DepartmentInstant, Long>of();
         var payerOrders = settlementSales == null ? Set.<String>of()
@@ -215,21 +218,27 @@ public class ConfiguredCommissionService {
             for (var fact : sales) {
                 var diagnostic = matchDiagnostic(traceEvidence, fact, "SALES", employee.employeeCode(), payerOrders);
                 if (released.contains(fact.lineId() + "|SALES")) {
+                    diagnostic.lookup(null, "CLOSING_PAYER_ASSIGNMENT", fact.fullyPaidDate());
                     diagnostic.issueCode = "ALREADY_RELEASED";
                     issues.add(fact.orderNo() + "：销售提成已在其他工资计提，请核对原工资单");
                     pending(fact, "SALES", "销售提成已在其他工资计提，请核对原工资单", details);
                     continue;
                 }
-                addSales(tenant, month, selected, versions, fact, products, categories,
-                        released, details, issues, historical, evidence, salesDepartments, diagnostic,
-                        rosterDepartments.get(fact.lineId()), orderTimeDepartments);
+                var assignment = salesDepartments.get(new DepartmentDate(employee.employeeCode(), fact.fullyPaidDate()));
+                var standard = closingPayerStandard(tenant, selected, versions, fact, assignment, evidence, diagnostic, issues);
+                if (standard == null) {
+                    pending(fact, "SALES", issues.getLast(), details);
+                    continue;
+                }
+                add(tenant, month, "SALES", fact, standard, versions, products, categories, released,
+                        details, issues, evidence, null, diagnostic);
             }
         }
         for (var fact : facts) {
             if (settlementSales == null && employee.employeeCode().equals(fact.employeeCode()))
                 addSales(tenant, month, selected, versions, fact, products, categories,
                         released, details, issues, historical, evidence, salesDepartments,
-                        matchDiagnostic(traceEvidence, fact, "SALES", employee.employeeCode(), payerOrders), null,
+                        matchDiagnostic(traceEvidence, fact, "SALES", employee.employeeCode(), payerOrders),
                         orderTimeDepartments);
             // Only this employee's possible managerial entitlement can block their payroll.
             // Other managers' assignment conflicts must not invalidate earned sales commission.
@@ -368,7 +377,7 @@ public class ConfiguredCommissionService {
                             d.released(),
                             d.message() + (legacy != null && d.released() != null
                                     && "SALES".equals(d.recipientRoleCode())
-                                    ? legacy.message(settlementSales != null) : ""),
+                                    ? legacy.message() : ""),
                             d.sourceEmployeeCode(),
                             trace);
                 });
@@ -407,7 +416,7 @@ public class ConfiguredCommissionService {
 
         void lookup(Long department, String source, LocalDate date) {
             this.department = department;
-            this.source = department == null ? null : source;
+            this.source = department != null || "CLOSING_PAYER_ASSIGNMENT".equals(source) ? source : null;
             ruleDate = date;
         }
 
@@ -453,50 +462,31 @@ public class ConfiguredCommissionService {
                 ? new DepartmentInstant(sale.employeeCode(), originalTime) : null;
     }
 
-    private record RosterMatch(Long departmentId, String issueCode) {}
-
-    private Map<String, RosterMatch> rosterDepartments(String tenant, List<OrderPayrollLineView> settledSales,
-            Map<DepartmentDate, DepartmentEvidence> assignments) {
-        var candidates = settledSales.stream().filter(fact -> {
-            if (fact.departmentId() != null || fact.orderDate() == null || fact.fullyPaidDate() == null) return false;
-            var atOrder = assignments.get(new DepartmentDate(fact.employeeCode(), fact.orderDate()));
-            var atPayment = assignments.get(new DepartmentDate(fact.employeeCode(), fact.fullyPaidDate()));
-            return atOrder != null && atOrder.departmentCount() == 0 && !atOrder.leftBeforeDate()
-                    && atPayment != null && atPayment.departedWithoutDepartment();
-        }).toList();
-        if (candidates.isEmpty()) return Map.of();
-        var dates = candidates.stream().map(fact -> new DepartmentDate(fact.employeeCode(), fact.orderDate()))
-                .collect(Collectors.toSet());
-        var roster = payroll.commissionRosterDepartments(tenant, dates);
-        if (roster.isEmpty()) return Map.of();
-
-        Map<String, String> cityNames;
-        boolean citySourceUnavailable = false;
-        try {
-            cityNames = source.orderCityNames(tenant);
-        } catch (RuntimeException unavailable) {
-            LoggerFactory.getLogger(getClass()).warn("Commission roster city could not be corroborated by CRM", unavailable);
-            cityNames = Map.of();
-            citySourceUnavailable = true;
+    private PayrollSchemeVersionView closingPayerStandard(String tenant, PayrollSchemeVersionView selected,
+            List<PayrollSchemeVersionView> versions, OrderPayrollLineView fact, DepartmentEvidence assignment,
+            ExportEvidence evidence, MatchDiagnostic diagnostic, List<String> issues) {
+        var date = fact.fullyPaidDate();
+        Long department = assignment == null ? null : assignment.departmentId();
+        diagnostic.lookup(department, "CLOSING_PAYER_ASSIGNMENT", date);
+        if (department == null || assignment.departmentCount() != 1
+                || assignment.beforeEntryDate() || assignment.leftBeforeDate()) {
+            boolean ambiguous = assignment != null && assignment.departmentCount() > 1;
+            diagnostic.issueCode = ambiguous ? "CLOSING_PAYER_DEPARTMENT_AMBIGUOUS" : "CLOSING_PAYER_DEPARTMENT_MISSING";
+            issues.add(fact.orderNo() + "：" + date + (ambiguous
+                    ? " 结清回款人任职部门不唯一" : " 缺少结清回款人的有效任职部门"));
+            return null;
         }
-        var matches = new HashMap<String, RosterMatch>();
-        for (var fact : candidates) {
-            var original = roster.get(new DepartmentDate(fact.employeeCode(), fact.orderDate()));
-            if (original == null) continue;
-            String orderCity = fact.cityCode() == null ? null : cityNames.get(fact.cityCode());
-            if (citySourceUnavailable) matches.put(fact.lineId(), new RosterMatch(null, "ORDER_CITY_EVIDENCE_UNAVAILABLE"));
-            else if (orderCity == null || orderCity.isBlank())
-                matches.put(fact.lineId(), new RosterMatch(null, "ORDER_CITY_EVIDENCE_MISSING"));
-            else if (cityNameWithoutSuffix(orderCity).equals(cityNameWithoutSuffix(original.sourceCity())))
-                matches.put(fact.lineId(), new RosterMatch(original.departmentId(), null));
-            else matches.put(fact.lineId(), new RosterMatch(null, "ORDER_ROSTER_CITY_MISMATCH"));
+        int before = issues.size();
+        var standard = execution(tenant, diagnostic.payer, department, date, selected, versions,
+                issues, fact.orderNo(), evidence);
+        if (standard == null) {
+            diagnostic.issueCode = ruleFailure(issues, before, "CLOSING_PAYER_RULE_UNCONFIGURED");
+            if (issues.size() == before || issues.getLast().equals(fact.orderNo() + "：提成规则未配置")) {
+                issues.subList(before, issues.size()).clear();
+                issues.add(fact.orderNo() + "：" + date + " 结清回款人所在部门未配置有效提成规则");
+            }
         }
-        return Map.copyOf(matches);
-    }
-
-    private static String cityNameWithoutSuffix(String name) {
-        String trimmed = name.strip();
-        return trimmed.endsWith("市") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+        return standard;
     }
 
     private record SalesRuleDepartments(Long orderDepartment, String orderSource, DepartmentEvidence order, DepartmentEvidence paid) {
@@ -513,16 +503,15 @@ public class ConfiguredCommissionService {
         String paidSource() {
             if (!useOrderDepartmentAfterDeparture()) return "PAID_DATE_ASSIGNMENT";
             return switch (orderSource) {
-                case "VERIFIED_ROSTER_CITY", "ORDER_TIME_ASSIGNMENT" -> orderSource;
+                case "ORDER_TIME_ASSIGNMENT" -> orderSource;
                 default -> "ORDER_DEPARTMENT_AFTER_DEPARTURE";
             };
         }
     }
 
     private record HistoricalFallback(String reason, boolean useOrderDepartment) {
-        String message(boolean byPaymentOwner) {
+        String message() {
             String standard = useOrderDepartment ? "，按订单部门整单付清日有效规则取值"
-                    : byPaymentOwner ? "，按原销售人员整单付清日任职部门及有效规则取值"
                     : "，按整单付清日任职部门及有效规则取值，保留订单原销售归属";
             return "；历史订单补算：" + reason + standard;
         }
@@ -534,7 +523,7 @@ public class ConfiguredCommissionService {
             Set<String> released, List<PayrollCommissionDetailView> details, List<String> issues,
             Map<String, HistoricalFallback> historical, ExportEvidence evidence,
             Map<DepartmentDate, DepartmentEvidence> salesDepartments, MatchDiagnostic diagnostic,
-            RosterMatch rosterMatch, Map<DepartmentInstant, Long> orderTimeDepartments) {
+            Map<DepartmentInstant, Long> orderTimeDepartments) {
         if (released.contains(fact.lineId() + "|SALES")) return;
         int issueCount = issues.size();
         Long orderDepartment = fact.departmentId();
@@ -558,10 +547,6 @@ public class ConfiguredCommissionService {
                         ? orderMatch == null ? null : orderMatch.departmentId()
                         : departmentAt(tenant, fact.employeeCode(), fact.orderDate(), evidence);
             }
-        }
-        if (orderDepartment == null && rosterMatch != null && rosterMatch.departmentId() != null) {
-            orderDepartment = rosterMatch.departmentId();
-            orderSource = "VERIFIED_ROSTER_CITY";
         }
         var departments = new SalesRuleDepartments(orderDepartment, orderSource, orderMatch,
                 salesDepartments.get(new DepartmentDate(fact.employeeCode(), fact.fullyPaidDate())));
@@ -605,8 +590,6 @@ public class ConfiguredCommissionService {
             String orderIssue = orderDepartment == null ? "ORDER_DEPARTMENT_MISSING" : "ORDER_DATE_RULE_UNCONFIGURED";
             if (orderDepartment == null && orderMatch != null && orderMatch.beforeEntryDate())
                 orderIssue = "ORDER_BEFORE_HIRE";
-            if (orderDepartment == null && rosterMatch != null && rosterMatch.issueCode() != null)
-                orderIssue = rosterMatch.issueCode();
             diagnostic.issueCode = ruleFailure(issues, issueCount, orderIssue);
         }
         add(
@@ -771,15 +754,19 @@ public class ConfiguredCommissionService {
             issues.add(f.orderNo() + "：历史提成规则待配置");
             return;
         }
+        // 结清人个人提成在结清日已匹配唯一标准。城市总和切换月前的旧方案仍按原政策取值。
+        boolean closingSale = "SALES".equals(role) && diagnostic.payer != null;
         var policy = execution.definition().commission();
-        LocalDate standardDate =
-                "FULLY_PAID_DATE".equals(policy.standardDate()) ? f.fullyPaidDate() : f.orderDate();
+        LocalDate standardDate = closingSale || "FULLY_PAID_DATE".equals(policy.standardDate())
+                ? f.fullyPaidDate() : f.orderDate();
         if (standardDate == null) return;
         boolean departureFallback = false;
         int standardIssuesBefore = issues.size();
         String standardIssue = "RULE_DATE_UNMATCHED";
         PayrollSchemeVersionView standard;
-        if (rules != null && "RESOLVED".equals(execution.status())) {
+        if (closingSale) {
+            standard = execution;
+        } else if (rules != null && "RESOLVED".equals(execution.status())) {
             String policyOwner = execution.definition().employeeCodes().getFirst();
             boolean orderDay = standardDate.equals(f.orderDate());
             Long department;

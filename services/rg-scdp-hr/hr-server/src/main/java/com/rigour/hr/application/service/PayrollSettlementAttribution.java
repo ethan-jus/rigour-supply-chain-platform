@@ -61,6 +61,20 @@ public class PayrollSettlementAttribution {
         return evaluate(employee, month, rows, lockedSources);
     }
 
+    Map<String, Result> loadBatch(String tenant, YearMonth month, List<String> employees) {
+        if (employees.isEmpty()) return Map.of();
+        Map<String, List<OrderPayrollSettlementView>> rows;
+        try {
+            rows = source.payrollSettlementsBatch(tenant, employees, month.atDay(1), month.atEndOfMonth());
+            if (!rows.keySet().equals(Set.copyOf(employees)) || rows.values().stream().anyMatch(Objects::isNull))
+                throw new IllegalStateException("回款人整单付清来源未完整返回");
+        } catch (RuntimeException unavailable) {
+            log.warn("Payroll settlement batch unavailable for month {}", month, unavailable);
+            return employees.stream().collect(Collectors.toMap(code -> code, code -> unavailable()));
+        }
+        return calculateBatch(tenant, month, rows);
+    }
+
     Map<String, Result> calculateBatch(String tenant, YearMonth month,
             Map<String, List<OrderPayrollSettlementView>> rowsByEmployee) {
         // 有效结清事实必须按整单唯一归属。批量导出不能将异常的多人份额误当作各自业绩。
