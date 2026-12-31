@@ -13,6 +13,7 @@ class JdbcOrderWorkbenchStoreTest {
     JdbcTemplate jdbc;
     JdbcOrderWorkbenchStore store;
     OrderDataScope scopes;
+    java.time.Clock clock = java.time.Clock.fixed(Instant.parse("2026-12-31T15:59:59Z"), java.time.ZoneOffset.UTC);
     Instant from = Instant.parse("2026-10-31T16:00:00Z"), until = Instant.parse("2026-11-30T16:00:00Z");
     @BeforeEach void setup() {
         jdbc = spy(new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1")));
@@ -32,7 +33,7 @@ class JdbcOrderWorkbenchStoreTest {
         jdbc.execute("CREATE VIEW order_verified_payment_v AS SELECT p.*,payment_time allocation_effective_at,payment_time actual_cash_at FROM order_payment_record p WHERE deleted=0 AND payment_status_code IN ('RECEIVED','CHECKED')");
         new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
                 "db/migration/V93__confirmed_settlement_shares.sql")).execute(jdbc.getDataSource());
-        store = new JdbcOrderWorkbenchStore(jdbc, scopes);
+        store = new JdbcOrderWorkbenchStore(jdbc, scopes, clock);
         order(1,"tenant","self","allowed","SUBMITTED","2026-11-02T00:00:00Z",100,40);
         order(2,"tenant","self","allowed","COMPLETED","2026-10-02T00:00:00Z",200,60);
         order(3,"tenant","other","allowed","SUBMITTED","2026-11-02T00:00:00Z",999,999);
@@ -181,7 +182,7 @@ class JdbcOrderWorkbenchStoreTest {
                                 java.util.UUID.fromString("00000000-0000-0000-0000-000000000001"),"ORDER",mode.get(),all,all,all,false)),all,all));
         try {
             scopes = new OrderDataScope(iam,jdbc);
-            store = new JdbcOrderWorkbenchStore(jdbc,scopes);
+            store = new JdbcOrderWorkbenchStore(jdbc,scopes,clock);
             enableCache();
             // Real role policy, no frozen attribution rows; another region is still this employee's data.
             var summary = store.summary("tenant","self","order:read",from,until);
@@ -320,6 +321,29 @@ class JdbcOrderWorkbenchStoreTest {
         assertThat(store.summary("tenant","self","order:read",from,until).orderCount()).isZero();
         when(scopes.predicate(anyString(),eq("o."),isNull())).thenThrow(new com.rigour.shared.context.AuthorizationDeniedException("revoked"));
         assertThatThrownBy(() -> store.summary("tenant","self","order:read",from,until)).isInstanceOf(com.rigour.shared.context.AuthorizationDeniedException.class);
+    }
+    @Test void cumulativeCountsPreviewAndDetailsUseChinaMidnightAndRemainIndependentOfSelectedMonth() {
+        order(8,"tenant","self","allowed","SUBMITTED","2025-12-31T15:59:59Z",700,700);
+        order(9,"tenant","self","allowed","SUBMITTED","2025-12-31T16:00:00Z",30,30);
+        order(10,"tenant","self","allowed","SUBMITTED","2026-12-31T15:59:59Z",50,50);
+        order(11,"tenant","self","allowed","SUBMITTED","2026-12-31T16:00:00Z",800,800);
+        var summary = store.summary("tenant","self","order:read",from,until);
+        assertThat(summary.pendingPreview().orderId()).isEqualTo("10");
+        assertThat(summary.tradeAmount()).isEqualByComparingTo("100");
+        assertThat(summary.pendingAmount()).isEqualByComparingTo("180");
+        assertThat(summary.pendingCount()).isEqualTo(4);
+        assertThat(summary.outboundCount()).isEqualTo(4);
+        for (var kind : List.of("unpaid","outbound")) {
+            var rows = store.details("tenant","self","order:read",kind,from,until,0,20);
+            assertThat(rows.total()).isEqualTo(4);
+            assertThat(rows.items()).extracting(r -> r.orderId()).containsExactly("10","1","2","9");
+        }
+        jdbc.execute("ALTER TABLE order_sales_order ADD customer_id BIGINT");
+        jdbc.execute("ALTER TABLE order_sales_order ADD store_id BIGINT");
+        jdbc.update("UPDATE order_sales_order SET customer_id=CASE WHEN id IN (1,8,11) THEN 1 ELSE id END");
+        assertThat(store.customerOrders("tenant","self","C1",0,20).total()).isOne();
+        assertThat(store.customers("tenant","self","COOPERATED",from,until,"",0,20).total()).isEqualTo(4);
+        assertThat(store.customers("tenant","self","NEW",from,until,"",0,20).total()).isOne();
     }
     @Test void performanceAggregateExecutesOneCteAndKeepsUnknownAmountAcrossCacheSerialization() {
         enableCache(); receipt(1,1,"2026-11-02T00:00:00Z",100,"CHECKED");

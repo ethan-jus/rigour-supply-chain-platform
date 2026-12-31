@@ -2,7 +2,9 @@ package com.rigour.order.infrastructure.persistence.repository;
 
 import com.rigour.order.api.v1.OrderWorkbenchApi.*;
 import com.rigour.order.application.port.out.OrderWorkbenchStore;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.sql.Timestamp;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -16,8 +18,9 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     private com.rigour.shared.cache.QueryCache queryCache = com.rigour.shared.cache.QueryCache.disabled();
     private final JdbcTemplate jdbc;
     private final OrderDataScope scopes;
-    public JdbcOrderWorkbenchStore(JdbcTemplate jdbc, OrderDataScope scopes) {
-        this.jdbc = jdbc; this.scopes = scopes;
+    private final Clock clock;
+    public JdbcOrderWorkbenchStore(JdbcTemplate jdbc, OrderDataScope scopes, Clock clock) {
+        this.jdbc = jdbc; this.scopes = scopes; this.clock = clock;
     }
     @Override public void requireSelf(String employee, String action) {
         var policy = scopes.policy(action);
@@ -28,14 +31,16 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     public Summary summary(String tenant, String employee, String action, Instant from, Instant until) {
         // Current authorization must be resolved even for a warm cache.
         var scope = scopes.predicate(action, "o.", null);
-        return queryCache.read(tenant, "workbench-summary", List.of(employee, action, scope, from, until), 10,
+        var cutoff = WorkbenchHistory.at(clock).untilExclusive();
+        return queryCache.read(tenant, "workbench-summary", List.of(employee, action, scope, from, until, cutoff), 10,
                 new tools.jackson.core.type.TypeReference<Summary>() {},
-                () -> loadSummary(tenant, employee, scope, from, until));
+                () -> loadSummary(tenant, employee, scope, from, until, cutoff));
     }
-    private Summary loadSummary(String tenant, String employee, OrderDataScope.Predicate scope, Instant from, Instant until) {
+    private Summary loadSummary(String tenant, String employee, OrderDataScope.Predicate scope, Instant from, Instant until, Instant cutoff) {
+        // 待回款和待出库仍跨月累计，只排除项目启动前及未来订单。预览、数量、金额和明细同口径。
         String where = " FROM order_sales_order o WHERE o.tenant_id=? AND o.owner_employee_code=? AND o.deleted=0"
-                + " AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND " + scope.sql();
-        List<Object> scopeArgs = new ArrayList<>(List.of(tenant, employee));
+                + " AND o.order_date>=? AND o.order_date<? AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND " + scope.sql();
+        List<Object> scopeArgs = new ArrayList<>(List.of(tenant, employee, Timestamp.from(WorkbenchHistory.START), Timestamp.from(cutoff)));
         scopeArgs.addAll(scope.args());
         List<Object> args = new ArrayList<>(List.of(Timestamp.from(from), Timestamp.from(until), Timestamp.from(from), Timestamp.from(until)));
         args.addAll(scopeArgs);
@@ -80,11 +85,12 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
         args.addAll(scope.args());
         if (receipt) where += " AND p.payment_owner_evidence IS NOT NULL AND p.deleted=0 AND p.payment_status_code IN ('RECEIVED','CHECKED')";
         String time = receipt ? "p.actual_cash_at" : "o.order_date";
-        if (receipt || "orders".equals(kind)) {
-            where += " AND " + time + ">=? AND " + time + "<?";
-            args.add(Timestamp.from(from)); args.add(Timestamp.from(until));
-        } else if ("unpaid".equals(kind)) where += " AND o.unpaid_amount>0";
-        else where += " AND o.outbound_status_code IN ('PENDING','PARTIAL_OUT')";
+        boolean cumulative = "unpaid".equals(kind) || "outbound".equals(kind);
+        where += " AND " + time + ">=? AND " + time + "<?";
+        args.add(Timestamp.from(cumulative ? WorkbenchHistory.START : from));
+        args.add(Timestamp.from(cumulative ? WorkbenchHistory.at(clock).untilExclusive() : until));
+        if ("unpaid".equals(kind)) where += " AND o.unpaid_amount>0";
+        if ("outbound".equals(kind)) where += " AND o.outbound_status_code IN ('PENDING','PARTIAL_OUT')";
         String amount = receipt ? "p.paid_amount" : "unpaid".equals(kind) ? "o.unpaid_amount" : "o.payable_amount";
         var total = jdbc.queryForObject("SELECT COUNT(*) n,COALESCE(SUM(" + amount + "),0) amount" + table + where,
                 (rs, n) -> new Page(rs.getLong("n"), rs.getBigDecimal("amount"), List.of()), args.toArray());
@@ -135,28 +141,30 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     private static final String CUSTOMER_KEY = "CASE WHEN o.customer_id IS NOT NULL THEN CONCAT('C',o.customer_id) ELSE CONCAT('S',o.store_id) END";
     private record CustomerQuery(String sql, List<Object> args) {}
     /** 公司首单仅用于分类；返回值与金额始终限制在当前动作的角色数据范围内。 */
-    private CustomerQuery customerQuery(String tenant, String employee, OrderDataScope.Predicate scope, Instant from, Instant until) {
+    private CustomerQuery customerQuery(String tenant, String employee, OrderDataScope.Predicate scope, Instant from, Instant until, Instant cutoff) {
         String sql = "WITH history AS (SELECT o.*, " + CUSTOMER_KEY + " customer_key,"
                 + " MIN(o.order_date) OVER(PARTITION BY " + CUSTOMER_KEY + ") first_at,"
                 + " ROW_NUMBER() OVER(PARTITION BY " + CUSTOMER_KEY + " ORDER BY o.order_date,o.id) company_sequence"
                 + " FROM order_sales_order o WHERE o.tenant_id=? AND o.deleted=0"
-                + " AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND o.order_date IS NOT NULL"
+                + " AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND o.order_date>=? AND o.order_date<?"
                 + " AND (o.customer_id IS NOT NULL OR o.store_id IS NOT NULL)),"
                 + " customers AS (SELECT o.customer_key,MAX(o.customer_name_snapshot) name,COUNT(*) order_count,"
                 + " MAX(o.order_date) last_order_at,MIN(o.first_at) first_at,"
                 + " SUM(CASE WHEN o.order_date>=? AND o.order_date<? THEN 1 ELSE 0 END) period_orders,"
                 + " MAX(CASE WHEN o.company_sequence=1 AND o.order_date>=? AND o.order_date<? THEN 1 ELSE 0 END) newly"
                 + " FROM history o WHERE o.owner_employee_code=? AND " + scope.sql() + " GROUP BY o.customer_key) ";
-        var args = new ArrayList<Object>(List.of(tenant,Timestamp.from(from),Timestamp.from(until),Timestamp.from(from),Timestamp.from(until),employee));
+        var args = new ArrayList<Object>(List.of(tenant,Timestamp.from(WorkbenchHistory.START),Timestamp.from(cutoff),
+                Timestamp.from(from),Timestamp.from(until),Timestamp.from(from),Timestamp.from(until),employee));
         args.addAll(scope.args());
         return new CustomerQuery(sql,args);
     }
     @Override @Transactional(readOnly = true)
     public CustomerSummary customerSummary(String tenant, String employee, Instant from, Instant until) {
         var scope = scopes.predicate("order:read", "o.", null);
-        return queryCache.read(tenant,"workbench-customers",List.of(employee,scope,from,until),10,
+        var cutoff = WorkbenchHistory.at(clock).untilExclusive();
+        return queryCache.read(tenant,"workbench-customers",List.of(employee,scope,from,until,cutoff),10,
                 new tools.jackson.core.type.TypeReference<CustomerSummary>() {}, () -> {
-            var query = customerQuery(tenant,employee,scope,from,until);
+            var query = customerQuery(tenant,employee,scope,from,until,cutoff);
             var args = new ArrayList<>(query.args()); args.add(Timestamp.from(from));
             return jdbc.queryForObject(query.sql() + "SELECT COUNT(*) cooperated,"
                     + " COALESCE(SUM(CASE WHEN period_orders>0 THEN 1 ELSE 0 END),0) purchasing,"
@@ -168,7 +176,7 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
     @Override @Transactional(readOnly = true)
     public Customers customers(String tenant, String employee, String kind, Instant from, Instant until, String keyword, int begin, int step) {
         var scope = scopes.predicate("order:read", "o.", null);
-        var query = customerQuery(tenant,employee,scope,from,until);
+        var query = customerQuery(tenant,employee,scope,from,until,WorkbenchHistory.at(clock).untilExclusive());
         var args = new ArrayList<>(query.args());
         String where = " WHERE " + switch(kind) {
             case "PURCHASING" -> "period_orders>0";
@@ -192,7 +200,10 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
         // 区分客户与尚未关联订货客户的统一门店，绝不靠名称拼接历史身份。
         String identity = customerKey.startsWith("C") ? "o.customer_id=?" : "o.customer_id IS NULL AND o.store_id=?";
         String where = " FROM order_sales_order o WHERE o.tenant_id=? AND o.owner_employee_code=? AND " + identity
-                + " AND o.deleted=0 AND o.order_status_code IN ('SUBMITTED','COMPLETED') AND " + scope.sql();
+                + " AND o.deleted=0 AND o.order_status_code IN ('SUBMITTED','COMPLETED')"
+                + " AND o.order_date>=? AND o.order_date<? AND " + scope.sql();
+        args.add(Timestamp.from(WorkbenchHistory.START));
+        args.add(Timestamp.from(WorkbenchHistory.at(clock).untilExclusive()));
         args.addAll(scope.args());
         var total = jdbc.queryForObject("SELECT COUNT(*) n,COALESCE(SUM(o.payable_amount),0) amount"+where,
                 (r,n) -> new Page(r.getLong("n"),r.getBigDecimal("amount"),List.of()),args.toArray());

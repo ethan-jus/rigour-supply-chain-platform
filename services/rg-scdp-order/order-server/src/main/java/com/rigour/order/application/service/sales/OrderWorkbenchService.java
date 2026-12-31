@@ -6,6 +6,7 @@ import com.rigour.order.application.port.out.EmployeeBusinessTargetClient;
 import com.rigour.shared.context.*;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.Set;
@@ -14,10 +15,10 @@ import org.springframework.stereotype.Service;
 @Service
 public final class OrderWorkbenchService {
     private final OrderWorkbenchStore store;
-    private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
+    private final Clock clock;
     private final EmployeeBusinessTargetClient targets;
-    public OrderWorkbenchService(OrderWorkbenchStore store, EmployeeBusinessTargetClient targets) {
-        this.store = store; this.targets = targets;
+    public OrderWorkbenchService(OrderWorkbenchStore store, EmployeeBusinessTargetClient targets, Clock clock) {
+        this.store = store; this.targets = targets; this.clock = clock;
     }
 
     public Performance performance(String employee, LocalDate from, LocalDate to) {
@@ -41,15 +42,15 @@ public final class OrderWorkbenchService {
                 summary.pendingCount(), summary.outboundCount(), summary.pendingPreview(), target.salesTargetAmount());
     }
 
-    private static Instant start(LocalDate date) { return date.atStartOfDay(BUSINESS_ZONE).toInstant(); }
+    private static Instant start(LocalDate date) { return date.atStartOfDay(WorkbenchHistory.ZONE).toInstant(); }
 
-    private static String validate(String employee, String kind, LocalDate from, LocalDate to, int begin, int step) {
+    private String validate(String employee, String kind, LocalDate from, LocalDate to, int begin, int step) {
         var caller = AuthorizationContext.requireCurrent();
         if (caller.tenantId() == null) throw new AuthorizationDeniedException("tenant-caller");
         String action = ("receipts".equals(kind) || "performance".equals(kind)) ? "order:payment:read" : "order:read";
         AuthorizationContext.requirePermission(action);
+        WorkbenchHistory.at(clock).requireRange(from, to);
         if (employee == null || employee.isBlank() || employee.length() > 80
-                || from == null || to == null || from.isAfter(to)
                 || ChronoUnit.DAYS.between(from, to) > 366
                 || kind == null || !Set.of("orders", "unpaid", "outbound", "receipts", "performance").contains(kind)
                 || begin < 0 || step < 1 || step > 100) {
@@ -63,8 +64,7 @@ public final class OrderWorkbenchService {
         var caller = AuthorizationContext.requireCurrent();
         if ("performance".equals(kind)) store.requireSelf(employee.trim(), action);
         return store.details(caller.tenantId().toString(), employee.trim(), action, kind,
-                from.atStartOfDay(BUSINESS_ZONE).toInstant(),
-                to.plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant(), begin, step);
+                start(from), start(to.plusDays(1)), begin, step);
     }
     public CustomerSummary customerSummary(String employee, LocalDate from, LocalDate to) {
         validate(employee, "orders", from, to, 0, 1);

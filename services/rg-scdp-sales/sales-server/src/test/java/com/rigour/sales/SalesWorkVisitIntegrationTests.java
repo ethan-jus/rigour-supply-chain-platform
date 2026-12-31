@@ -1729,9 +1729,14 @@ class SalesWorkVisitIntegrationTests {
         assertThat(attendanceService.unfinishedVisits(cancelled.workDayId())).isEmpty();
         assertThat(analysisRows.list(tenantId, capture)).extracting(row -> row.status()).containsExactly("CANCELLED");
         assertThat(recordingService.recordings(capture).clipCount()).isOne();
-        var summary=visitService.activitySummary(java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1));
+        var today = LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        assertThatThrownBy(() -> visitService.activitySummary(today, today.plusDays(1)))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("2026年1月1日");
+        assertThatThrownBy(() -> visitService.activityVisits(LocalDate.of(2025,12,31), today, "all", 1, 20))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("2026年1月1日");
+        var summary=visitService.activitySummary(today.minusDays(1),today);
         assertThat(summary.totalVisitCount()).isZero();assertThat(summary.completedVisitCount()).isZero();
-        var cancelledActions=attendanceService.track(java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))).cancelledVisits();
+        var cancelledActions=attendanceService.track(today).cancelledVisits();
         assertThat(cancelledActions).singleElement().satisfies(stop -> {
             assertThat(stop.visitId()).isEqualTo(capture);
             assertThat(stop.actions()).extracting(a->a.type()).containsExactlyInAnyOrder("CHECK_IN","CANCEL");

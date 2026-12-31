@@ -36,6 +36,7 @@ import com.rigour.shared.context.CallerIdentity;
 import com.rigour.shared.context.RequestContext;
 import com.rigour.shared.core.api.ErrorCode;
 import com.rigour.shared.core.exception.BusinessException;
+import com.rigour.shared.core.time.WorkbenchHistory;
 import com.rigour.shared.outbox.OutboxMessage;
 import com.rigour.shared.outbox.OutboxStore;
 import java.math.BigDecimal;
@@ -545,8 +546,8 @@ public class SalesWorkVisitService {
     public VisitPageView activityVisits(LocalDate from, LocalDate to, String kind, int page, int pageSize) {
         CallerIdentity caller = requireCaller("sales:visit:own:read");
         validatePage(page, pageSize);
-        if (from == null || to == null || from.isAfter(to)
-                || java.time.temporal.ChronoUnit.DAYS.between(from, to) > 366
+        WorkbenchHistory.at(clock).requireRange(from, to);
+        if (java.time.temporal.ChronoUnit.DAYS.between(from, to) > 366
                 || !java.util.Set.of("all", "effective", "first").contains(kind)) {
             throw targetInvalid("日期范围或拜访筛选无效");
         }
@@ -564,9 +565,7 @@ public class SalesWorkVisitService {
 
     public VisitActivitySummaryView activitySummary(LocalDate from, LocalDate to) {
         CallerIdentity caller = requireCaller("sales:visit:own:read");
-        if (from == null || to == null || from.isAfter(to)) {
-            throw targetInvalid("日期范围无效");
-        }
+        WorkbenchHistory.at(clock).requireRange(from, to);
         if (java.time.temporal.ChronoUnit.DAYS.between(from, to) > 366) {
             throw targetInvalid("日期范围不能超过366天");
         }

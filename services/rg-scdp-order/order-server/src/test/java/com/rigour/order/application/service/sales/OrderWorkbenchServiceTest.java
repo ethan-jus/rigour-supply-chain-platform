@@ -11,7 +11,8 @@ import static org.mockito.Mockito.*;
 class OrderWorkbenchServiceTest {
     OrderWorkbenchStore store = mock(OrderWorkbenchStore.class);
     com.rigour.order.application.port.out.EmployeeBusinessTargetClient targets = mock(com.rigour.order.application.port.out.EmployeeBusinessTargetClient.class);
-    OrderWorkbenchService service = new OrderWorkbenchService(store, targets);
+    Clock clock = Clock.fixed(Instant.parse("2026-11-29T16:00:00Z"), ZoneOffset.UTC);
+    OrderWorkbenchService service = new OrderWorkbenchService(store, targets, clock);
     UUID tenant = UUID.randomUUID();
     LocalDate from = LocalDate.of(2026,11,1), to = LocalDate.of(2026,11,30);
     void caller(String... permissions) {
@@ -22,6 +23,20 @@ class OrderWorkbenchServiceTest {
         return new com.rigour.order.application.port.out.EmployeeBusinessTargetClient.Targets(new java.math.BigDecimal(sales), new java.math.BigDecimal(receipts));
     }
     @AfterEach void clear() { TestAuthorizationContext.clear(); }
+    @Test void blocksOutsideHistoryBeforeQueryingOrdersTargetsOrCustomerCohorts() {
+        caller("order:read", "order:payment:read");
+        var bad = com.rigour.shared.core.exception.BusinessException.class;
+        var early = LocalDate.of(2025,12,31);
+        assertThatThrownBy(() -> service.summary("self",early,to)).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.performance("self",from,to.plusDays(1))).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.details("self","orders",early,to,0,20)).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.customerSummary("self",from,to.plusDays(1))).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.customers("self","NEW",early,to,"",0,20)).isInstanceOf(bad);
+        verifyNoInteractions(store,targets);
+        service.details("self","orders",LocalDate.of(2026,1,1),to,0,20);
+        verify(store).details(tenant.toString(),"self","order:read","orders",
+                Instant.parse("2025-12-31T16:00:00Z"),Instant.parse("2026-11-30T16:00:00Z"),0,20);
+    }
     @Test void receiptRequiresReceiptPermissionAndDateWindowIsChinaHalfOpen() {
         caller("order:read");
         assertThatThrownBy(() -> service.details("self","receipts",from,to,0,20)).isInstanceOf(AuthorizationDeniedException.class);

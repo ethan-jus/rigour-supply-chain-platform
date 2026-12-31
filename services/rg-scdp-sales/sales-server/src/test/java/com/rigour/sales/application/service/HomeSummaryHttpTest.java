@@ -31,7 +31,8 @@ class HomeSummaryHttpTest {
     private final LocalDate date = LocalDate.of(2026, 12, 31);
     private final SalesWorkContextService context = mock(SalesWorkContextService.class);
     private final CrmStoreVisitClient crm = mock(CrmStoreVisitClient.class);
-    private final SalesVisitWorkbenchService visits = new SalesVisitWorkbenchService(crm);
+    private final Clock clock = Clock.fixed(java.time.Instant.parse("2026-12-30T16:00:00Z"), java.time.ZoneOffset.UTC);
+    private final SalesVisitWorkbenchService visits = new SalesVisitWorkbenchService(crm, clock);
 
     private void authorize(String... permissions) {
         TestAuthorizationContext.set(new CallerIdentity("TENANT", user, tenant, user, null, UUID.randomUUID(),
@@ -41,7 +42,19 @@ class HomeSummaryHttpTest {
     @AfterEach void clear() { TestAuthorizationContext.clear(); }
 
     private SalesWorkVisitPlanService plans(SalesWorkVisitPlanRepository repository) {
-        return new SalesWorkVisitPlanService(repository, null, context, null, Clock.systemUTC(), null);
+        return new SalesWorkVisitPlanService(repository, null, context, null, clock, null);
+    }
+
+    @Test void invalidHistoryDoesNotReachCrmAndTodayMeansTheBusinessDayInChina() {
+        authorize("sales:visit:own:read");
+        var bad = com.rigour.shared.core.exception.BusinessException.class;
+        assertThatThrownBy(() -> visits.overview(LocalDate.of(2025,12,31), date)).isInstanceOf(bad);
+        assertThatThrownBy(() -> visits.overview(date, date.plusDays(1))).isInstanceOf(bad);
+        assertThatThrownBy(() -> visits.visits(date, date.minusDays(1), "all","ALL",null,1,20)).isInstanceOf(bad);
+        assertThatThrownBy(() -> visits.visits(date, date.plusDays(1), "all","ALL",null,1,20)).isInstanceOf(bad);
+        verifyNoInteractions(crm);
+        visits.overview(LocalDate.of(2026, 1, 1), date);
+        verify(crm).ownVisitOverview(LocalDate.of(2026, 1, 1), date);
     }
 
     @Test void distinctReadPermissionsAreCheckedBeforeResolvingOrFetchingAnything() {
