@@ -351,7 +351,7 @@ class CrmApplicationTests {
                                  WHERE table_schema = DATABASE() AND table_name LIKE 'crm\\_%'
                                 """,
                                 Integer.class))
-                .isEqualTo(107);
+                .isEqualTo(108);
         assertThat(
                         jdbcTemplate.queryForList(
                                 """
@@ -385,6 +385,7 @@ class CrmApplicationTests {
                         "crm_wecom_identity",
                         "crm_wecom_sync",
                         "crm_wecom_relation",
+                        "crm_wecom_store_request",
                         "crm_wecom_link_change",
                         "crm_store_business_progress",
                         "crm_address",

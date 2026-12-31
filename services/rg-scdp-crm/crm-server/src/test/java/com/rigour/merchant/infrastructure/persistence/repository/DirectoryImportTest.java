@@ -60,7 +60,8 @@ class DirectoryImportTest {
         assertThat(person.official().addWay()).isOne();
         assertThat(person.official().remark()).isEqualTo(result.items().getFirst().myNoteSummary());
         assertThat(person.relations()).isEmpty();
-        assertThat(JSON.writeValueAsString(person)).doesNotContain("externalUserId","avatar","userid","displayId");
+        assertThat(person.official().avatarUrl()).isEqualTo("https://wx.qlogo.cn/img/0");
+        assertThat(JSON.writeValueAsString(person)).doesNotContain("externalUserId","userid","displayId","identityKey","externalUserid");
         var limited=new Access(me,me,Map.of("identity",me,"status",me,"person",me));
         var remark=new Query("MINE","手机","PENDING","SALES",null,null,null,null,20);
         assertThat(reader.read(personal,remark,null,null,now*1000).total()).isOne();

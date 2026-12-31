@@ -20,7 +20,9 @@ public final class WecomModels {
         }
     }
     public record Official(String employeeName,String department,Instant addedAt,Integer addWay,String remark,
-                           List<String> tags,String state) {
+                           List<String> tags,String state,
+                           @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                           String avatarUrl) {
         @Override public String toString(){return "[personal WeCom follow]";}
     }
     public record Person(String id,String contactId,String name,boolean linked,List<Store> stores,

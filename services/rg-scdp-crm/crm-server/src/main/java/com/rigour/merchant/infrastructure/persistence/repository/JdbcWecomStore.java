@@ -146,7 +146,8 @@ public class JdbcWecomStore implements WecomStore {
             var person=person(s,row.identityId(),true,true);
             if(("LINKED".equals(search.filter()) && !person.linked()) || ("PENDING".equals(search.filter()) && person.linked()))
                 throw new StateConflictException("关联状态已更新，请刷新");
-            var official=new Official(match.employeeName(),match.team(),added,match.addWay(),match.remarkSummary(),match.tags(),"ACTIVE");
+            var official=new Official(match.employeeName(),match.team(),added,match.addWay(),match.remarkSummary(),
+                    match.tags(),"ACTIVE",DirectoryImport.directoryAvatar(row.profile().avatarUrl()));
             out.add(new Person(row.identityId(),person.contactId(),row.profile().nickname(),person.linked(),
                     person.stores(),List.of(),added.atZone(WorkbenchHistory.ZONE).toLocalDate(),official));
         }
