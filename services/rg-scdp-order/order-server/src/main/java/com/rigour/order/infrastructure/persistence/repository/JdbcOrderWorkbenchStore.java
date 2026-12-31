@@ -94,6 +94,7 @@ public class JdbcOrderWorkbenchStore implements OrderWorkbenchStore {
         String amount = receipt ? "p.paid_amount" : "unpaid".equals(kind) ? "o.unpaid_amount" : "o.payable_amount";
         var total = jdbc.queryForObject("SELECT COUNT(*) n,COALESCE(SUM(" + amount + "),0) amount" + table + where,
                 (rs, n) -> new Page(rs.getLong("n"), rs.getBigDecimal("amount"), List.of()), args.toArray());
+        if (step == 0 || total.total() == 0) return total;
         String id = receipt ? "p.id" : "o.id";
         String number = receipt ? "p.payment_no" : "o.order_no";
         String status = receipt ? "p.payment_status_code" : "outbound".equals(kind) ? "o.outbound_status_code" : "o.payment_status_code";

@@ -45,6 +45,29 @@ class OrderWorkbenchServiceTest {
         verify(store).details(tenant.toString(),"self","order:payment:read","receipts",
                 Instant.parse("2026-10-31T16:00:00Z"),Instant.parse("2026-11-30T16:00:00Z"),0,20);
     }
+    @Test void cashSummaryIsOwnerOnlyAndDoesNotReadHrTargetsOrCustomerRows() {
+        caller("order:read");
+        assertThatThrownBy(() -> service.details("self","receipts",from,to,0,1,true))
+                .isInstanceOf(AuthorizationDeniedException.class);
+        caller("order:read","order:payment:read");
+        var bad=com.rigour.shared.core.exception.BusinessException.class;
+        assertThatThrownBy(() -> service.details("self","receipts",from,to,0,0,true)).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.details("self","receipts",from,to,1,1,true)).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.details("self","orders",from,to,0,1,true)).isInstanceOf(bad);
+        assertThatThrownBy(() -> service.details("self","receipts",from,to.plusDays(1),0,1,true)).isInstanceOf(bad);
+        verifyNoInteractions(store,targets);
+        doThrow(new AuthorizationDeniedException("self")).when(store).requireSelf("other","order:payment:read");
+        for (boolean compact : new boolean[]{true,false}) {
+            assertThatThrownBy(() -> service.details("other","receipts",from,to,0,1,compact))
+                    .isInstanceOf(AuthorizationDeniedException.class);
+        }
+        verify(store, never()).details(anyString(),anyString(),anyString(),anyString(),any(),any(),anyInt(),anyInt());
+        service.details(" self ","receipts",from,to,0,1,true);
+        verify(store).requireSelf("self","order:payment:read");
+        verify(store).details(tenant.toString(),"self","order:payment:read","receipts",
+                Instant.parse("2026-10-31T16:00:00Z"),Instant.parse("2026-11-30T16:00:00Z"),0,0);
+        verifyNoInteractions(targets);
+    }
     @Test void badRangeAndPagingCannotReachStore() {
         caller("order:read");
         assertThatThrownBy(() -> service.details("self","orders",to,from,0,20)).isInstanceOf(com.rigour.shared.core.exception.BusinessException.class);

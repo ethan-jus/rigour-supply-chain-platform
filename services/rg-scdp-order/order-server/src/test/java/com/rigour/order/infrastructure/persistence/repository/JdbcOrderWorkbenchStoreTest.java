@@ -69,7 +69,7 @@ class JdbcOrderWorkbenchStoreTest {
         assertThat(next.items()).extracting(r -> r.orderId()).containsExactly("2");
         assertThat(store.details("tenant","self","order:read","outbound",from,until,0,20).total()).isEqualTo(2);
     }
-    @Test void receiptUsesPaymentDateAndOrderOwnerIncludingOldOrdersButOnlyConfirmedReceipts() {
+    @Test void receiptSummaryAndDetailsUseCashDateAndCollectorIncludingOldOrdersButOnlyConfirmedReceipts() {
         receipt(1,2,"2026-10-31T16:00:00Z",30,"RECEIVED");
         receipt(2,1,"2026-11-30T15:59:59Z",40,"CHECKED");
         receipt(3,1,"2026-11-30T16:00:00Z",900,"RECEIVED");
@@ -78,6 +78,10 @@ class JdbcOrderWorkbenchStoreTest {
         receipt(6,1,"2026-11-02T00:00:00Z",900,"PENDING");
         var page = store.details("tenant","self","order:payment:read","receipts",from,until,0,20);
         assertThat(page.total()).isEqualTo(2); assertThat(page.amount()).isEqualByComparingTo("70");
+        var card = store.details("tenant","self","order:payment:read","receipts",from,until,0,0);
+        assertThat(card.total()).isEqualTo(page.total());
+        assertThat(card.amount()).isEqualByComparingTo(page.amount());
+        assertThat(card.items()).isEmpty();
     }
     @Test void pendingCashIsVisibleButOnlyConfirmedCashCanSettleAPaidOrder() {
         order(21,"tenant","self","allowed","COMPLETED","2026-09-01T00:00:00Z",222,222);

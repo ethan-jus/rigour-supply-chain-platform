@@ -29,7 +29,8 @@ public interface OrderWorkbenchApi {
     ApiResponse<Page> details(@RequestParam String ownerEmployeeCode,
             @RequestParam String kind, @RequestParam LocalDate from, @RequestParam LocalDate to,
             @RequestParam(defaultValue = "0") int begin,
-            @RequestParam(defaultValue = "20") int step);
+            @RequestParam(defaultValue = "20") int step,
+            @RequestParam(defaultValue = "false") boolean summaryOnly);
     record CustomerSummary(long purchasing, long newCooperation, long returning, long cooperated) {}
     record CustomerRow(String key, String name, long orderCount, Instant lastOrderAt) {}
     record Customers(long total, List<CustomerRow> items) {}

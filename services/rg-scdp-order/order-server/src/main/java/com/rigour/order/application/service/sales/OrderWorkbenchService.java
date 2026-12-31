@@ -60,11 +60,18 @@ public final class OrderWorkbenchService {
     }
 
     public Page details(String employee, String kind, LocalDate from, LocalDate to, int begin, int step) {
+        return details(employee,kind,from,to,begin,step,false);
+    }
+    public Page details(String employee, String kind, LocalDate from, LocalDate to, int begin, int step, boolean summaryOnly) {
         var action = validate(employee, kind, from, to, begin, step);
+        if (summaryOnly && (!"receipts".equals(kind) || begin != 0)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "实际到账汇总只支持从首条查询回款记录", java.util.List.of());
+        }
         var caller = AuthorizationContext.requireCurrent();
-        if ("performance".equals(kind)) store.requireSelf(employee.trim(), action);
+        if ("performance".equals(kind) || "receipts".equals(kind)) store.requireSelf(employee.trim(), action);
+        // A zero limit is internal only. Both paths use the same authorized payment rows and cash dates.
         return store.details(caller.tenantId().toString(), employee.trim(), action, kind,
-                start(from), start(to.plusDays(1)), begin, step);
+                start(from), start(to.plusDays(1)), begin, summaryOnly ? 0 : step);
     }
     public CustomerSummary customerSummary(String employee, LocalDate from, LocalDate to) {
         validate(employee, "orders", from, to, 0, 1);

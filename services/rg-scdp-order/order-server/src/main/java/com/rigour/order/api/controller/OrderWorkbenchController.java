@@ -17,8 +17,8 @@ public final class OrderWorkbenchController implements OrderWorkbenchApi {
         return ApiResponse.success(service.summary(ownerEmployeeCode, from, to));
     }
     @Override public ApiResponse<Page> details(String ownerEmployeeCode, String kind,
-            LocalDate from, LocalDate to, int begin, int step) {
-        return ApiResponse.success(service.details(ownerEmployeeCode, kind, from, to, begin, step));
+            LocalDate from, LocalDate to, int begin, int step, boolean summaryOnly) {
+        return ApiResponse.success(service.details(ownerEmployeeCode, kind, from, to, begin, step, summaryOnly));
     }
     @Override public ApiResponse<CustomerSummary> customerSummary(String ownerEmployeeCode, LocalDate from, LocalDate to) {
         return ApiResponse.success(service.customerSummary(ownerEmployeeCode, from, to));
