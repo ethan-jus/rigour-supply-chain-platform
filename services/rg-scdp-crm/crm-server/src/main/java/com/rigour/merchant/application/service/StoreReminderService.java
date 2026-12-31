@@ -20,7 +20,7 @@ import org.springframework.stereotype.Service;
 public class StoreReminderService {
     private static final String READ = "crm:pool:private-read";
     private static final String WRITE = "crm:store:visit-write";
-    private static final Set<String> KINDS = Set.of(FIRST, NO_ORDER, REVISIT, EXPIRING, HISTORY);
+    private static final Set<String> KINDS = Set.of(FIRST, OVERDUE, NO_ORDER, REVISIT, EXPIRING, HISTORY);
     private final StorePoolService pools;
     private final StorePoolStore policies;
     private final StoreReminderStore store;

@@ -75,6 +75,35 @@ class JdbcStoreReminderStoreTest {
         return f.inTx(()->repo.recordContact(read,write,RULES,()->T,id,c));
     }
 
+    @Test void overdueDrillDownCountsOnlyDueClaimsAcrossPagesWithoutOpeningRemoteWrites(){
+        String oldest=claim("逾期较久","330105","2",T.minus(28,HOURS));
+        String due=claim("刚满二十四小时","330105","2",T.minus(24,HOURS));
+        claim("还差一微秒","330105","2",T.minus(24,HOURS).plus(1,MICROS));
+        claim("他人逾期","330105","3",T.minus(35,HOURS));
+        sold("回访逾期");
+        assertThat(summary(T).firstVisit()).isEqualTo(3);
+        assertThat(summary(T).overdue()).isEqualTo(2);
+        assertThat(page(FIRST).items().stream().filter(Item::overdue).map(Item::id))
+                .containsExactly(oldest,due);
+        assertThat(repo.page(read,null,RULES,T.minus(1,MICROS),OVERDUE,null,10).total()).isOne();
+        var first=repo.page(read,write,RULES,T,OVERDUE,null,1);
+        assertThat(first.kind()).isEqualTo(OVERDUE);
+        assertThat(first.total()).isEqualTo(summary(T).overdue());
+        assertThat(first.nextCursor()).startsWith("OVERDUE-");
+        var row=first.items().getFirst();
+        assertThat(row.id()).isEqualTo(oldest);
+        assertThat(row.kind()).isEqualTo(OVERDUE);
+        assertThat(row.overdue()).isTrue();
+        assertThat(row.canRecord()).isFalse();
+        var next=repo.page(read,null,RULES,T,OVERDUE,new Cursor(row.dueAt(),Long.parseLong(oldest)),1);
+        assertThat(next.items()).extracting(Item::id).containsExactly(due);
+        assertThat(next.total()).isEqualTo(2);
+        assertThat(next.nextCursor()).isNull();
+        visit(oldest,T.minus(1,HOURS));
+        assertThat(page(OVERDUE).items()).extracting(Item::id).containsExactly(due);
+        assertThat(summary(T).overdue()).isOne();
+    }
+
     @Test void firstStartsAtClaimOnlyRealCurrentOwnerVisitCounts(){
         var id=claim("待首访","330105","2",T.minus(24,HOURS));
         assertThat(summary(T.minus(1,MICROS)).firstVisit()).isOne();

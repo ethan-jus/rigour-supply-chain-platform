@@ -75,7 +75,11 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
     private static Instant later(Instant a, Instant b) {
         return a == null || (b != null && b.isAfter(a)) ? b : a;
     }
-    private record Due(String kind, Instant base, Instant date) {}
+    private record Due(String kind, Instant base, Instant date) {
+        boolean overdue(Instant now) {
+            return FIRST.equals(kind) && !now.isBefore(date);
+        }
+    }
     private static Due classify(ResultSet r, Rules rules, Instant now) throws SQLException {
         var visit = time(r, "visit_at");
         var start = time(r, "started_at");
@@ -146,11 +150,11 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
         scan(read, null, now, rules, false, null, (r, due) -> {
             if (due == null) return;
             counts.merge(due.kind(), 1L, Long::sum);
-            if (FIRST.equals(due.kind()) && !now.isBefore(due.date())) counts.merge("OVERDUE", 1L, Long::sum);
+            if (due.overdue(now)) counts.merge(OVERDUE, 1L, Long::sum);
         });
         return new Summary(counts.getOrDefault(FIRST, 0L), counts.getOrDefault(NO_ORDER, 0L),
                 counts.getOrDefault(REVISIT, 0L), counts.getOrDefault(EXPIRING, 0L),
-                counts.getOrDefault("OVERDUE", 0L), rules.firstHours(), rules.noOrderDays(), rules.revisitDays(), now);
+                counts.getOrDefault(OVERDUE, 0L), rules.firstHours(), rules.noOrderDays(), rules.revisitDays(), now);
     }
 
     private void history(StoreScope read, Instant now, Consumer<Item> sink) {
@@ -185,11 +189,14 @@ public class JdbcStoreReminderStore implements StoreReminderStore {
         };
         if (HISTORY.equals(kind)) history(read, now, collect);
         else scan(read, write, now, rules, true, null, (r, due) -> {
-            if (due == null || !kind.equals(due.kind())) return;
+            if (due == null) return;
+            // Filter before counting and pagination, including when a store reaches the 24h boundary.
+            boolean overdue = due.overdue(now);
+            if (OVERDUE.equals(kind) ? !overdue : !kind.equals(due.kind())) return;
             String id = r.getString("store_id");
             collect.accept(new Item(id, id, r.getString("ownership_id"), r.getString("name"), address(read, r),
-                    kind, due.base(), due.date(), time(r, "deadline_at"), FIRST.equals(kind) && !now.isBefore(due.date()),
-                    !FIRST.equals(kind) && r.getBoolean("writable"), null, null, null));
+                    kind, due.base(), due.date(), time(r, "deadline_at"), overdue,
+                    !FIRST.equals(due.kind()) && r.getBoolean("writable"), null, null, null));
         });
         var rows = selected.stream().sorted(compare).limit(size).toList();
         String next = selected.size() > size ? cursor(kind, key(rows.getLast())) : null;

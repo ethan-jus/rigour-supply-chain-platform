@@ -8,6 +8,8 @@ public final class StoreReminders {
     private StoreReminders() {}
 
     public static final String FIRST = "FIRST_VISIT";
+    /** Read-only subset of FIRST, using the same claim deadline as Summary.overdue. */
+    public static final String OVERDUE = "OVERDUE";
     public static final String NO_ORDER = "NO_ORDER";
     public static final String REVISIT = "REVISIT";
     public static final String EXPIRING = "EXPIRING";

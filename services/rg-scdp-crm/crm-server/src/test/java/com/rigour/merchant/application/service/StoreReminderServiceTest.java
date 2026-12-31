@@ -34,7 +34,7 @@ class StoreReminderServiceTest {
     }
     @AfterEach void clear(){ TestAuthorizationContext.clear(); }
     @Test void invalidCommandsAndCursorsNeverReadOrWrite(){
-        for(String kind : List.of(FIRST,HISTORY,"ANY"))
+        for(String kind : List.of(FIRST,OVERDUE,HISTORY,"ANY"))
             assertThatThrownBy(()->service.recordContact("2",new RecordContact(id,"3",kind,t,"PHONE","已沟通")))
                     .isInstanceOf(RequestValidationException.class);
         for(String channel : List.of("CALL","VISIT","CLICK",""))
@@ -45,6 +45,8 @@ class StoreReminderServiceTest {
                     .isInstanceOf(RequestValidationException.class);
         for(String cursor : List.of("x","REVISIT-1780000000-0-2","FIRST_VISIT-1780000000-1000000-1","FIRST_VISIT-1780000000-0-0"))
             assertThatThrownBy(()->service.page(FIRST,cursor,10)).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.page(OVERDUE,"FIRST_VISIT-1780000000-0-2",10)).isInstanceOf(RequestValidationException.class);
+        assertThatThrownBy(()->service.page(FIRST,"OVERDUE-1780000000-0-2",10)).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.page(REVISIT,null,51)).isInstanceOf(RequestValidationException.class);
         assertThatThrownBy(()->service.page("ALL",null,10)).isInstanceOf(RequestValidationException.class);
         verifyNoInteractions(scopes,policies,store);
@@ -67,6 +69,16 @@ class StoreReminderServiceTest {
         when(scopes.scope(READ)).thenReturn(read);
         service.page(NO_ORDER,"NO_ORDER-1780000000-123-99",20);
         verify(store).page(read,null,new Rules(24,3,60,0),t,NO_ORDER,
+                new Cursor(Instant.ofEpochSecond(1780000000L,123000),99L),20);
+        verify(scopes,times(2)).scope(READ);
+        verify(scopes,never()).scope(WRITE);
+    }
+    @Test void overdueOnlyNeedsReadEvenForWriters(){
+        login(Set.of(READ,WRITE));
+        var read=scope(READ,"2");
+        when(scopes.scope(READ)).thenReturn(read);
+        service.page(OVERDUE,"OVERDUE-1780000000-123-99",20);
+        verify(store).page(read,null,new Rules(24,3,60,0),t,OVERDUE,
                 new Cursor(Instant.ofEpochSecond(1780000000L,123000),99L),20);
         verify(scopes,times(2)).scope(READ);
         verify(scopes,never()).scope(WRITE);
